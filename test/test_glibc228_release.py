@@ -222,11 +222,15 @@ class DurablePreparationTests(unittest.TestCase):
             save_json(manifest, {'host': {'python': version}})
             self.assertEqual(gate.interpreter_recipe(minor, manifest),
                              gate.interpreter_recipe(minor))
-        for version in ('3.11.17', '3.12.15', '3.13.16', '3.14.8'):
-            minor = version.rsplit('.', 1)[0]
-            save_json(manifest, {'host': {'python': version}})
-            self.assertEqual(gate.interpreter_recipe(minor, manifest)[0:2],
-                             (version, '20261009'))
+        for pbs_release, versions in (
+            ('20261009', ('3.11.17', '3.12.15', '3.13.16', '3.14.8')),
+            ('20261110', ('3.11.18', '3.12.16', '3.13.18', '3.14.10')),
+        ):
+            for version in versions:
+                minor = version.rsplit('.', 1)[0]
+                save_json(manifest, {'host': {'python': version}})
+                self.assertEqual(gate.interpreter_recipe(minor, manifest)[:2],
+                                 (version, pbs_release))
 
     def test_runtime_rejects_unknown_patch_or_wrong_minor_before_writing(self):
         manifest, output = self.root/'build.json', self.root/'runtime'
