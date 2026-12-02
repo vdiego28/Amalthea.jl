@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796241777506,
+  "lastUpdate": 1796253290560,
   "repoUrl": "https://github.com/vdiego28/Amalthea.jl",
   "entries": {
     "Benchmark": [
@@ -1159,6 +1159,35 @@ window.BENCHMARK_DATA = {
           {
             "name": "native mode-avg+plasma per-step (fixed dt)",
             "value": 2.611511,
+            "unit": "ms/step"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "vdiego28@yahoo.es",
+            "name": "Diego Valenzuela",
+            "username": "vdiego28"
+          },
+          "committer": {
+            "email": "vdiego28@yahoo.es",
+            "name": "Diego Valenzuela",
+            "username": "vdiego28"
+          },
+          "distinct": true,
+          "id": "c4f2d7a5a26db884fe92d4a45c7dea7bb55abd84",
+          "message": "Record CoolProp 8.1 numerical diagnosis and Julia upgrade prerequisite",
+          "timestamp": "2026-12-02T23:13:41Z",
+          "tree_id": "89fc90c65a3ccc3ee26302b51400bf60d957e521",
+          "url": "https://github.com/vdiego28/Amalthea.jl/commit/c4f2d7a5a26db884fe92d4a45c7dea7bb55abd84"
+        },
+        "date": 1796253289541,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "native mode-avg+plasma per-step (fixed dt)",
+            "value": 1.474506,
             "unit": "ms/step"
           }
         ]
