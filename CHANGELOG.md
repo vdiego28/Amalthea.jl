@@ -4,10 +4,7 @@ All notable changes to Amalthea.jl are documented here. This project is a
 fork of [Luna.jl](https://github.com/LupoLab/Luna.jl); versions below are
 this fork's own, starting from the point the Rust backend was introduced.
 
-## [Unreleased]
-
-Prepared for Amalthea.jl 1.1.0 and the separate `amalthea-native` 0.1.0 beta.
-Publication and final candidate validation are pending.
+## [1.1.0] — 2026-12-02
 
 ### Added
 - Julia-free Python GNLSE and scalar/modal capillary propagation with portable

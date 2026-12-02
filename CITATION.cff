@@ -16,7 +16,8 @@ authors:
     given-names: "John C."
     orcid: "https://orcid.org/0000-0003-0350-9104"
 version: "1.1.0"
-# Candidate metadata: add date-released and a version DOI after publication.
+date-released: 2026-12-02
+# Concept DOI for all Amalthea releases.
 doi: "10.5281/zenodo.20359892"
 repository-code: "https://github.com/vdiego28/Amalthea.jl"
 url: "https://vdiego28.github.io/Amalthea.jl/stable/"

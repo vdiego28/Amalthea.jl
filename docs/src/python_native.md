@@ -7,11 +7,8 @@ Raman, changing profiles and custom Python models within the combinations
 supported by the Julia implementation.
 
 The distribution name is `amalthea-native`; import it as `amalthea_native`.
-Version `0.1.0` is the beta candidate for the Amalthea.jl `v1.1.0` GitHub
-release. Candidate wheels require fresh installed-artifact validation; see the
-[current acceptance status](https://github.com/vdiego28/Amalthea.jl/blob/main/docs/dev/BACKLOG.md).
-Its publication and platform availability are separate from the existing
-Julia-based Python wrapper.
+Download the version 0.1.0 beta wheels from the
+[Amalthea.jl v1.1.0 release](https://github.com/vdiego28/Amalthea.jl/releases/tag/v1.1.0).
 
 ## Install a wheel
 

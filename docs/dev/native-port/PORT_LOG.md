@@ -10045,3 +10045,33 @@ bounded log summary. Six new synthetic refusal/transport checks pass, plus
 and official actionlint 1.7.9 (archive checksum verified) passes. These fixtures
 are tooling tests, not numerical/platform acceptance. Actual runtime cells
 and draft-byte verification have not yet run at this checkpoint.
+
+## 2026-12-02 — v1.1.0 publication and installation checks
+
+Published tag `v1.1.0` at `124dc5a0a12d6e522cf7105ee2e70552136bfbdb`.
+The exact-tag test run 43467062350 and producer 43467061930 passed on
+attempt 2. All four CPython jobs in run 46934662303 completed their full
+glibc 2.28 suites. GitHub denied the final job's read-only token access to
+the draft. The operator ran the unchanged verifier from `41c45d5` against
+the actual downloaded draft, producer archive, recovered reference files,
+and all four retained runtime artifacts. The original GitHub ZIP digests,
+transport index, archive digest and individual reference hashes matched.
+The [verification report](../releases/v1.1.0-verification.json) records
+all 26 assets and the numerical and offline results.
+
+At publication, the tag and main both resolved to the accepted commit. The
+public latest release returned all 26 files anonymously with matching SHA-256
+digests. A fresh Linux x86_64 CPython 3.12 environment passed dependency checks
+and all 17 installed examples with IPv4 and IPv6 socket creation denied by
+seccomp. A fresh Julia 1.12.7 project installed from the GitHub tag with Cargo
+absent from PATH. Its build log records the prebuilt download and the installed
+library matched the public Linux asset. The validation reused a secondary
+Julia dependency cache.
+
+PRs #79, #82 and #83 are integrated. The main branch's upstream checkpoint
+matches Luna master at `7bc2f15` and issue #67 is closed. GitHub Pages
+deployed the corrected stable manual in run 46957262102. The deployed
+artifact contains the corrected installation page, Python guide, search
+index and v1.1.0 version metadata under `stable/`. Direct HTTP access to
+the Pages site from the release workspace returned 403. Citation metadata
+retains the concept DOI pending independent verification of a version DOI.

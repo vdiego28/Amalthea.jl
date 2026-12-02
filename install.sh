@@ -3,7 +3,7 @@
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/vdiego28/Amalthea.jl/main/install.sh | bash
-#   curl -fsSL https://raw.githubusercontent.com/vdiego28/Amalthea.jl/main/install.sh | bash -s -- --version v1.0.4
+#   curl -fsSL https://raw.githubusercontent.com/vdiego28/Amalthea.jl/main/install.sh | bash -s -- --version v1.1.0
 
 set -euo pipefail
 
@@ -20,7 +20,7 @@ into Julia's default environment. If Julia is unavailable, install it through
 Juliaup first. Rerun the command to update Amalthea.
 
 Options:
-  --version TAG  Install a specific release tag (for example, v1.0.4).
+  --version TAG  Install a specific release tag (for example, v1.1.0).
   -h, --help     Show this help message.
 EOF
 }
@@ -65,7 +65,7 @@ if [ -z "$version" ]; then
 fi
 
 [[ "$version" =~ ^v[0-9]+(\.[0-9]+){1,3}(-[0-9A-Za-z][0-9A-Za-z._-]*)?$ ]] ||
-    die "release tag must be a v-prefixed semantic version (for example, v1.0.4)"
+    die "release tag must be a v-prefixed semantic version (for example, v1.1.0)"
 
 if [ -n "${JULIA:-}" ] && [ ! -x "$JULIA" ]; then
     die "JULIA is set but is not an executable file: $JULIA"

@@ -33,35 +33,12 @@ This is the authoritative short queue. The long sections below retain design
 history and measured evidence, but older words such as "next", "not started",
 or "verified" inside a superseded narrative do not outrank this list.
 
-> **v1.1.0 physics refresh and publication — authorized 2026-11-13:**
-> the user requested Luna #455 and #461 in 1.1.0 and publication after acceptance.
-> Both gas susceptibility implementations and default seeded input noise are
-> repaired under [PLANS §46](native-port/PLANS.md#46-bring-luna-physics-corrections-into-v110-2026-11-13).
-> PR #79's authenticated runtime selection is integrated on the release branch.
-> Next: finish local and hosted exact-source gates, rebuild the unpublished
-> candidate, verify sixteen wheels and four full glibc 2.28 cells against the
-> actual draft bytes, publish, and verify public downloads. v1.0.4 remains public.
-> This entry supersedes older candidate next-action instructions below.
-
-> **Replacement v1.1.0 tagged; final acceptance pending — 2026-10-12:**
-> PRs #74–78 are merged. Frozen source `b2902f51ec021921fe0d282031c7ca47ea81b6db`
-> passed all required main tests/docs, independent sixteen-cell collection and
-> inspection of all 26 manual assets. The preserved unpublished tag/draft were
-> replaced under explicit authorization; new tag object `ba9f71bf` targets
-> that frozen source. Tagged tests `38307758253`, documentation `38307758193`
-> and draft preparation `38307758192` are running. v1.0.4 remains public latest.
-> Matching CPython runtime preparation is validated separately on
-> `ci/v1.1.0-matching-cpython-20261012`; the candidate tag stays fixed.
-> **Next:** inspect completed tagged checks and actual new draft/wheel bytes,
-> then dispatch the updated full-glibc workflow from that orchestration branch
-> using the tagged source run and its own oracle digest. Require all four full
-> numerical/example cells and offline draft verification before publication.
-> Public installs, held publication documentation and stable-manual correction
-> follow. No local watcher or agent waiting task is running. Existing backups,
-> named stash and all historical evidence remain preserved.
-> Read the [tag acceptance log](native-port/PORT_LOG.md#2026-10-12--replacement-candidate-accepted-and-unpublished-tag-replaced--codex)
-> and [runtime preparation log](native-port/PORT_LOG.md#2026-10-12--authenticate-build-matching-cpython-runtimes-for-release-acceptance--codex).
-> Resume receipt: `.rust_test_logs/pr-completion-20261012/tagged-acceptance-checkpoint.json`.
+> **v1.1.0 published on 2026-12-02.** The [public release](https://github.com/vdiego28/Amalthea.jl/releases/tag/v1.1.0) includes
+> Luna #455 and #461 at `124dc5a`. All 26 public downloads matched the
+> [final verification report](releases/v1.1.0-verification.json). PRs #79,
+> #82 and #83 are integrated and upstream tracking issue #67 is closed.
+> Follow up on the version-specific Zenodo DOI and the open dependency PRs
+> #80, #81 and #84. The CoolProp update requires numerical review.
 
 > **HDF5 repair — PR #73, updated 2026-10-03:** standalone initialization and
 > Julia custom-depot integration passed hosted CI at `2a159fc` above. Manual
