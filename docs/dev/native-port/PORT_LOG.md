@@ -10075,3 +10075,27 @@ artifact contains the corrected installation page, Python guide, search
 index and v1.1.0 version metadata under `stable/`. Direct HTTP access to
 the Pages site from the release workspace returned 403. Citation metadata
 retains the concept DOI pending independent verification of a version DOI.
+
+## 2026-12-02 — CoolProp 8.1 nitrogen comparison
+
+PR #84's Linux x86_64 Python 3.11 job reported 105 failures. Sixteen gas
+material cases stopped at the explicit Python dependency version check.
+On Linux x86_64 with the published v1.1.0 CPython 3.12 wheel and its
+independent Julia references, stock CoolProp 8.1.0 reproduced all 89
+remaining failures. Changing only nitrogen's reducing molar density in
+a process-local copy of its HEOS fluid data from 11183.9 back to
+11183.901464580624 mol/m³ made all 89 pass. This intervention was used
+only to identify the cause. Across all gas material fixtures, the maximum
+relative discrepancy was 8.49e-16 or smaller with CoolProp 8.0.0. With
+8.1.0, nitrogen density and inverse pressure differed by 9.29e-10 and
+9.57e-10 respectively. The methane and sulfur hexafluoride third-order
+hyperpolarizabilities inherit their nitrogen reference in Amalthea.
+
+CoolProp corrected the nitrogen parameter to the value in the published
+equation of state. At the registry revision checked, CoolProp.jl 0.2.2
+allowed CoolProp_jll 6.6–6.x or 7.1–7.x, and the latest registered JLL
+was 8.0.0+0. The open wrapper PR #49 targets the 8.0.0 binary.
+[CoolProp correction](https://github.com/CoolProp/CoolProp/pull/3326) ·
+[Julia wrapper compatibility](https://github.com/JuliaRegistries/General/blob/b5e5a7b35925e4761bbcb1840c3af1095a8e8021/C/CoolProp/Compat.toml) ·
+[Registered binaries](https://github.com/JuliaRegistries/General/blob/b5e5a7b35925e4761bbcb1840c3af1095a8e8021/jll/C/CoolProp_jll/Versions.toml) ·
+[Wrapper PR #49](https://github.com/CoolProp/CoolProp.jl/pull/49).

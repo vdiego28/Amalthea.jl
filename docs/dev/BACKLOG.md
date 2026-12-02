@@ -38,7 +38,15 @@ or "verified" inside a superseded narrative do not outrank this list.
 > [final verification report](releases/v1.1.0-verification.json). PRs #79,
 > #82 and #83 are integrated and upstream tracking issue #67 is closed.
 > Follow up on the version-specific Zenodo DOI and the open dependency PRs
-> #80, #81 and #84. The CoolProp update requires numerical review.
+> #80 and #81.
+>
+> **CoolProp 8.1 — [PR #84](https://github.com/vdiego28/Amalthea.jl/pull/84) is waiting on Julia support.**
+> Keep the standalone Python dependency at 8.0.0. General currently resolves
+> CoolProp.jl 0.2.2 against CoolProp_jll 7.x or 6.x, and lists 8.0.0 as the
+> newest binary. Once a registered wrapper and binary resolve together to the
+> corrected nitrogen model, update both runtimes, regenerate the Julia
+> references and rerun the sixteen-wheel matrix at the existing tolerances.
+> See the [controlled comparison](native-port/PORT_LOG.md#2026-12-02--coolprop-81-nitrogen-comparison).
 
 > **HDF5 repair — PR #73, updated 2026-10-03:** standalone initialization and
 > Julia custom-depot integration passed hosted CI at `2a159fc` above. Manual
