@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796253290560,
+  "lastUpdate": 1796293208776,
   "repoUrl": "https://github.com/vdiego28/Amalthea.jl",
   "entries": {
     "Benchmark": [
@@ -1188,6 +1188,35 @@ window.BENCHMARK_DATA = {
           {
             "name": "native mode-avg+plasma per-step (fixed dt)",
             "value": 1.474506,
+            "unit": "ms/step"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "vdiego28@yahoo.es",
+            "name": "Diego Valenzuela",
+            "username": "vdiego28"
+          },
+          "committer": {
+            "email": "vdiego28@yahoo.es",
+            "name": "Diego Valenzuela",
+            "username": "vdiego28"
+          },
+          "distinct": true,
+          "id": "c0943b6857663e500ea1cfa900f3037709fb3c5d",
+          "message": "Record combined Rust dependency validation",
+          "timestamp": "2026-12-03T10:18:50Z",
+          "tree_id": "d53d0a25ca89034311a0d63888e26af7068afcae",
+          "url": "https://github.com/vdiego28/Amalthea.jl/commit/c0943b6857663e500ea1cfa900f3037709fb3c5d"
+        },
+        "date": 1796293207979,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "native mode-avg+plasma per-step (fixed dt)",
+            "value": 2.620358,
             "unit": "ms/step"
           }
         ]
