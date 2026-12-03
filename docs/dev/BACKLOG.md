@@ -37,8 +37,7 @@ or "verified" inside a superseded narrative do not outrank this list.
 > Luna #455 and #461 at `124dc5a`. All 26 public downloads matched the
 > [final verification report](releases/v1.1.0-verification.json). PRs #79,
 > #82 and #83 are integrated and upstream tracking issue #67 is closed.
-> Follow up on the version-specific Zenodo DOI and the open dependency PRs
-> #80 and #81.
+> The version-specific Zenodo DOI still needs independent verification.
 >
 > **CoolProp 8.1 — [PR #84](https://github.com/vdiego28/Amalthea.jl/pull/84) is waiting on Julia support.**
 > Keep the standalone Python dependency at 8.0.0. General currently resolves

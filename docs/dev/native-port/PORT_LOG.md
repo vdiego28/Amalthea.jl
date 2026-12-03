@@ -10099,3 +10099,12 @@ was 8.0.0+0. The open wrapper PR #49 targets the 8.0.0 binary.
 [Julia wrapper compatibility](https://github.com/JuliaRegistries/General/blob/b5e5a7b35925e4761bbcb1840c3af1095a8e8021/C/CoolProp/Compat.toml) ·
 [Registered binaries](https://github.com/JuliaRegistries/General/blob/b5e5a7b35925e4761bbcb1840c3af1095a8e8021/jll/C/CoolProp_jll/Versions.toml) ·
 [Wrapper PR #49](https://github.com/CoolProp/CoolProp.jl/pull/49).
+
+## 2026-12-03 — Rust engine dependency patches
+
+Integrated PRs #80 and #81 on top of `c4f2d7a`. The engine lockfile selects
+realfft 3.5.1 and libc 0.2.191. On the combined tree, Linux
+`cargo test --locked --release` passed 105 unit tests, five policy tests
+and the process integration test. The required Julia-launched HDF5 gate
+passed all five serial cases and the multiprocess queue case. Both PRs
+had passing hosted checks before integration.
