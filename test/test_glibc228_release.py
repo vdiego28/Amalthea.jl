@@ -120,9 +120,11 @@ class DurablePreparationTests(unittest.TestCase):
 
     def test_candidate_binds_explicit_head_tag_and_clean_source(self):
         selected = gate.release_identity('a'*40, 123, 'b'*64)
-        with patch.object(gate.release, 'metadata'), \
-             patch.object(gate.subprocess, 'check_output', side_effect=['a'*40, 'a'*40, '']):
-            gate.candidate(self.root, selected)
+        metadata = {'tag': 'v1.1.1', 'python_version': '0.1.1'}
+        with patch.object(gate.release, 'metadata', return_value=metadata), \
+             patch.object(gate.subprocess, 'check_output', side_effect=['a'*40, 'a'*40, '']) as git:
+            self.assertEqual(gate.candidate(self.root, selected), metadata)
+            self.assertEqual(git.call_args_list[1].args[0], ['git', 'rev-parse', 'v1.1.1^{commit}'])
         for outputs, message in [(['c'*40], 'HEAD'),
                                  (['a'*40, gate.REVISION], 'tag'),
                                  (['a'*40, 'a'*40, ' M src/RK45.jl'], 'tracked')]:
