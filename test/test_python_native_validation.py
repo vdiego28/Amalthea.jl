@@ -149,7 +149,7 @@ class ReferenceValidationTests(unittest.TestCase):
         directory.mkdir(exist_ok=True)
         (directory/'fixture.txt').write_text('synthetic exporter output')
         if directory.name == 'materials':
-            (directory/'metadata.toml').write_text('coolprop = "7.2.0"\n')
+            (directory/'metadata.toml').write_text('coolprop = "8.1.0"\nnitrogen_reducing_density_mol_m3 = 11183.9\n')
         log.write_text('synthetic exporter log\n')
 
     def test_exporter_completes_all_families_and_clears_developer_selectors(self):
@@ -185,7 +185,7 @@ class ReferenceValidationTests(unittest.TestCase):
         self.assertEqual((self.artifact/'manifest.json').read_bytes(), before)
 
     def test_export_cannot_publish_wrong_thermodynamics_or_changing_source(self):
-        for defect in ('coolprop', 'source', 'empty'):
+        for defect in ('coolprop', 'nitrogen', 'source', 'empty'):
             with self.subTest(defect=defect):
                 output = self.root/defect
                 source = self.repository/'src/Grid.jl'
@@ -196,6 +196,9 @@ class ReferenceValidationTests(unittest.TestCase):
                     if directory.name == 'callback':
                         if defect == 'coolprop':
                             (output/'materials/metadata.toml').write_text('coolprop = "wrong"\n')
+                        elif defect == 'nitrogen':
+                            (output/'materials/metadata.toml').write_text(
+                                'coolprop = "8.1.0"\nnitrogen_reducing_density_mol_m3 = 11183.901464580624\n')
                         elif defect == 'source':
                             source.write_bytes(b'changed while exporting')
                         else:
