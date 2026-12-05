@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare immutable v1.1.0 inputs for the maintained glibc 2.28 gate."""
+"""Prepare immutable release inputs for the maintained glibc 2.28 gate."""
 import argparse
 import copy
 import email
@@ -31,7 +31,6 @@ from pip._vendor.packaging.utils import canonicalize_name, parse_wheel_filename
 
 REVISION = '41227f43c920af50bfa4324766d4f9636340a7b9'
 RUN_ID = 37235178219
-TAG = 'v1.1.0'
 ORACLE_HASH = 'b295a601e88484543b32efd1da3477a5c381b657f2ea12418ac70c722a36d2b3'
 PBS_RELEASE = '20260929'
 INTERPRETERS = {
@@ -91,9 +90,10 @@ def candidate(repository, selection=None):
     def git(*args):
         return subprocess.check_output(['git', *args], cwd=repository, text=True).strip()
     require(git('rev-parse', 'HEAD') == selection['revision'], 'candidate HEAD differs from release')
-    require(git('rev-parse', TAG+'^{commit}') == selection['revision'], 'candidate tag differs from release')
+    metadata = release.metadata(repository)
+    require(git('rev-parse', metadata['tag']+'^{commit}') == selection['revision'], 'candidate tag differs from release')
     require(not git('status', '--porcelain', '--untracked-files=no'), 'candidate tracked files changed')
-    release.metadata(repository, TAG)
+    return metadata
 
 
 def api(path):
@@ -199,7 +199,7 @@ def verify_extracted_inventory(source, repository):
 
 def relocate(repository, artifacts, oracles, python, output, selection=None):
     selection = release_identity() if selection is None else selection
-    candidate(repository, selection)
+    metadata = candidate(repository, selection)
     oracle_proof(repository, oracles, selection)
     # Authenticate source bytes, wheels, offline evidence and complete original tests.
     accepted = collect.inspect_cell(artifacts, 'linux-x86_64', python, selection['revision'],
@@ -211,7 +211,7 @@ def relocate(repository, artifacts, oracles, python, output, selection=None):
     shutil.copytree(artifacts/'wheels', output/'wheels')
     shutil.copytree(artifacts/'sdist', output/'sdist')
     sdist = output/'sdist'/collect.basename(original['sdist'])
-    release.sdist_metadata(sdist, '0.1.0')
+    release.sdist_metadata(sdist, metadata['python_version'])
     source = extract_source(sdist, output/'source', repository)
     verify_extracted_inventory(source, repository)
     build = copy.deepcopy(original)
@@ -224,7 +224,7 @@ def relocate(repository, artifacts, oracles, python, output, selection=None):
     change(build, 'sdist', sdist, 'sdist')
     for kind in ('checkout', 'source'):
         path = output/'wheels'/kind/collect.basename(original['wheels'][kind]['path'])
-        release.wheel_metadata(path, '0.1.0')
+        release.wheel_metadata(path, metadata['python_version'])
         change(build['wheels'][kind], 'path', path, f'wheels.{kind}.path')
     save_json(output/'build.json', build)
     save_json(output/'relocation.json', {'status': 'verified_and_relocated', 'revision': selection['revision'],

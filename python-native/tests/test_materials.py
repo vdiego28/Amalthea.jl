@@ -22,9 +22,8 @@ def test_julia_material_setup(gas):
         pytest.skip('set AMALTHEA_MATERIAL_ORACLE for independent gas setup acceptance')
     root = Path(root)
     meta = tomllib.loads((root/'metadata.toml').read_text())
-    # The Julia reference and Python runtime use independently validated pins.
-    assert meta['coolprop'] == '7.2.0', 'unsupported Julia oracle CoolProp version'
-    assert CoolProp.__version__ == '8.0.0', 'unsupported Python runtime CoolProp version'
+    assert meta['coolprop'] == CoolProp.__version__ == '8.1.0'
+    assert meta['nitrogen_reducing_density_mol_m3'] == 11183.9
     assert meta['N_A'] == m.N_A and meta['roomtemp'] == m.ROOMTEMP
     assert abs(meta['epsilon0']/m.EPS0-1) < 1e-15
     data = np.loadtxt(root/gas/'thermo.txt')
@@ -35,12 +34,20 @@ def test_julia_material_setup(gas):
     index = m.refractive_index(gas,optics[:,0],1.7,305.)
     errors = [relative(rho,data[:,2]),relative(inverse,data[:,3]),
               relative(polar,optics[:,1]+1j*optics[:,2]),relative(index,optics[:,3]+1j*optics[:,4])]
+    if gas == 'N2':
+        temp, number_density, reference = np.loadtxt(root/gas/'near-critical-pressure.txt', unpack=True)
+        np.testing.assert_allclose(m.pressure(gas, number_density, temp), reference, rtol=1e-13, atol=0)
     if gas != 'Air':
         gamma = np.loadtxt(root/gas/'gamma3.txt')
         errors.append(abs(m.gamma3(gas)/(gamma[0]+1j*gamma[1])-1))
     print(f'{gas} density/pressure/polarizability/index/gamma3: {errors}')
     assert max(errors) < 1e-13
     assert relative(inverse,data[:,0]) < 1e-8  # CoolProp forward/inverse thermodynamic consistency
+
+
+def test_nitrogen_reducing_density():
+    from CoolProp.CoolProp import PropsSI
+    assert PropsSI('rhomolar_reducing', 'Nitrogen') == 11183.9
 
 
 def test_gas_states_broadcast_and_sensitivity():

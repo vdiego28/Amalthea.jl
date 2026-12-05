@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       revision:
-        description: Reviewed v1.1.0 tagged candidate commit SHA
+        description: Reviewed tagged candidate commit SHA
         required: true
         default: '41227f43c920af50bfa4324766d4f9636340a7b9'
       source_run:
@@ -372,7 +372,8 @@ jobs:
         run: |
           gh run view "$RELEASE_BUILD_RUN" --repo "$RELEASE_REPOSITORY" \
             --json databaseId,url,headSha,event,status,conclusion,jobs > release-run.json
-          gh release download v1.1.0 --repo "$RELEASE_REPOSITORY" --dir actual-assets
+          release_tag=$(python orchestration/test/release.py metadata --repository candidate | jq -er '.tag')
+          gh release download "$release_tag" --repo "$RELEASE_REPOSITORY" --dir actual-assets
       - name: Verify retained raw evidence against actual distributed bytes
         run: >-
           python orchestration/test/verify_release_assets.py --repository candidate

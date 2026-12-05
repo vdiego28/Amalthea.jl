@@ -40,9 +40,12 @@ def export(repository, output, julia):
                           for directory, _ in FIXTURES.values()
                           for path in sorted((output/directory).rglob('*')) if path.is_file()}
         state['julia'] = (output/'logs/julia-version.log').read_text().strip()
-        state['coolprop'] = tomllib.loads((output/'materials/metadata.toml').read_text())['coolprop']
-        if state['coolprop'] != '7.2.0':
-            raise RuntimeError(f"oracle CoolProp must be 7.2.0, got {state['coolprop']}")
+        material = tomllib.loads((output/'materials/metadata.toml').read_text())
+        state['coolprop'] = material['coolprop']
+        if state['coolprop'] != '8.1.0':
+            raise RuntimeError(f"oracle CoolProp must be 8.1.0, got {state['coolprop']}")
+        if material.get('nitrogen_reducing_density_mol_m3') != 11183.9:
+            raise RuntimeError('oracle nitrogen reducing density must be 11183.9 mol/m³')
         if state['sources'] != reference_sources(repository):
             raise RuntimeError('reference source changed during export')
         state.update(status='complete', finished=utcnow())
