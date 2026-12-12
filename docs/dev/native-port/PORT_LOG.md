@@ -10263,3 +10263,67 @@ and 4.28111e-3. The gate and probe records are retained under
 `.rust_test_logs/phase-b-8c6baf73/` including `gate/20261212T204924Z-6j1irtur/`,
 `gradient.log`, `v1.1.0.log`, `fallback.log` and `fallback.patch`.
 [Tracking](../BACKLOG.md#start-here--current-resume-queue).
+
+## 2026-12-12 — Phase B initial performance snapshot — Codex
+
+**Status at this checkpoint** In progress. Applied the [§50 guard](PLANS.md#50-pressure-gradients-with-plasma-or-raman-2026-12-12)
+locally after measurements. Verified with `cmp` that `src/RK45.jl` and
+`test/test_native_ineligible_guards.jl` match the tested candidate above.
+No additional FFI changes.
+
+**Design** [Post-repair snapshot](PYTHON_NATIVE_PLAN.md#post-repair-python-performance-snapshot--implementation-design).
+Tested 8c6baf73 before the guard, using the source-built CPython 3.14 wheel
+and independent Julia references. All 20 export groups passed. Six harness
+tests passed. Ran `test/python_performance/run.py` separately for each case
+with the commands in `.rust_test_logs/phase-b-8c6baf73/measure.sh`.
+That directory holds build metadata, JSON snapshots, logs and Markdown
+reports. Raw runs are in `/tmp/amalthea-phase-b-8c6baf73/`.
+
+**Results** Median complete setup and solve times in ms, excluding HDF5.
+Maximum relative field errors cover all available paths against Julia.
+
+| Case | Julia | Julia resident | Python auto | Python callback | Max field error |
+|---|---:|---:|---:|---:|---:|
+| capillary-envelope | 25.74 | 23.95 | 8.28 | 29.46 | 1.77e-11 |
+| capillary-gradient | 352.74 | fallback | 160.07 | 159.32 | 8.36e-12 |
+
+The envelope gradient has plasma and Raman disabled. Julia setup took
+343.69 ms and Python auto solve took 147.69 ms. The RealGrid release
+reproduction above is separate. Kerr field error was at most 1.47e-14,
+but relative median absolute deviation exceeded 3% on Julia (5.22%)
+and on the resident path in the repeat (3.48%). Both Kerr runs remain
+diagnostic only. See `gnlse-kerr-retry.json` for the repeat.
+[Next actions](../BACKLOG.md#start-here--current-resume-queue).
+
+## 2026-12-12 — Luna upstream review at 2ef12809 — Codex
+
+**Status** Review complete. Pushed the verified gradient fix as
+`2ef12809` on `fix/phase-a-reliability-20261212`. Luna master remains
+at [7bc2f15](https://github.com/LupoLab/Luna.jl/commit/7bc2f156feb0df62fdd48c5678cef2ade8fedd94).
+Latest release v0.6.2. [Triage policy](UPSTREAM_TRIAGE.md).
+No source or FFI changes during review.
+
+**Evidence** Ran `julia --startup-file=no --project -e` with the Julia
+examples from Luna issues [464](https://github.com/LupoLab/Luna.jl/issues/464),
+[463](https://github.com/LupoLab/Luna.jl/issues/463) and
+[462](https://github.com/LupoLab/Luna.jl/issues/462), substituting Amalthea,
+FFTW estimate and temporary files. See
+`.rust_test_logs/upstream-2ef12809/upstream-probe.log`.
+Reusing a 1 μJ file for 50 μJ returned 1 μJ. A fresh file returned 50 μJ.
+Inspect `Output.check_cache` and `Amalthea.run` before changing resume semantics.
+For argon at 0.025 and 0.05 bar, `Tools.λRDW` returned missing by default
+and 154.61 and 205.07 nm with a 110 nm lower bound. At 0.5, 1 and
+2.5 bar the default returned the same 105.455 nm pole candidate.
+Gaussian capillary parameters failed in `Tools.E_to_P0`. Local `getN`
+already forwards shape. Source inspection also confirmed the GNLSE
+Kerr factor in Julia and Python remains 1 − fr when Raman is disabled
+([466](https://github.com/LupoLab/Luna.jl/issues/466)).
+
+## 2026-12-12 — v1.1.1 backlog handoff — Codex
+
+Updated the [resume queue](../BACKLOG.md#start-here--current-resume-queue)
+from the [Luna review](#2026-12-12--luna-upstream-review-at-2ef12809--codex)
+under the [upstream triage policy](UPSTREAM_TRIAGE.md). Linked the Phase B
+measurements and separated the release checklist from later profiling.
+Documentation only. Checked the staged diff and local log links. No solver,
+FFI or test changes.

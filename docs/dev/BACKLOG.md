@@ -31,23 +31,53 @@ the design before code and are linked from the log.
 
 ## Start here — current resume queue
 
-Reviewed 2026-12-12 against `8c6baf73`. Use this list for priorities. The dated
-campaigns below preserve earlier decisions and measurements.
+Reviewed 2026-12-12 at `2ef12809`. **Target v1.1.1 for scientific correctness.**
+Phase A (`8c6baf73`) and the Phase B gradient fix (`2ef12809`) are on
+`fix/phase-a-reliability-20261212`, pending integration and release.
 
-### 1. Phase B — correct pressure-gradient propagation in Julia
+### 1. v1.1.1 correctness priorities
 
-**Release issue in v1.1.0.** Single-mode RealGrid capillary solves with a
-pressure gradient and plasma or Raman can reuse the entrance density along
-the whole fibre. Rerun affected calculations with `AMALTHEA_USE_RUST_NATIVE=0`.
-The [fallback guard](native-port/PLANS.md#50-pressure-gradients-with-plasma-or-raman-2026-12-12)
-passed the native suite. Review and ship it before optimizing this path.
-See the [reproduction and validation](native-port/PORT_LOG.md#2026-12-12--phase-a-branch-delivery-and-phase-b-gradient-review--codex).
+**Start with HDF5 cache reuse.** Until fixed, use a fresh output path for
+each changed simulation, including reruns of affected v1.1.0 calculations.
+See the [local reproductions and source review](native-port/PORT_LOG.md#2026-12-12--luna-upstream-review-at-2ef12809--codex).
+Record each design in [PLANS](native-port/PLANS.md) before changing source.
 
-### 2. Confirm Phase A on main
+- [ ] 🔴 **Prevent stale HDF5 results** ([Luna #464](https://github.com/LupoLab/Luna.jl/issues/464)).
+  Check whether the saved run matches the requested simulation before resuming.
+  Test changed energy, pressure and length on the same grid against fresh files.
+  Preserve valid interrupted runs and protect existing data on mismatch.
+  Phase A addressed file handling. Cache identity remains open.
+- [ ] 🔴 **Repair `Tools.λRDW`** ([Luna #463](https://github.com/LupoLab/Luna.jl/issues/463)).
+  Separate physical roots from Sellmeier poles. Cover missed argon roots,
+  discontinuities and no-root cases. Verify the phase mismatch at returned wavelengths.
+- [ ] 🔴 **Resolve the GNLSE Kerr convention** ([Luna #466](https://github.com/LupoLab/Luna.jl/issues/466)).
+  Decide what `γ` means with `raman=false` before changing the current
+  `1 - fr` factor. Test nonlinear phase against an analytic reference with
+  default and explicit `fr` across Julia, resident Rust and standalone Python.
+  Document any change to existing results.
+- [ ] 🟡 **Support Gaussian pulse parameters** ([Luna #462](https://github.com/LupoLab/Luna.jl/issues/462)).
+  Correct `Tools.E_to_P0` for `:gauss`. Check peak power, soliton order and
+  fission length for Gaussian and sech pulses. Local `getN` already passes the shape.
+- [ ] **Correct the API docs** for [GNLSE polarisation](https://github.com/LupoLab/Luna.jl/issues/465)
+  and [gas-dependent capillary Raman defaults](https://github.com/LupoLab/Luna.jl/issues/467).
+- [x] **Guard pressure gradients with plasma or Raman** in single-mode RealGrid
+  propagation. The [fallback](native-port/PLANS.md#50-pressure-gradients-with-plasma-or-raman-2026-12-12)
+  passed [native validation](native-port/PORT_LOG.md#2026-12-12--phase-a-branch-delivery-and-phase-b-gradient-review--codex).
+  On v1.1.0, rerun affected simulations with `AMALTHEA_USE_RUST_NATIVE=0`
+  and a fresh output path.
 
-[Branch CI](https://github.com/vdiego28/Amalthea.jl/actions/runs/49023692572)
-covers `fix/phase-a-reliability-20261212`. Phase A has been pushed to that
-branch. Integration into main remains outstanding.
+### 2. Validate and release v1.1.1
+
+- [ ] Run the [full validation suite](native-port/TESTING.md#5-commands) and
+  verify standalone wheels against independent Julia references. Record numerical
+  results and include affected configurations and rerun guidance in release notes.
+- [ ] Integrate the reviewed fixes into main and verify the Phase A checks below.
+- [ ] Publish v1.1.1 and verify downloadable artifacts and checksums.
+
+#### Phase A integration checks
+
+[Phase A branch CI](https://github.com/vdiego28/Amalthea.jl/actions/runs/49023692572)
+covers the original reliability commit.
 
 - **Benchmark.** The [December alert](https://github.com/vdiego28/Amalthea.jl/actions/runs/47084798298/job/144178497891)
   did not reproduce in a [paired local comparison](native-port/PORT_LOG.md#2026-12-12--paired-native-benchmark-investigation--codex).
@@ -60,7 +90,14 @@ branch. Integration into main remains outstanding.
   check close errors and serialize native calls across files. The required
   HDF5 checks passed on Linux, macOS and Windows. Preserve file locking for shared queue transactions.
 
-### 3. Verify the cloud runtime in its deployment environment
+### 3. Resume performance work after v1.1.1
+
+Profile the standalone Python envelope gradient solve and
+Julia gradient setup separately. Repeat Kerr on a quieter host and complete
+the eight unmeasured cases before drawing broader conclusions. See the
+[first three cases](native-port/PORT_LOG.md#2026-12-12--phase-b-initial-performance-snapshot--codex).
+
+### 4. Verify the cloud runtime in its deployment environment
 
 The [isolated Linux Julia 1.13.5 candidate](native-port/PORT_LOG.md#2026-12-12--julia-runtime-candidate-verification--codex)
 passed local library, release download and HDF5 checks. The default local
@@ -68,7 +105,7 @@ runtime remains unchanged. Verify the actual cloud image, including the paths
 and versions of libgit2 and libcurl loaded by Julia. Repeat those checks
 there after any upgrade before closing the October maintenance item.
 
-### 4. Wait for compatible Julia dependencies
+### 5. Wait for compatible Julia dependencies
 
 [CoolProp 8.1 PR #84](https://github.com/vdiego28/Amalthea.jl/pull/84) is the
 only open GitHub item. Keep Python on 8.0.0 until the registered Julia
