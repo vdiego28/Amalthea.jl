@@ -8,7 +8,7 @@
 # `test/benchmark_result.json` in `benchmark-action/github-action-benchmark`'s
 # `customSmallerIsBetter` format, published/tracked by the "Native-path
 # benchmark" CI job (.github/workflows/run_tests.yml) so a regression shows
-# up as a break in a graph and a CI alert comment, not silence.
+# up in the published series. Main pushes also compare both revisions on one VM.
 #
 # Two independent checks, deliberately separated:
 #   1. Stepper *selection*: `prop_capillary` with no environment toggles set
@@ -31,19 +31,24 @@
 #      own time avoids baking in an assumption that didn't reproduce.
 
 using Amalthea
+import FFTW, Libdl
 import Amalthea: Interface, set_fftw_mode
 using Amalthea.RK45: PreconStepper, RustNativeStepper, step!
 import Logging: with_logger, NullLogger
 import Printf: @sprintf
 
 set_fftw_mode(:estimate)
+FFTW.set_num_threads(1)
 
-function main()
-libpath = RK45._LIBAMALTHEA_RK45
-if !isfile(libpath)
-    @warn "Rust library not found — skipping benchmark, writing an empty result."
-    write(joinpath(@__DIR__, "benchmark_result.json"), "[]")
-else
+function main(destination)
+    root = dirname(Base.active_project())
+    libpath = RK45._LIBAMALTHEA_RK45
+    expected = joinpath(root, "amalthea", "target", "release", "libamalthea." * Libdl.dlext)
+    Sys.iswindows() && (expected = joinpath(dirname(expected), "amalthea.dll"))
+    @assert realpath(pathof(Amalthea)) == realpath(joinpath(root, "src", "Amalthea.jl"))
+    @assert realpath(libpath) == realpath(expected)
+    @show Sys.CPU_NAME VERSION Threads.nthreads() FFTW.version FFTW.get_num_threads() libpath
+
     radius = 125e-6
     flength = 0.03
     gas = :He
@@ -61,6 +66,7 @@ else
         "field-resolved prop_capillary (no env toggles) did not select " *
         "RustNativeStepper — this is the Phase C / REVIEW.md §3.2 " *
         "silent-fallback regression."
+    @assert realpath(expected) in realpath.(filter(isfile, Libdl.dllist()))
     println("Stepper selection OK: default workload uses RustNativeStepper.")
 
     # ── Check 2: native's own per-step wall time, fixed-dt (stable number) ──
@@ -87,15 +93,17 @@ else
                                        rtol=1e-6, atol=1e-10, max_dt=dt, min_dt=dt)
     step!(new_stepper())  # warm up (JIT; FFTW planning is excluded by set_fftw_plans at construction)
 
-    best = Inf
+    trials = Float64[]
     for _ in 1:ntrials
         s_ru = new_stepper()
         t = @elapsed for _ in 1:nsteps
             step!(s_ru)
         end
-        best = min(best, t)
+        push!(trials, t)
     end
-    per_step_ms = best / nsteps * 1000
+    @show trials
+    @assert all(t -> isfinite(t) && t > 0, trials)
+    per_step_ms = minimum(trials) / nsteps * 1000
 
     println("Native mode-avg+plasma per-step time (best of $ntrials trials, ",
             "$nsteps steps each): ", per_step_ms, " ms")
@@ -105,8 +113,7 @@ else
     json = @sprintf(
         """[{"name": "native mode-avg+plasma per-step (fixed dt)", "unit": "ms/step", "value": %.6f}]""",
         per_step_ms)
-    write(joinpath(@__DIR__, "benchmark_result.json"), json)
-end
+    write(destination, json)
 end
 
-main()
+main(get(ARGS, 1, joinpath(@__DIR__, "benchmark_result.json")))

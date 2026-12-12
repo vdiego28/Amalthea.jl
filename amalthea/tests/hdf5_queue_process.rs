@@ -185,7 +185,7 @@ fn test_hdf5_queue_processes() {
                 )
                 .unwrap();
             writer.write_dataset_int(dataset, &expected).unwrap();
-            writer.close_dataset(dataset);
+            writer.close_dataset(dataset).unwrap();
         }
 
         // Release every process into initialization from the same barrier.

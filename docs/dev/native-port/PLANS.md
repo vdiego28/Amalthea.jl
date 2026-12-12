@@ -4202,3 +4202,46 @@ branch skips automatic product CI: it changes no candidate numerical source,
 and its explicit workflow validates the verifier plus all numerical/runtime
 requirements. Publication still requires the frozen software tag's full CI,
 four actual glibc cells and the final verified-draft report.
+
+## 48. Native HDF5 close and concurrency handling (2026-12-12)
+
+Extend §36 to cover completion of scan output and queue operations. Return a
+close error for groups, datasets, dataspaces and files on the success path.
+Always attempt cleanup on transfer failure and preserve the primary error.
+Use consuming close for owned files and dataspaces, invalidating each handle
+before the call. Drop provides best-effort cleanup on early returns. A failed
+file close leaves persistence uncertain. Do not retry a queue transition or
+claim rollback. Keep existing C status codes and the queue lock until close.
+
+Serialize native HDF5 calls across independent files even with a serial HDF5
+build. A shared Rust mutex protects individual calls after OnceLock startup.
+Release it before user callbacks, file locking and nested helper calls. Julia
+scan output also takes HDF5.jl's API lock to coordinate with its own calls.
+Other clients using raw HDF5 pointers or separate copies of the Rust library
+must arrange their own coordination. File locks still protect queue transactions.
+
+Exercise a delayed file-close failure after a successful real close in a test
+thread, invalid child handles and concurrent independent files with distinct
+readback. Retain the separate multiprocess queue test and Julia round-trip
+checks. No changes to numerical kernels or the on-disk layout.
+
+## 49. Compare the native benchmark on one runner (2026-12-12)
+
+The December alert compares different VMs. A local paired comparison of
+the two revisions found no comparable effect. Runner image versions
+differed, but the available logs cannot identify the cause. Retain the
+published absolute series, the 150% historical alert and native dispatch
+assertion. On main pushes, make a second 150% comparison mandatory against
+the pre-push main SHA on the same machine. When this passes, report the
+cross-machine alert as a warning. With no predecessor the historical check
+still fails on alert. Keep all code execution in the read-only job.
+
+Use the same current fixture in separate Julia processes with each checkout's
+own package and locked portable library, fixed thread counts and FFTW
+planning. Copy the resolved manifest for identical projects. Resolve changed
+projects separately. Check the actual loaded library and abort on missing
+or invalid measurements. Log CPU, toolchain and trial details. Keep the
+existing best-of-five, 50-step metric so the public history stays comparable.
+Validate acceptance at the threshold, refusal above it and malformed data,
+then exercise the two real checkouts locally. Hosted confirmation requires
+an authorized main push.

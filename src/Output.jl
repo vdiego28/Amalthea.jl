@@ -615,12 +615,15 @@ function write_scan_point_native(fpath::AbstractString, y::AbstractArray, z::Abs
     yc = convert(Array{ComplexF64}, y)
     zc = convert(Array{Float64}, z)
     dims = UInt64[size(yc)...]
-    rc = ccall((:scan_write_point_ffi, _LIBAMALTHEA_OUT), Cint,
+    # Coordinate with HDF5.jl even when the shared library is a serial build.
+    rc = lock(HDF5.API.liblock) do
+        ccall((:scan_write_point_ffi, _LIBAMALTHEA_OUT), Cint,
                (Cstring, Cstring, Ptr{ComplexF64}, Ptr{UInt64}, Csize_t,
                 Cstring, Ptr{Float64}, Csize_t, Cstring),
                fpath, yname, yc, dims, length(dims),
                tname, zc, length(zc),
                isnothing(lockpath) ? Cstring(C_NULL) : String(lockpath))
+    end
     rc == 0 || error("native scan_write_point failed (rc=$rc) for $fpath")
     return fpath
 end

@@ -135,10 +135,9 @@ impl ScanQueue {
                     &mut qdata,
                     |writer, dset_id, qdata| writer.write_dataset_int(dset_id, qdata),
                 )?;
-                Ok(Some(idx))
-            } else {
-                Ok(None)
             }
+            writer.close()?;
+            Ok(found_idx)
         })();
 
         let _ = lock.unlock();
@@ -183,7 +182,7 @@ impl ScanQueue {
                 },
             )?;
 
-            Ok(())
+            writer.close()
         })();
 
         let _ = lock.unlock();
@@ -232,11 +231,10 @@ pub unsafe extern "C" fn init_scan_queue(
                 &dims,
             )?;
             let result = writer.write_dataset_int(dset_id, &qdata);
-            writer.close_dataset(dset_id);
-            result?;
+            result.and(writer.close_dataset(dset_id))?;
         }
         // Flush/close the file before another process obtains the queue lock.
-        drop(writer);
+        writer.close()?;
         lock.unlock()
     };
     if let Err(err) = initialize() {

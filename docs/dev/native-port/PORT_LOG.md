@@ -10108,3 +10108,117 @@ realfft 3.5.1 and libc 0.2.191. On the combined tree, Linux
 and the process integration test. The required Julia-launched HDF5 gate
 passed all five serial cases and the multiprocess queue case. Both PRs
 had passing hosted checks before integration.
+
+## 2026-12-12 — Paired native benchmark investigation — Codex
+
+**Status at this checkpoint** The hosted slowdown did not reproduce on this
+host. Its original cause remains undetermined.
+
+**Design** [Performance audit plan](PERFORMANCE_AUDIT_PLAN.md) and
+[PLANS §49](PLANS.md#49-compare-the-native-benchmark-on-one-runner-2026-12-12).
+This investigation measures the existing CI fixture only. No solver changes
+or new cross-platform speed claims.
+
+**Method** Exported `c4f2d7a5` and `c0943b68` with `git archive` into separate
+trees with the same Julia manifest. In each amalthea directory ran
+`AMALTHEA_CUDA_BUILD=off RUSTFLAGS='' cargo build --locked --release`.
+Evidence in `.rust_test_logs/phase-a-20261212/` includes host.txt, build logs,
+pair.py, samples.txt, individual JSON, revision logs, stats.py and stats.txt.
+Ran `python3 pair.py` and `python3 stats.py` there. Ryzen 5 5600X, CPU 2,
+Julia 1.12.6, Rust 1.98.1, FFTW 3.3.11 estimate, one thread. Each revision
+ran in its own process, twice with reversed startup order. Each process ran
+two warmups and five measured samples, with revision order randomized in
+each pair. Every sample used the original best of five 50-step trials.
+Checked loaded library paths, native selection and finite positive results.
+
+**Results** Median 1.993309 → 2.001711 ms/step, relative MAD 0.57% and 0.78%.
+Median paired ratio 1.000448, descriptive 95% paired bootstrap interval
+[0.997831, 1.003979] with 20,000 resamples. Only two process pairs were
+used. No evidence here for reverting either dependency. Hosted jobs
+[143863478665](https://github.com/vdiego28/Amalthea.jl/actions/runs/46992636351/job/143863478665)
+and [144177859216](https://github.com/vdiego28/Amalthea.jl/actions/runs/47084798298/job/144177859216)
+both selected native with Julia 1.13.4, FFTW.jl 1.10.0 and Rust 1.100.1.
+Ubuntu image revisions differed (20261122.9.1 and 20261129.15.1).
+Neither job recorded CPU model. These observations cannot isolate the
+effect of VM hardware, image or load.
+
+**Changes** The read-only benchmark job in `.github/workflows/run_tests.yml`
+checks the pre-push main SHA on the same host. The historical series still
+alerts at 150%. A passing pair makes the cross-VM alert advisory. A pair
+above 150% fails the job. `test/benchmark_native_default.jl` verifies package
+and library paths, records trials and refuses missing native code. Updated
+the local AGENTS.md reference. `python3 test/test_benchmark_guard.py`
+passed three tests including rejection of the original alert pair. A separate
+fresh-process replay with the updated fixture and `test/benchmark_guard.py`
+reported 1.013280×. Actionlint 1.7.12 passed. See the
+[queue](../BACKLOG.md#start-here--current-resume-queue) for hosted acceptance.
+
+## 2026-12-12 — Julia runtime candidate verification — Codex
+
+**Status at this checkpoint** The Linux candidate passed locally. The deployed
+cloud instance was unavailable for inspection.
+
+**Scope** Rechecked the [October findings](#2026-10-03--native-hdf5-bounds-and-queue-preservation--codex).
+The host default Julia 1.12.6 still loaded libgit2 1.9.0 and libcurl 8.15.0.
+Downloaded the official Linux x86_64 Julia 1.13.5 archive and verified SHA-256
+`3e43b510e4174d2cf711d181eeb6980f87116224eac9d8c9a0ec21d6ec8acad1` against
+Julia's versions manifest and published checksum. The isolated process
+reported libgit2 1.9.7 and libcurl 8.23.0 from its own lib/julia directory.
+See [libgit2 release notes](https://github.com/libgit2/libgit2/releases/tag/v1.9.7)
+and [curl proxy advisory](https://curl.se/docs/CVE-2026-86414.html).
+Scope is limited to these checks. No default runtime or cloud settings changed.
+
+**Checks** Evidence under `.rust_test_logs/phase-a-20261212/` includes
+runtime.jl, runtime-release.log, runtime-check.log and hdf513.log.
+With the candidate first on PATH and a separate writable depot ahead of
+the existing packages, ran `julia --startup-file=no --project .rust_test_logs/phase-a-20261212/runtime.jl`.
+LibGit2 read HEAD, HDF5 data survived reopening, and Downloads retrieved
+both the v1.1.0 checksum manifest and the Linux x86_64 library. Both matched
+the [release report](../releases/v1.1.0-verification.json). With
+`AMALTHEA_CUDA_BUILD=off RUSTFLAGS=''`, ran
+`julia --project --startup-file=no test/run_rust_hdf5.jl` with seven required
+tests and one multiprocess case passing. See the
+[queue](../BACKLOG.md#start-here--current-resume-queue) for deployment.
+
+## 2026-12-12 — Native HDF5 reliability — Codex
+
+**Did** Implemented [PLANS §48](PLANS.md#48-native-hdf5-close-and-concurrency-handling-2026-12-12)
+in `amalthea/src/io.rs`, `scans.rs` and `src/Output.jl`. Hdf5Writer and
+Dataspace close explicitly on success. Scan writes and queue initialization,
+checkout and completion propagate failures through existing FFI statuses.
+Native calls serialize across files. Julia scan output coordinates with
+HDF5.jl's API lock. No C symbols, layout or solver changes. Extended
+`amalthea/src/lib.rs`, `amalthea/tests/hdf5_queue_process.rs` and
+`test/run_rust_hdf5.jl`. An error at close leaves the write outcome uncertain.
+
+**Checks** In `.rust_test_logs/phase-a-20261212/`, serial.txt records
+`H5is_library_threadsafe` returning false for the h5py HDF5 2.0.0 library.
+With AMALTHEA_HDF5_LIB pointing to that file, its directory on LD_LIBRARY_PATH,
+`AMALTHEA_REQUIRE_HDF5_TESTS=1 AMALTHEA_CUDA_BUILD=off RUSTFLAGS=''`, ran
+`cargo test --locked --release --lib test_hdf5_ -- --test-threads=1` in
+amalthea. All seven passed, including four writers reopening and checking
+distinct integer arrays for eight rounds each. Late file-close failure was
+simulated on the test thread after a real close. Invalid child handles exercised
+real errors. Julia's thread-safe HDF5 passed the same tests plus the process
+queue case on Julia 1.12.6 and 1.13.5. `cargo fmt --check` passed.
+`cargo clippy --locked --release --lib --tests` completed with warnings,
+including existing nested conditions and file-open options (clippy.log).
+
+**Workflow replay** Locally ran the read-only benchmark shell steps from
+[§49](PLANS.md#49-compare-the-native-benchmark-on-one-runner-2026-12-12)
+with the changed sources against a separately fetched and built `c0943b68`.
+The ratio was 0.966693× (ci.log and ci-*.json). Checked the unchanged engine
+lock separately. This run overlapped validation and checks workflow behavior
+only. No publishing step executed. `python3 -B -m unittest discover -s test -p 'test*release*.py'`
+passed 47 tests. Removed temporary builds and downloads, retaining scripts,
+manifest, hashes, JSON and logs. See the [queue](../BACKLOG.md#start-here--current-resume-queue).
+
+**Status at this checkpoint** Local CPU validation passed.
+`python3 test/validate.py --groups rust io --max-workers 4` recorded results in
+`.rust_test_logs/validation/20261212T202652Z-9mi_zxas/`. Cargo passed 107 unit
+tests, five policy tests and the process integration case. Required HDF5
+passed 7 + 1. Julia rust passed 43,080 assertions with 11 expected broken
+checks. I/O passed 2,358/2,358 including all 180 scan assertions. Plasma
+single-step and full-solve relative differences were 3.40e-17 and 1.43e-16.
+The strong-energy Julia plasma effect was 0.02551 against a native/Julia
+difference of 3.36e-15. No GPU or hosted acceptance claimed.

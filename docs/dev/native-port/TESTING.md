@@ -327,9 +327,10 @@ It also runs `julia --startup-file=no --project test/run_rust_hdf5.jl` as a
 required standalone HDF5 gate, recorded in `rust-hdf5-tests.log`. The launcher
 passes Julia's resolved HDF5 library and dependency search paths to a fresh
 Rust process with `AMALTHEA_REQUIRE_HDF5_TESTS=1`; unavailable HDF5 fails this
-gate. Its five serial tests check real/complex dataset readback, exact buffer
+gate. Its seven serial tests check real/complex dataset readback, exact buffer
 lengths, scalar and empty datasets, rank/extent validation, queue-state
-preservation and safe initializer failures. This includes HDF5 initialization
+preservation, safe initializer failures, checked close errors and concurrent
+independent-file readback. This includes HDF5 initialization
 before Julia has initialized the library in the child. Rejected transfers
 must leave existing values and caller-buffer sentinels unchanged. The same
 gate runs in the Linux, macOS and Windows Rust CI jobs after Julia dependency
@@ -466,6 +467,16 @@ when reproducing the hosted Julia invocation:
 ```bash
 python3 test/parallel_group_tests.py --group physics --max-workers 2 --ci
 ```
+
+### Same-runner benchmark guard
+
+Run `python3 test/test_benchmark_guard.py` to check the comparison policy.
+With portable CPU builds in two instantiated checkouts, run the same
+`test/benchmark_native_default.jl` by absolute path under each checkout's
+`--project` in a fresh process. Pass the destination JSON path as the first
+argument. Compare with `python3 test/benchmark_guard.py BEFORE.json AFTER.json`.
+A missing native path, invalid measurement or ratio above 1.50 fails the
+check. See [PLANS §49](PLANS.md#49-compare-the-native-benchmark-on-one-runner-2026-12-12).
 
 ## 6. Definition of done for a native work item
 

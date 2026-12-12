@@ -612,6 +612,99 @@ mod tests {
     }
 
     #[test]
+    fn test_hdf5_close_errors() {
+        use super::io::FAIL_NEXT_FILE_CLOSE;
+        use super::scans::{checkout_next_index, free_scan_queue, init_scan_queue, mark_completed};
+        let _guard = HDF5_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let Some(_) = hdf5_api_or_skip("HDF5 close errors") else {
+            return;
+        };
+        let directory = Hdf5TestDirectory::new();
+        let path = directory.0.join("point.h5");
+        let writer = Hdf5Writer::open_or_create(path.to_str().unwrap()).unwrap();
+        assert!(writer.close_dataset(-1).is_err());
+        assert!(writer.close_group(-1).is_err());
+        writer.close().unwrap();
+
+        // Simulate an error reported only when flushing the file. The test
+        // still closes each real HDF5 handle and leaves other threads alone.
+        let point = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        let path = directory.0.join("queue.h5");
+        let queue = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        unsafe {
+            FAIL_NEXT_FILE_CLOSE.set(true);
+            assert_eq!(
+                super::ffi::scan_write_point_ffi(
+                    point.as_ptr(),
+                    c"field".as_ptr(),
+                    [Complex::new(1., 2.)].as_ptr(),
+                    [1].as_ptr(),
+                    1,
+                    c"z".as_ptr(),
+                    [0.].as_ptr(),
+                    1,
+                    std::ptr::null()
+                ),
+                -2
+            );
+            FAIL_NEXT_FILE_CLOSE.set(true);
+            assert!(init_scan_queue(queue.as_ptr(), 2).is_null());
+            let q = init_scan_queue(queue.as_ptr(), 2);
+            assert!(!q.is_null());
+            FAIL_NEXT_FILE_CLOSE.set(true);
+            assert_eq!(checkout_next_index(q), -2);
+            FAIL_NEXT_FILE_CLOSE.set(true);
+            assert_eq!(mark_completed(q, 0, 1), -2);
+            free_scan_queue(q);
+        }
+    }
+
+    #[test]
+    fn test_hdf5_independent_files() {
+        let _guard = HDF5_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let Some(api) = hdf5_api_or_skip("HDF5 independent files") else {
+            return;
+        };
+        let directory = Hdf5TestDirectory::new();
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for worker in 0..4 {
+                let path = directory.0.join(format!("worker-{worker}.h5"));
+                let start = &start;
+                scope.spawn(move || {
+                    let path = path.to_str().unwrap();
+                    start.wait();
+                    for round in 0..8 {
+                        let data = [worker, round, worker * 10 + round];
+                        let writer = Hdf5Writer::open_or_create(path).unwrap();
+                        let id = writer
+                            .create_dataset_2d(
+                                writer.file_id,
+                                "values",
+                                api.h5t_native_int,
+                                &[3],
+                                &[3],
+                            )
+                            .unwrap();
+                        writer.write_dataset_int(id, &data).unwrap();
+                        writer.close_dataset(id).unwrap();
+                        writer.close().unwrap();
+                        let reader = Hdf5Writer::open_existing(path).unwrap();
+                        let mut actual = [-1; 3];
+                        reader
+                            .with_existing_int_dataset_2d("values", &mut actual, |w, id, buf| {
+                                w.read_dataset_int(id, buf)
+                            })
+                            .unwrap();
+                        reader.close().unwrap();
+                        assert_eq!(actual, data);
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
     fn test_hdf5_io_basic() {
         let _guard = HDF5_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
         let Some(api) = hdf5_api_or_skip("HDF5 IO test") else {
@@ -630,15 +723,15 @@ mod tests {
             .create_dataset_2d(group_id, "energy", api.h5t_native_double, &[5], &[5])
             .unwrap();
         writer.write_dataset_f64(dset_id, &energy).unwrap();
-        writer.close_dataset(dset_id);
+        writer.close_dataset(dset_id).unwrap();
 
         let dset_c_id = writer
             .create_dataset_2d(group_id, "field", api.h5t_complex, &[2], &[2])
             .unwrap();
         writer.write_dataset_complex(dset_c_id, &field).unwrap();
-        writer.close_dataset(dset_c_id);
+        writer.close_dataset(dset_c_id).unwrap();
 
-        writer.close_group(group_id);
+        writer.close_group(group_id).unwrap();
         drop(writer);
 
         // Reopen the file to check persisted real and compound-complex values.
@@ -657,7 +750,7 @@ mod tests {
                 energy_read.as_mut_ptr() as *mut libc::c_void,
             )
         };
-        reader.close_dataset(dset_id);
+        reader.close_dataset(dset_id).unwrap();
         assert!(status >= 0, "Failed to read persisted double dataset");
         assert_eq!(energy_read, energy);
 
@@ -675,7 +768,7 @@ mod tests {
                 field_read.as_mut_ptr() as *mut libc::c_void,
             )
         };
-        reader.close_dataset(dset_id);
+        reader.close_dataset(dset_id).unwrap();
         assert!(status >= 0, "Failed to read persisted complex dataset");
         assert_eq!(field_read, field);
     }
@@ -784,7 +877,7 @@ mod tests {
         writer.read_dataset_int(int_id, &mut ints_read).unwrap();
         assert_eq!(ints_read, ints);
         for dset_id in [double_id, complex_id, int_id] {
-            writer.close_dataset(dset_id);
+            writer.close_dataset(dset_id).unwrap();
         }
 
         // An empty slice is valid when the dataset itself has no elements.
@@ -804,7 +897,7 @@ mod tests {
                     writer.read_dataset_int(dset_id, &mut []).unwrap();
                 }
             }
-            writer.close_dataset(dset_id);
+            writer.close_dataset(dset_id).unwrap();
         }
     }
 
@@ -879,7 +972,7 @@ mod tests {
                 .is_err(),
             "A scalar and a one-element vector have different shapes"
         );
-        writer.close_dataset(scalar_id);
+        writer.close_dataset(scalar_id).unwrap();
 
         let dset_id = writer
             .create_dataset_2d(writer.file_id, "matrix", api.h5t_native_int, &dims, &dims)
@@ -904,7 +997,7 @@ mod tests {
         let reopened = writer
             .create_dataset_2d(writer.file_id, "matrix", api.h5t_native_int, &dims, &dims)
             .unwrap();
-        writer.close_dataset(reopened);
+        writer.close_dataset(reopened).unwrap();
         let extent_backing = [2, 2, 1];
         for invalid_rank in [
             &extent_backing[..0],
@@ -916,7 +1009,7 @@ mod tests {
         let mut persisted = [0; 4];
         writer.read_dataset_int(dset_id, &mut persisted).unwrap();
         assert_eq!(persisted, [11, 22, 33, 44]);
-        writer.close_dataset(dset_id);
+        writer.close_dataset(dset_id).unwrap();
 
         let overflow_path = directory.0.join("overflow_output.h5");
         let original = b"Existing output must survive invalid dimensions";
@@ -956,7 +1049,7 @@ mod tests {
                     .create_dataset_2d(writer.file_id, "qdata", api.h5t_native_int, dims, dims)
                     .unwrap();
                 writer.write_dataset_int(dset_id, &existing_states).unwrap();
-                writer.close_dataset(dset_id);
+                writer.close_dataset(dset_id).unwrap();
             }
             let queue = ScanQueue::new(qfile, total_points);
             assert!(queue.checkout_next_index().is_err());
@@ -972,7 +1065,7 @@ mod tests {
             let dset_id = reader.open_dataset_2d(reader.file_id, "qdata").unwrap();
             let mut persisted = [0; 4];
             reader.read_dataset_int(dset_id, &mut persisted).unwrap();
-            reader.close_dataset(dset_id);
+            reader.close_dataset(dset_id).unwrap();
             assert_eq!(persisted, existing_states);
         }
 
@@ -989,7 +1082,7 @@ mod tests {
             writer.read_dataset_int(dset_id, &mut initialized).unwrap();
             assert_eq!(initialized, [0; 4]);
             writer.write_dataset_int(dset_id, &existing_states).unwrap();
-            writer.close_dataset(dset_id);
+            writer.close_dataset(dset_id).unwrap();
         }
         let queue_ptr = unsafe { super::scans::init_scan_queue(c_path.as_ptr(), 4) };
         assert!(!queue_ptr.is_null(), "A matching queue must reopen");
@@ -999,7 +1092,7 @@ mod tests {
             let dset_id = reader.open_dataset_2d(reader.file_id, "qdata").unwrap();
             let mut persisted = [0; 4];
             reader.read_dataset_int(dset_id, &mut persisted).unwrap();
-            reader.close_dataset(dset_id);
+            reader.close_dataset(dset_id).unwrap();
             assert_eq!(
                 persisted, existing_states,
                 "Reopening must preserve progress"
@@ -1050,7 +1143,7 @@ mod tests {
                 .create_dataset_2d(writer.file_id, "qdata", api.h5t_native_int, &[4], &[4])
                 .unwrap();
             writer.write_dataset_int(dset_id, &[0; 4]).unwrap();
-            writer.close_dataset(dset_id);
+            writer.close_dataset(dset_id).unwrap();
         }
         let queue = ScanQueue::new(qfile, 4);
 

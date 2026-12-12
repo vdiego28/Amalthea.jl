@@ -411,6 +411,22 @@ pub fn get_hdf5_api() -> Result<&'static Hdf5Api, String> {
         .map_err(|e| e.clone())
 }
 
+// OnceLock serializes startup. Serialize subsequent calls too, since the
+// dynamically loaded library can be a non-thread-safe build. Never hold
+// this lock while waiting for a file lock or calling a user closure.
+fn hdf5_call<T>(call: impl FnOnce() -> T) -> T {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    call()
+}
+
+fn check_close(status: libc::c_int, object: &str) -> Result<(), String> {
+    if status < 0 {
+        return Err(format!("Failed to close HDF5 {object}"));
+    }
+    Ok(())
+}
+
 pub struct Hdf5Writer {
     pub file_id: i64,
     api: &'static Hdf5Api,
@@ -422,8 +438,22 @@ struct Dataspace {
 }
 
 impl Dataspace {
+    fn close(mut self) -> Result<(), String> {
+        let id = std::mem::replace(&mut self.id, -1);
+        check_close(
+            unsafe { hdf5_call(|| (self.api.H5Sclose)(id)) },
+            "dataspace",
+        )
+    }
+
+    fn checked_dimensions(self) -> Result<Vec<u64>, String> {
+        let dims = self.dimensions()?;
+        self.close()?;
+        Ok(dims)
+    }
+
     fn dataset(api: &'static Hdf5Api, dset_id: i64) -> Result<Self, String> {
-        let id = unsafe { (api.H5Dget_space)(dset_id) };
+        let id = unsafe { hdf5_call(|| (api.H5Dget_space)(dset_id)) };
         if id < 0 {
             return Err("Failed to get dataset dataspace".to_string());
         }
@@ -436,7 +466,9 @@ impl Dataspace {
             return Err("Invalid dataspace dimension-array lengths".to_string());
         }
         let id = unsafe {
-            (api.H5Screate_simple)(dims.len() as libc::c_int, dims.as_ptr(), maxdims.as_ptr())
+            hdf5_call(|| {
+                (api.H5Screate_simple)(dims.len() as libc::c_int, dims.as_ptr(), maxdims.as_ptr())
+            })
         };
         if id < 0 {
             return Err("Failed to create dataspace".to_string());
@@ -445,13 +477,19 @@ impl Dataspace {
     }
 
     fn dimensions(&self) -> Result<Vec<u64>, String> {
-        let rank = unsafe { (self.api.H5Sget_simple_extent_ndims)(self.id) };
+        let rank = unsafe { hdf5_call(|| (self.api.H5Sget_simple_extent_ndims)(self.id)) };
         if !(0..=32).contains(&rank) {
             return Err("Failed to get dataspace rank".to_string());
         }
         let mut dims = vec![0; rank as usize];
         let result = unsafe {
-            (self.api.H5Sget_simple_extent_dims)(self.id, dims.as_mut_ptr(), std::ptr::null_mut())
+            hdf5_call(|| {
+                (self.api.H5Sget_simple_extent_dims)(
+                    self.id,
+                    dims.as_mut_ptr(),
+                    std::ptr::null_mut(),
+                )
+            })
         };
         if result != rank {
             return Err("Failed to get dataspace dimensions".to_string());
@@ -460,15 +498,17 @@ impl Dataspace {
     }
 
     fn element_count(&self) -> Result<usize, String> {
-        let count = unsafe { (self.api.H5Sget_simple_extent_npoints)(self.id) };
+        let count = unsafe { hdf5_call(|| (self.api.H5Sget_simple_extent_npoints)(self.id)) };
         usize::try_from(count).map_err(|_| "Invalid dataspace element count".to_string())
     }
 }
 
 impl Drop for Dataspace {
     fn drop(&mut self) {
-        unsafe {
-            (self.api.H5Sclose)(self.id);
+        if self.id >= 0 {
+            unsafe {
+                hdf5_call(|| (self.api.H5Sclose)(self.id));
+            }
         }
     }
 }
@@ -478,10 +518,11 @@ impl Hdf5Writer {
         let api = get_hdf5_api()?;
         let c_fpath = CString::new(fpath).map_err(|_| "Invalid filepath".to_string())?;
         unsafe {
-            let file_id = (api.H5Fopen)(c_fpath.as_ptr(), H5F_ACC_RDWR, H5P_DEFAULT);
+            let file_id = hdf5_call(|| (api.H5Fopen)(c_fpath.as_ptr(), H5F_ACC_RDWR, H5P_DEFAULT));
             if file_id < 0 {
-                let file_id =
-                    (api.H5Fcreate)(c_fpath.as_ptr(), H5F_ACC_EXCL, H5P_DEFAULT, H5P_DEFAULT);
+                let file_id = hdf5_call(|| {
+                    (api.H5Fcreate)(c_fpath.as_ptr(), H5F_ACC_EXCL, H5P_DEFAULT, H5P_DEFAULT)
+                });
                 if file_id < 0 {
                     return Err(format!("Failed to open or create HDF5 file: {}", fpath));
                 }
@@ -495,7 +536,7 @@ impl Hdf5Writer {
         let api = get_hdf5_api()?;
         let c_fpath = CString::new(fpath).map_err(|_| "Invalid filepath".to_string())?;
         unsafe {
-            let file_id = (api.H5Fopen)(c_fpath.as_ptr(), H5F_ACC_RDWR, H5P_DEFAULT);
+            let file_id = hdf5_call(|| (api.H5Fopen)(c_fpath.as_ptr(), H5F_ACC_RDWR, H5P_DEFAULT));
             if file_id < 0 {
                 return Err(format!("Failed to open existing HDF5 file: {}", fpath));
             }
@@ -506,20 +547,24 @@ impl Hdf5Writer {
     pub fn create_group(&self, name: &str) -> Result<i64, String> {
         let c_name = CString::new(name).map_err(|_| "Invalid group name".to_string())?;
         unsafe {
-            let exists = (self.api.H5Lexists)(self.file_id, c_name.as_ptr(), H5P_DEFAULT);
+            let exists =
+                hdf5_call(|| (self.api.H5Lexists)(self.file_id, c_name.as_ptr(), H5P_DEFAULT));
             if exists > 0 {
-                let group_id = (self.api.H5Gopen2)(self.file_id, c_name.as_ptr(), H5P_DEFAULT);
+                let group_id =
+                    hdf5_call(|| (self.api.H5Gopen2)(self.file_id, c_name.as_ptr(), H5P_DEFAULT));
                 if group_id >= 0 {
                     return Ok(group_id);
                 }
             }
-            let group_id = (self.api.H5Gcreate2)(
-                self.file_id,
-                c_name.as_ptr(),
-                H5P_DEFAULT,
-                H5P_DEFAULT,
-                H5P_DEFAULT,
-            );
+            let group_id = hdf5_call(|| {
+                (self.api.H5Gcreate2)(
+                    self.file_id,
+                    c_name.as_ptr(),
+                    H5P_DEFAULT,
+                    H5P_DEFAULT,
+                    H5P_DEFAULT,
+                )
+            });
             if group_id < 0 {
                 return Err(format!("Failed to create group: {}", name));
             }
@@ -538,12 +583,13 @@ impl Hdf5Writer {
         let c_name = CString::new(name).map_err(|_| "Invalid dataset name".to_string())?;
         let space = Dataspace::simple(self.api, dims, maxdims)?;
         unsafe {
-            let exists = (self.api.H5Lexists)(loc_id, c_name.as_ptr(), H5P_DEFAULT);
+            let exists = hdf5_call(|| (self.api.H5Lexists)(loc_id, c_name.as_ptr(), H5P_DEFAULT));
             if exists < 0 {
                 return Err(format!("Failed to check dataset: {}", name));
             }
             if exists > 0 {
-                let dset_id = (self.api.H5Dopen2)(loc_id, c_name.as_ptr(), H5P_DEFAULT);
+                let dset_id =
+                    hdf5_call(|| (self.api.H5Dopen2)(loc_id, c_name.as_ptr(), H5P_DEFAULT));
                 if dset_id < 0 {
                     return Err(format!("Failed to open dataset: {}", name));
                 }
@@ -554,25 +600,32 @@ impl Hdf5Writer {
                     if existing.element_count()? != space.element_count()? {
                         return Err("Existing dataset element count differs".to_string());
                     }
-                    Ok(())
+                    existing.close()?;
+                    space.close()
                 })();
                 if let Err(err) = validation {
-                    self.close_dataset(dset_id);
+                    let _ = self.close_dataset(dset_id);
                     return Err(err);
                 }
                 return Ok(dset_id);
             }
-            let dset_id = (self.api.H5Dcreate2)(
-                loc_id,
-                c_name.as_ptr(),
-                dtype,
-                space.id,
-                H5P_DEFAULT,
-                H5P_DEFAULT,
-                H5P_DEFAULT,
-            );
+            let dset_id = hdf5_call(|| {
+                (self.api.H5Dcreate2)(
+                    loc_id,
+                    c_name.as_ptr(),
+                    dtype,
+                    space.id,
+                    H5P_DEFAULT,
+                    H5P_DEFAULT,
+                    H5P_DEFAULT,
+                )
+            });
             if dset_id < 0 {
                 return Err(format!("Failed to create dataset: {}", name));
+            }
+            if let Err(err) = space.close() {
+                let _ = self.close_dataset(dset_id);
+                return Err(err);
             }
             Ok(dset_id)
         }
@@ -581,11 +634,11 @@ impl Hdf5Writer {
     pub fn open_dataset_2d(&self, loc_id: i64, name: &str) -> Result<i64, String> {
         let c_name = CString::new(name).map_err(|_| "Invalid dataset name".to_string())?;
         unsafe {
-            let exists = (self.api.H5Lexists)(loc_id, c_name.as_ptr(), H5P_DEFAULT);
+            let exists = hdf5_call(|| (self.api.H5Lexists)(loc_id, c_name.as_ptr(), H5P_DEFAULT));
             if exists <= 0 {
                 return Err(format!("Failed to open dataset: {}", name));
             }
-            let dset_id = (self.api.H5Dopen2)(loc_id, c_name.as_ptr(), H5P_DEFAULT);
+            let dset_id = hdf5_call(|| (self.api.H5Dopen2)(loc_id, c_name.as_ptr(), H5P_DEFAULT));
             if dset_id < 0 {
                 return Err(format!("Failed to open dataset: {}", name));
             }
@@ -595,7 +648,9 @@ impl Hdf5Writer {
 
     pub(crate) fn dataset_exists(&self, name: &str) -> Result<bool, String> {
         let c_name = CString::new(name).map_err(|_| "Invalid dataset name".to_string())?;
-        let exists = unsafe { (self.api.H5Lexists)(self.file_id, c_name.as_ptr(), H5P_DEFAULT) };
+        let exists = unsafe {
+            hdf5_call(|| (self.api.H5Lexists)(self.file_id, c_name.as_ptr(), H5P_DEFAULT))
+        };
         if exists < 0 {
             return Err(format!("Failed to check dataset: {}", name));
         }
@@ -615,12 +670,12 @@ impl Hdf5Writer {
         let result = self
             .validate_dataset_shape(dset_id, &[data.len() as u64])
             .and_then(|()| op(self, dset_id, data));
-        self.close_dataset(dset_id);
-        result
+        let closed = self.close_dataset(dset_id);
+        result.and_then(|value| closed.map(|()| value))
     }
 
     fn validate_dataset_shape(&self, dset_id: i64, dims: &[u64]) -> Result<(), String> {
-        let actual = Dataspace::dataset(self.api, dset_id)?.dimensions()?;
+        let actual = Dataspace::dataset(self.api, dset_id)?.checked_dimensions()?;
         if actual != dims {
             return Err(format!(
                 "Dataset dimensions {:?} differ from requested {:?}",
@@ -648,81 +703,93 @@ impl Hdf5Writer {
     pub fn write_dataset_f64(&self, dset_id: i64, data: &[f64]) -> Result<(), String> {
         let (memory_space, file_space) = self.transfer_spaces(dset_id, data.len())?;
         unsafe {
-            let res = (self.api.H5Dwrite)(
-                dset_id,
-                self.api.h5t_native_double,
-                memory_space.id,
-                file_space.id,
-                H5P_DEFAULT,
-                data.as_ptr() as *const libc::c_void,
-            );
+            let res = hdf5_call(|| {
+                (self.api.H5Dwrite)(
+                    dset_id,
+                    self.api.h5t_native_double,
+                    memory_space.id,
+                    file_space.id,
+                    H5P_DEFAULT,
+                    data.as_ptr() as *const libc::c_void,
+                )
+            });
             if res < 0 {
                 return Err("Failed to write double dataset".to_string());
             }
-            Ok(())
+            memory_space.close().and(file_space.close())
         }
     }
 
     pub fn write_dataset_complex(&self, dset_id: i64, data: &[Complex<f64>]) -> Result<(), String> {
         let (memory_space, file_space) = self.transfer_spaces(dset_id, data.len())?;
         unsafe {
-            let res = (self.api.H5Dwrite)(
-                dset_id,
-                self.api.h5t_complex,
-                memory_space.id,
-                file_space.id,
-                H5P_DEFAULT,
-                data.as_ptr() as *const libc::c_void,
-            );
+            let res = hdf5_call(|| {
+                (self.api.H5Dwrite)(
+                    dset_id,
+                    self.api.h5t_complex,
+                    memory_space.id,
+                    file_space.id,
+                    H5P_DEFAULT,
+                    data.as_ptr() as *const libc::c_void,
+                )
+            });
             if res < 0 {
                 return Err("Failed to write complex dataset".to_string());
             }
-            Ok(())
+            memory_space.close().and(file_space.close())
         }
     }
 
     pub fn write_dataset_int(&self, dset_id: i64, data: &[i32]) -> Result<(), String> {
         let (memory_space, file_space) = self.transfer_spaces(dset_id, data.len())?;
         unsafe {
-            let res = (self.api.H5Dwrite)(
-                dset_id,
-                self.api.h5t_native_int,
-                memory_space.id,
-                file_space.id,
-                H5P_DEFAULT,
-                data.as_ptr() as *const libc::c_void,
-            );
+            let res = hdf5_call(|| {
+                (self.api.H5Dwrite)(
+                    dset_id,
+                    self.api.h5t_native_int,
+                    memory_space.id,
+                    file_space.id,
+                    H5P_DEFAULT,
+                    data.as_ptr() as *const libc::c_void,
+                )
+            });
             if res < 0 {
                 return Err("Failed to write int dataset".to_string());
             }
-            Ok(())
+            memory_space.close().and(file_space.close())
         }
     }
 
     pub fn read_dataset_int(&self, dset_id: i64, data: &mut [i32]) -> Result<(), String> {
         let (memory_space, file_space) = self.transfer_spaces(dset_id, data.len())?;
         unsafe {
-            let res = (self.api.H5Dread)(
-                dset_id,
-                self.api.h5t_native_int,
-                memory_space.id,
-                file_space.id,
-                H5P_DEFAULT,
-                data.as_mut_ptr() as *mut libc::c_void,
-            );
+            let res = hdf5_call(|| {
+                (self.api.H5Dread)(
+                    dset_id,
+                    self.api.h5t_native_int,
+                    memory_space.id,
+                    file_space.id,
+                    H5P_DEFAULT,
+                    data.as_mut_ptr() as *mut libc::c_void,
+                )
+            });
             if res < 0 {
                 return Err("Failed to read int dataset".to_string());
             }
-            Ok(())
+            memory_space.close().and(file_space.close())
         }
     }
 
     pub fn set_dataset_extent(&self, dset_id: i64, size: &[u64]) -> Result<(), String> {
-        if Dataspace::dataset(self.api, dset_id)?.dimensions()?.len() != size.len() {
+        if Dataspace::dataset(self.api, dset_id)?
+            .checked_dimensions()?
+            .len()
+            != size.len()
+        {
             return Err("Dataset resize dimensions have the wrong rank".to_string());
         }
         unsafe {
-            let res = (self.api.H5Dset_extent)(dset_id, size.as_ptr());
+            let res = hdf5_call(|| (self.api.H5Dset_extent)(dset_id, size.as_ptr()));
             if res < 0 {
                 return Err("Failed to resize dataset".to_string());
             }
@@ -730,16 +797,31 @@ impl Hdf5Writer {
         }
     }
 
-    pub fn close_dataset(&self, dset_id: i64) {
-        unsafe {
-            (self.api.H5Dclose)(dset_id);
-        }
+    pub fn close_dataset(&self, dset_id: i64) -> Result<(), String> {
+        check_close(
+            unsafe { hdf5_call(|| (self.api.H5Dclose)(dset_id)) },
+            "dataset",
+        )
     }
 
-    pub fn close_group(&self, group_id: i64) {
-        unsafe {
-            (self.api.H5Gclose)(group_id);
-        }
+    pub fn close_group(&self, group_id: i64) -> Result<(), String> {
+        check_close(
+            unsafe { hdf5_call(|| (self.api.H5Gclose)(group_id)) },
+            "group",
+        )
+    }
+
+    /// Complete pending writes before reporting success or releasing a queue lock.
+    pub fn close(mut self) -> Result<(), String> {
+        let id = std::mem::replace(&mut self.file_id, -1);
+        let status = unsafe { hdf5_call(|| (self.api.H5Fclose)(id)) };
+        #[cfg(test)]
+        let status = if FAIL_NEXT_FILE_CLOSE.replace(false) {
+            -1
+        } else {
+            status
+        };
+        check_close(status, "file")
     }
 
     /// Create an N-dimensional dataset whose `dims` are given in **Julia
@@ -843,16 +925,15 @@ pub fn scan_write_point(
 
     // Skeleton groups so the file structure matches HDF5Output's.
     let stats_gid = writer.create_group("stats")?;
-    writer.close_group(stats_gid);
+    writer.close_group(stats_gid)?;
     let meta_gid = writer.create_group("meta")?;
-    writer.close_group(meta_gid);
+    writer.close_group(meta_gid)?;
 
     // Field dataset (complex compound {r,i}), Julia-ordered dims.
     let dset_y =
         writer.create_dataset_nd_julia(writer.file_id, yname, api.h5t_complex, y_julia_dims)?;
     let wres = writer.write_dataset_complex(dset_y, y);
-    writer.close_dataset(dset_y);
-    wres?;
+    wres.and(writer.close_dataset(dset_y))?;
 
     // Propagation-coordinate dataset (f64, 1-D).
     let z_dims = [z.len() as u64];
@@ -864,10 +945,9 @@ pub fn scan_write_point(
         &z_dims,
     )?;
     let zres = writer.write_dataset_f64(dset_z, z);
-    writer.close_dataset(dset_z);
-    zres?;
+    zres.and(writer.close_dataset(dset_z))?;
 
-    Ok(())
+    writer.close()
 }
 
 /// RAII guard that releases a held `FlockLock` when dropped, so an early
@@ -881,8 +961,15 @@ impl Drop for LockGuard {
 
 impl Drop for Hdf5Writer {
     fn drop(&mut self) {
-        unsafe {
-            (self.api.H5Fclose)(self.file_id);
+        if self.file_id >= 0 {
+            unsafe {
+                hdf5_call(|| (self.api.H5Fclose)(self.file_id));
+            }
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FAIL_NEXT_FILE_CLOSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }

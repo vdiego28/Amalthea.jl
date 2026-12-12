@@ -24,5 +24,5 @@ function required_hdf5_tests(arguments, count)
     occursin("test result: ok. $count passed; 0 failed; 0 ignored;", results) ||
         error("Required standalone Rust HDF5 gate must exercise all $count tests without skips")
 end
-required_hdf5_tests(["--lib", "test_hdf5_"], 5)
+required_hdf5_tests(["--lib", "test_hdf5_"], 7)
 required_hdf5_tests(["--test", "hdf5_queue_process", "test_hdf5_queue_processes"], 1)

@@ -391,6 +391,14 @@ jobs:
     name: Native-path benchmark (regression guard)
     runs-on: ubuntu-latest
     if: github.event.pull_request.draft == false
+    outputs:
+      paired: ${{ steps.pair.outcome }}
+    env:
+      JULIA_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      RAYON_NUM_THREADS: '1'
+      RUSTFLAGS: ''
     steps:
       - uses: actions/checkout@v7
 
@@ -425,16 +433,37 @@ jobs:
         with:
           ignore-no-cache: true
 
-      # BACKLOG.md Phase G.3 — a lone dedicated job (not part of the sharded
-      # test matrix) so a slow/noisy shared runner can't contaminate the
-      # timing with unrelated load. test/benchmark_native_default.jl hard-
-      # asserts the fork's flagship default field-resolved workload (no env
-      # toggles) actually picks RustNativeStepper — the Phase C / REVIEW.md
-      # §3.2 regression, which showed up as a silent 0x-speedup fallback
-      # with no CI failure at all until this job existed — then writes
-      # native's own fixed-dt per-step wall time to a JSON file.
+      - name: Check benchmark comparison policy
+        run: python3 test/test_benchmark_guard.py
+
       - name: Run native-path benchmark
-        run: julia --project test/benchmark_native_default.jl
+        run: |
+          git diff --exit-code -- amalthea/Cargo.lock
+          lscpu
+          rustc -Vv
+          julia --startup-file=no --project test/benchmark_native_default.jl
+
+      # Compare the actual pre-push tip, including for multi-commit pushes.
+      # Keep the old checkout and all code execution in this read-only job.
+      - name: Compare with previous main on this runner
+        id: pair
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before != '0000000000000000000000000000000000000000'
+        env:
+          BEFORE: ${{ github.event.before }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=$(mktemp -d)
+          git fetch --no-tags --depth=1 origin "$BEFORE"
+          git archive "$BEFORE" | tar -x -C "$base"
+          if cmp -s Project.toml "$base/Project.toml"; then
+            cp Manifest.toml "$base/Manifest.toml"
+          else
+            julia --startup-file=no --project="$base" -e 'using Pkg; Pkg.instantiate()'
+          fi
+          (cd "$base/amalthea" && cargo build --locked --release)
+          julia --startup-file=no --project="$base" test/benchmark_native_default.jl "$base/before.json"
+          python3 test/benchmark_guard.py "$base/before.json" test/benchmark_result.json
 
       # The publisher runs as a separate write-scoped job, so this benchmark
       # job remains read-only on pull requests and non-main pushes.
@@ -476,7 +505,10 @@ jobs:
           # Keep this publisher at contents-only permission; alert comments
           # would require issues/pull-requests write access.
           comment-on-alert: false
-          fail-on-alert: true
+          # The same-runner comparison already fails the build above 1.50x.
+          # Keep historical alerts visible across VMs and enforce them when
+          # there was no main predecessor for a paired measurement.
+          fail-on-alert: ${{ needs.benchmark.outputs.paired != 'success' }}
 
   python-test:
     name: Python API Test (ubuntu-latest)

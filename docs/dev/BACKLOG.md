@@ -27,25 +27,57 @@ with a link; preserve unique evidence in its authoritative home. New work logs
 use file paths and symbols; line numbers are optional. New decisions go into
 the design before code and are linked from the log.
 
-## Start here — current resume queue (2026-09-06)
+<a id="start-here--current-resume-queue-2026-09-06"></a>
 
-This is the authoritative short queue. The long sections below retain design
-history and measured evidence, but older words such as "next", "not started",
-or "verified" inside a superseded narrative do not outrank this list.
+## Start here — current resume queue
 
-> **v1.1.0 published on 2026-12-02.** The [public release](https://github.com/vdiego28/Amalthea.jl/releases/tag/v1.1.0) includes
-> Luna #455 and #461 at `124dc5a`. All 26 public downloads matched the
-> [final verification report](releases/v1.1.0-verification.json). PRs #79,
-> #82 and #83 are integrated and upstream tracking issue #67 is closed.
-> The version-specific Zenodo DOI still needs independent verification.
->
-> **CoolProp 8.1 — [PR #84](https://github.com/vdiego28/Amalthea.jl/pull/84) is waiting on Julia support.**
-> Keep the standalone Python dependency at 8.0.0. General currently resolves
-> CoolProp.jl 0.2.2 against CoolProp_jll 7.x or 6.x, and lists 8.0.0 as the
-> newest binary. Once a registered wrapper and binary resolve together to the
-> corrected nitrogen model, update both runtimes, regenerate the Julia
-> references and rerun the sixteen-wheel matrix at the existing tolerances.
-> See the [controlled comparison](native-port/PORT_LOG.md#2026-12-02--coolprop-81-nitrogen-comparison).
+Reviewed 2026-12-12 at `c0943b68`. Use this list for priorities. The dated
+campaigns below preserve earlier decisions and measurements.
+
+### 1. Confirm Phase A on GitHub after authorized delivery
+
+- **Benchmark.** The [December alert](https://github.com/vdiego28/Amalthea.jl/actions/runs/47084798298/job/144178497891)
+  did not reproduce in a [paired local comparison](native-port/PORT_LOG.md#2026-12-12--paired-native-benchmark-investigation--codex).
+  The cause remains unknown. The local workflow now compares main with its
+  previous tip on the same runner. After an authorized push to main, inspect
+  both loaded paths, CPU details, ratio and published history. Keep the
+  1.50× limit. Isolate the realfft and libc updates only if the slowdown
+  reproduces under controlled conditions.
+- **HDF5.** The [local changes](native-port/PORT_LOG.md#2026-12-12--native-hdf5-reliability--codex)
+  check close errors and serialize native calls across files. Confirm all
+  seven required tests and the multiprocess queue case on Linux, macOS
+  and Windows. Preserve file locking for shared queue transactions.
+
+### 2. Verify the cloud runtime in its deployment environment
+
+The [isolated Linux Julia 1.13.5 candidate](native-port/PORT_LOG.md#2026-12-12--julia-runtime-candidate-verification--codex)
+passed local library, release download and HDF5 checks. The default local
+runtime remains unchanged. Verify the actual cloud image, including the paths
+and versions of libgit2 and libcurl loaded by Julia. Repeat those checks
+there after any upgrade before closing the October maintenance item.
+
+### 3. Wait for compatible Julia dependencies
+
+[CoolProp 8.1 PR #84](https://github.com/vdiego28/Amalthea.jl/pull/84) is the
+only open GitHub item. Keep Python on 8.0.0 until the registered Julia
+wrapper and binary resolve together with the corrected nitrogen model.
+Then update both runtimes, regenerate Julia references and rerun all 16
+wheel cells at existing tolerances. See the
+[nitrogen comparison](native-port/PORT_LOG.md#2026-12-02--coolprop-81-nitrogen-comparison).
+
+### Deferred and completed work
+
+- Standing CUDA CI remains deferred by the lead. Choose further GPU or CPU
+  coverage from the [support matrix](native-port/NATIVE_SUPPORT_MATRIX.md)
+  when a workload needs it. Preserve strict hardware validation for GPU work.
+  LTO promotion, multimode `StepIndexMode` and the cold-start CLI remain parked.
+- [v1.1.0](https://github.com/vdiego28/Amalthea.jl/releases/tag/v1.1.0) shipped
+  December 2 at `124dc5a`. All [26 downloads](releases/v1.1.0-verification.json)
+  were verified. The [version DOI](https://doi.org/10.5281/zenodo.24760366)
+  is confirmed. Luna upstream matches the reviewed checkpoint `7bc2f15`.
+  The native port and focused CPU audit are complete.
+
+## Historical delivery and validation notes
 
 > **HDF5 repair — PR #73, updated 2026-10-03:** standalone initialization and
 > Julia custom-depot integration passed hosted CI at `2a159fc` above. Manual
@@ -60,14 +92,6 @@ or "verified" inside a superseded narrative do not outrank this list.
 > [PLANS §36](native-port/PLANS.md#36-bound-native-hdf5-transfers-and-preserve-queue-state-2026-10-02).
 > Commands and evidence:
 > [bounds repair log](native-port/PORT_LOG.md#2026-10-03--native-hdf5-bounds-and-queue-preservation--codex).
-
-> **Cloud runtime maintenance — open:** loaded Julia-bundled libgit2/libcurl
-> have conditional advisory exposures. Official Julia 1.13.1 sources still lack
-> the relevant SSH-path/proxy-credential fixes; a version-only Julia upgrade
-> does not close this item. Select a patched supported distribution, verify
-> actual loaded libraries and rerun affected download/HDF5 checks. This is
-> separate from the repository lock repair; root `Manifest.toml` is untracked.
-> Evidence and scope limits are in the bounds repair log above.
 
 > **Delivery audit and Windows PPT cache repair — integrated through PR #68:**
 > the companion PR run exposed intermittent Windows cache publication failure;
@@ -1028,7 +1052,7 @@ Full detail (equations, rationale, per-item code sketches) stays in
 one place. S1, S2, S4 and S5 are now closed (S2 on 2026-07-22, S5 on
 2026-07-23). S6's HDF5 writer and release machinery are implemented; its
 cold-start CLI was studied and parked, while the v1.0.0 asset-name repair and
-example repairs are complete; the v1.0.1 release remains in the queue above.
+example repairs are complete.
 S1.5's BLAS-3 correctness
 bug was fixed; the path remains opt-in because its ≥1.5× default-flip
 benchmark was never demonstrated. **S3 is partially implemented and its
@@ -1823,8 +1847,7 @@ had been holding *every* stepper's dense output at first order; see the
      order gain.
 
 ### ⚪ S6 — Distribution & ecosystem (suggestions 9, 13, 14)
-*Items 1-2 are implemented. Item 3 was measured and parked. Item 4 is the live
-ARM64/CPU-only installation hardening designed in `native-port/PLANS.md` §13.*
+*Items 1, 2 and 4 are complete. Item 3 was measured and parked.*
 1. 🟢 **Done 2026-07-11.** Prebuilt binaries (item 13).
    `.github/workflows/release.yml`: triggered on `v*` tags (same tags
    TagBot.yml pushes after a Julia registry release) or manual dispatch;
