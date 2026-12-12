@@ -31,24 +31,36 @@ the design before code and are linked from the log.
 
 ## Start here — current resume queue
 
-Reviewed 2026-12-12 at `c0943b68`. Use this list for priorities. The dated
+Reviewed 2026-12-12 against `8c6baf73`. Use this list for priorities. The dated
 campaigns below preserve earlier decisions and measurements.
 
-### 1. Confirm Phase A on GitHub after authorized delivery
+### 1. Phase B — correct pressure-gradient propagation in Julia
+
+**Release issue in v1.1.0.** Single-mode RealGrid capillary solves with a
+pressure gradient and plasma or Raman can reuse the entrance density along
+the whole fibre. Rerun affected calculations with `AMALTHEA_USE_RUST_NATIVE=0`.
+The [fallback guard](native-port/PLANS.md#50-pressure-gradients-with-plasma-or-raman-2026-12-12)
+passed the native suite. Review and ship it before optimizing this path.
+See the [reproduction and validation](native-port/PORT_LOG.md#2026-12-12--phase-a-branch-delivery-and-phase-b-gradient-review--codex).
+
+### 2. Confirm Phase A on main
+
+[Branch CI](https://github.com/vdiego28/Amalthea.jl/actions/runs/49023692572)
+covers `fix/phase-a-reliability-20261212`. Phase A has been pushed to that
+branch. Integration into main remains outstanding.
 
 - **Benchmark.** The [December alert](https://github.com/vdiego28/Amalthea.jl/actions/runs/47084798298/job/144178497891)
   did not reproduce in a [paired local comparison](native-port/PORT_LOG.md#2026-12-12--paired-native-benchmark-investigation--codex).
-  The cause remains unknown. The local workflow now compares main with its
+  The cause remains unknown. The branch benchmark passed. The workflow compares main with its
   previous tip on the same runner. After an authorized push to main, inspect
   both loaded paths, CPU details, ratio and published history. Keep the
   1.50× limit. Isolate the realfft and libc updates only if the slowdown
   reproduces under controlled conditions.
-- **HDF5.** The [local changes](native-port/PORT_LOG.md#2026-12-12--native-hdf5-reliability--codex)
-  check close errors and serialize native calls across files. Confirm all
-  seven required tests and the multiprocess queue case on Linux, macOS
-  and Windows. Preserve file locking for shared queue transactions.
+- **HDF5.** The [Phase A changes](native-port/PORT_LOG.md#2026-12-12--native-hdf5-reliability--codex)
+  check close errors and serialize native calls across files. The required
+  HDF5 checks passed on Linux, macOS and Windows. Preserve file locking for shared queue transactions.
 
-### 2. Verify the cloud runtime in its deployment environment
+### 3. Verify the cloud runtime in its deployment environment
 
 The [isolated Linux Julia 1.13.5 candidate](native-port/PORT_LOG.md#2026-12-12--julia-runtime-candidate-verification--codex)
 passed local library, release download and HDF5 checks. The default local
@@ -56,7 +68,7 @@ runtime remains unchanged. Verify the actual cloud image, including the paths
 and versions of libgit2 and libcurl loaded by Julia. Repeat those checks
 there after any upgrade before closing the October maintenance item.
 
-### 3. Wait for compatible Julia dependencies
+### 4. Wait for compatible Julia dependencies
 
 [CoolProp 8.1 PR #84](https://github.com/vdiego28/Amalthea.jl/pull/84) is the
 only open GitHub item. Keep Python on 8.0.0 until the registered Julia

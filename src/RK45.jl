@@ -1470,6 +1470,15 @@ function RustNativeStepper(f!, linop, y0, t, dt;
     is_zdep_mode_avg = linop isa Amalthea.Capillary.ZDepLinopMarcatili
     is_zdep_free_linop = linop isa Amalthea.LinearOps.ZDepLinopFree
     is_zdep_modal_taper = linop isa Amalthea.Capillary.ZDepLinopModalTaper
+    # ensure_linop_at refreshes Kerr with density(z). Plasma and Raman
+    # would retain density(0) and, for Raman, the initial damping rates.
+    if is_zdep_mode_avg && f! isa Amalthea.NonlinearRHS.TransModeAvg &&
+       any(r -> r isa Union{Amalthea.Nonlinear.PlasmaCumtrapz,
+                            Amalthea.Nonlinear.RamanPolarField,
+                            Amalthea.Nonlinear.RamanPolarEnv}, f!.resp)
+        throw(NativeIneligible("pressure gradients with plasma or Raman require " *
+                               "position-dependent response parameters"))
+    end
     if is_zdep_mode_avg || is_zdep_free_linop || is_zdep_modal_taper
         isfinite(flength) || throw(NativeIneligible("z-dependent linop requires a " *
                   "finite `flength` (propagation length) to build the resident z-LUTs " *
@@ -1745,12 +1754,8 @@ function RustNativeStepper(f!, linop, y0, t, dt;
         # density (already computed below as `raman_density` for the FFI
         # call), not a density=1.0 placeholder, so a density-dependent-τ2
         # gas (e.g. H2's vibrational line) is now eligible too — correct as
-        # long as density doesn't vary with z, which holds here since this
-        # branch requires either a non-zdep config (density fixed for the
-        # whole propagation) or, for a zdep config, is no better/worse than
-        # this same latent frozen-at-z=0 approximation already existed for
-        # any Raman response before Phase F.2 (z-dependent Raman is not
-        # wired at all — out of scope, see docs/dev/BACKLOG.md Phase F item 3).
+        # long as density is constant. The gradient guard above rejects
+        # varying-density Raman before the native handle is allocated.
         # `RamanPolarEnv` (mode-averaged EnvGrid — `rhs_mode_avg_env`'s new
         # Raman step) is accepted alongside `RamanPolarField`; envelope
         # Raman's intensity (`sqr!(R::RamanPolarEnv,E) = 1/2·|E|²`,

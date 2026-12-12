@@ -40,7 +40,14 @@ legacy noise buffer fields remain only for native layout/ABI compatibility.
 | Raman (`:SiO2` intermediate-broadening) | — (Julia has no field-resolved `:SiO2` path) | ✅ (`prop_gnlse` only) |
 | Input shot noise | ✅ | ✅ |
 | Gas mixtures | ⚠️ Kerr-only (plasma/Raman mixtures ❌) | ⚠️ Kerr-only |
-| z-dependent linop (pressure gradient) | ⚠️ two-point `Capillary.gradient`, Kerr-only, constant-radius `MarcatiliMode` only; multi-point/plasma/Raman combined with z-dep ❌ | — (no EnvGrid z-dep mode-avg case exists) |
+| z-dependent linop (pressure gradient) | ⚠️ Two-point or multi-point `Capillary.gradient` with constant-radius `MarcatiliMode` and Kerr only. Plasma and Raman use Julia. | ❌ The envelope gradient uses the generic Julia linear operator. |
+
+For pressure gradients, the native operator updates Kerr at each position.
+The plasma and Raman parameters still assume constant density. See
+[PLANS §50](PLANS.md#50-pressure-gradients-with-plasma-or-raman-2026-12-12)
+and `test/test_native_ineligible_guards.jl`. On v1.1.0, explicitly set
+`AMALTHEA_USE_RUST_NATIVE=0` for RealGrid pressure gradients with either
+response. That release can select the resident stepper for these inputs.
 
 This is the most complete geometry — every response type exposed by Julia for
 mode-averaged propagation is native in at least the constant-density case.

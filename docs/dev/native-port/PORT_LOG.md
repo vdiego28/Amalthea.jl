@@ -10222,3 +10222,44 @@ checks. I/O passed 2,358/2,358 including all 180 scan assertions. Plasma
 single-step and full-solve relative differences were 3.40e-17 and 1.43e-16.
 The strong-energy Julia plasma effect was 0.02551 against a native/Julia
 difference of 3.36e-15. No GPU or hosted acceptance claimed.
+
+## 2026-12-12 — Phase A branch delivery and Phase B gradient review — Codex
+
+**Delivery** Committed and pushed Phase A as
+[8c6baf73](https://github.com/vdiego28/Amalthea.jl/commit/8c6baf7310d7595e2a5f63c3894d4f5beb8d5ece)
+on `fix/phase-a-reliability-20261212`. The [branch benchmark](https://github.com/vdiego28/Amalthea.jl/actions/runs/49023692572/job/150791073725)
+selected the local native library on Xeon 6975P-C, Julia 1.13.5, FFTW 3.3.11,
+best 1.951529 ms/step. Branch runs skip the main-only paired check and
+publisher. This result cannot establish a speedup across runners.
+
+**Phase B finding** While tracing the envelope gradient fallback I found that
+the RealGrid pressure-gradient dispatch table overstated exclusions.
+`julia --startup-file=no --project .rust_test_logs/phase-b-8c6baf73/gradient.jl`
+compared automatic and explicitly Julia propagation with fixed 0.1 mm steps
+over 2 mm. Inputs used a 125 μm radius, 800 nm, 30 fs, 1–4 bar and no
+shot noise. On both 8c6baf73 and tagged 124dc5a0 with the checksum-verified
+published Linux x86_64 library, the native/Julia relative field differences
+were 2.40277148e-4 for helium ADK and 4.01101076e-3 for nitrogen Raman.
+Removing the response changed Julia by 3.83267e-4 and 6.37148e-3.
+Kerr-only errors stayed below 7.1e-10. These errors concern the Julia
+resident path. The standalone Python solver was not part of this probe.
+
+**Design and changes** [PLANS §50](PLANS.md#50-pressure-gradients-with-plasma-or-raman-2026-12-12).
+The separate candidate in `src/RK45.jl` rejects position-dependent Marcatili
+plasma and Raman before handle allocation. Updated
+`test/test_native_ineligible_guards.jl` and `NATIVE_SUPPORT_MATRIX.md`.
+No FFI changes. Both original failing examples selected PreconStepper
+and matched Julia exactly on replay. Constant-pressure ADK and Raman
+retained RustNativeStepper with errors 5.75e-17 and 1.02e-7.
+
+**Validation** In the isolated checkout ran
+`python3 test/validate.py --groups rust --max-workers 4 --log-dir /tmp/amalthea-phase-b-8c6baf73/gate`.
+Cargo passed 107 unit, five policy and one process integration test.
+Seven mandatory HDF5 cases and the multiprocess case passed. Julia passed
+43,106 assertions with 11 expected broken checks. Both the first step and
+21-point trajectory had zero relative error for the two-point ADK and
+multi-point Raman regressions. Response-off differences were 3.26794e-4
+and 4.28111e-3. The gate and probe records are retained under
+`.rust_test_logs/phase-b-8c6baf73/` including `gate/20261212T204924Z-6j1irtur/`,
+`gradient.log`, `v1.1.0.log`, `fallback.log` and `fallback.patch`.
+[Tracking](../BACKLOG.md#start-here--current-resume-queue).

@@ -4,13 +4,14 @@ using TestItems
     import Test: @test, @test_skip, @testset
     using Amalthea
     using Amalthea.RK45: RustNativeStepper, NativeIneligible
+    import LinearAlgebra: norm
     import Logging: with_logger, NullLogger
 
     libpath = RK45._LIBAMALTHEA_RK45
     if !isfile(libpath)
         @test_skip "Rust library not found"
     else
-        # docs/dev/BACKLOG.md Phase I item 7: these three `NativeIneligible` sites are
+        # docs/dev/BACKLOG.md Phase I item 7: these `NativeIneligible` sites are
         # documented as "correct-by-design edge-case guards, not gaps to
         # close" — but until now none had a dedicated regression test, so a
         # future refactor that silently broke one of them (e.g. by loosening
@@ -18,7 +19,7 @@ using TestItems
         # only be caught if it happened to also change a numerical result in
         # some other test. Phase I item 1's postmortem is exactly this class
         # of gap: "documented as correct" is not the same as "verified to
-        # actually fire". Lock in all three explicitly.
+        # actually fire". Exercise each guard explicitly.
 
         @testset "Unrecognized bare f! closure is rejected, not silently zero-nonlinearity" begin
             # Phase 8's own postmortem (docs/dev/BACKLOG.md / CLAUDE.md): before this
@@ -61,6 +62,49 @@ using TestItems
             # of non-finite `flength`, not the z-dependent linop itself).
             s = RustNativeStepper(transform, linop, copy(Eω), 0.0, 0.001; flength=flength)
             @test RK45._native_backend(s) === :cpu
+        end
+
+        @testset "Gradient responses use local density" begin
+            function trajectory(gas, pressure, native, response)
+                withenv("AMALTHEA_USE_RUST_NATIVE" => (native ? "1" : "0"),
+                        "AMALTHEA_USE_RUST_STEPPER" => "0",
+                        "AMALTHEA_USE_RUST_IONISATION" => "0") do
+                    E, grid, L, rhs!, _, _ = Interface.prop_capillary_args(
+                        125e-6, 0.002, gas, pressure; λ0=800e-9, λlims=(150e-9, 4e-6),
+                        trange=500e-15, τfwhm=30e-15, energy=gas == :He ? 1.6e-3 : 1e-4,
+                        plasma=response && gas == :He ? :ADK : false,
+                        raman=response && gas == :N2, shotnoise=false)
+                    dt = grid.zmax / 20
+                    @test L isa Amalthea.Capillary.ZDepLinopMarcatili
+                    if native && response
+                        @test_throws NativeIneligible RustNativeStepper(
+                            rhs!, L, copy(E), 0.0, dt; flength=grid.zmax)
+                    end
+                    _, y, _ = RK45.solve_precon(rhs!, L, E, 0.0, dt, grid.zmax;
+                        min_dt=dt, max_dt=dt, output=true, outputN=21, status_period=Inf)
+                    expected = native && !response ? RustNativeStepper : RK45.PreconStepper
+                    @test Amalthea.backend_report().last_stepper_type <: expected
+                    y
+                end
+            end
+
+            with_logger(NullLogger()) do
+                for (gas, pressure) in ((:He, (1.0, 4.0)),
+                                        (:N2, ([0.0, 0.001, 0.002], [1.0, 2.0, 4.0])))
+                    oracle = trajectory(gas, pressure, false, true)
+                    actual = trajectory(gas, pressure, true, true)
+                    control = trajectory(gas, pressure, false, false)
+                    kerr = trajectory(gas, pressure, true, false)
+                    first_step = norm(actual[:, 2] - oracle[:, 2]) / norm(oracle[:, 2])
+                    error = norm(actual - oracle) / norm(oracle)
+                    effect = norm(control - oracle) / norm(oracle)
+                    println("Gradient $gas first step=$first_step trajectory=$error effect=$effect")
+                    @test first_step < 1e-13
+                    @test error < 1e-6
+                    @test effect > 1e-5
+                    @test norm(kerr - control) / norm(control) < 1e-6
+                end
+            end
         end
 
         @testset "Missing Rust ionisation handle is rejected, not silently ignored" begin

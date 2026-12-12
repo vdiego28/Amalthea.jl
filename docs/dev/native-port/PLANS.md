@@ -4245,3 +4245,24 @@ existing best-of-five, 50-step metric so the public history stays comparable.
 Validate acceptance at the threshold, refusal above it and malformed data,
 then exercise the two real checkouts locally. Hosted confirmation requires
 an authorized main push.
+
+## 50. Pressure gradients with plasma or Raman (2026-12-12)
+
+The Phase B dispatch review reproduced a correctness gap in single-mode
+RealGrid propagation. `ensure_linop_at` refreshes the propagation operator,
+normalization and Kerr factor for each z. Native plasma and Raman setters
+receive the entrance density only. Raman damping may also depend on density.
+The resident solver must decline these combinations until it can refresh all
+response parameters consistently. Preserve the existing gradient Kerr path.
+
+Before allocating a handle, raise `NativeIneligible` for a
+`ZDepLinopMarcatili` with a mode-averaged plasma or Raman response. Use the
+existing fallback in `solve_precon`. Apply this to two-point and multi-point
+profiles, without inferring constancy by sampling. Keep constant-medium
+native support, other geometries, FFI and solver math unchanged.
+
+Verify explicit constructor rejection, actual fallback selection, first-step
+and complete fixed-step fields against independent Julia-only runs. Require
+a non-vacuous difference from the response-off control and continued native
+Kerr selection. Exercise both ADK and molecular Raman. Keep the comparative
+benchmark on the original revision separate from the candidate validation.
