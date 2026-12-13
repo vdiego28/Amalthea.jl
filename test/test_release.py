@@ -27,7 +27,7 @@ def run_record(jobs=None, **overrides):
                      (release.required_jobs() if jobs is None else jobs)], **overrides}
 
 
-def package_bytes(version='0.1.0'):
+def package_bytes(version='0.1.1'):
     return f'Metadata-Version: 2.4\nName: amalthea-native\nVersion: {version}\n\n'.encode()
 
 
@@ -38,19 +38,19 @@ def fixture(artifacts):
             name = f'{platform}-{python}'
             cell = artifacts / ('python-native-' + name)
             cp = 'cp' + python.replace('.', '')
-            filename = f'amalthea_native-0.1.0-{cp}-{cp}-{host[3]}.whl'
+            filename = f'amalthea_native-0.1.1-{cp}-{cp}-{host[3]}.whl'
             wheel = cell / 'wheels/source' / filename
             wheel.parent.mkdir(parents=True)
             with zipfile.ZipFile(wheel, 'w') as archive:
-                archive.writestr('amalthea_native-0.1.0.dist-info/METADATA', package_bytes())
+                archive.writestr('amalthea_native-0.1.1.dist-info/METADATA', package_bytes())
                 archive.writestr('amalthea_native/_native.so', name.encode())
             report['cells'][name] = {'status': 'passed', 'wheels': {'source': {'filename': filename, 'sha256': release.wheels.digest(wheel)}}}
     cell = artifacts / 'python-native-linux-x86_64-3.11'
-    sdist = cell / 'sdist/amalthea_native-0.1.0.tar.gz'
+    sdist = cell / 'sdist/amalthea_native-0.1.1.tar.gz'
     sdist.parent.mkdir()
     with tarfile.open(sdist, 'w:gz') as archive:
         body = package_bytes()
-        entry = tarfile.TarInfo('amalthea_native-0.1.0/PKG-INFO')
+        entry = tarfile.TarInfo('amalthea_native-0.1.1/PKG-INFO')
         entry.size = len(body)
         archive.addfile(entry, io.BytesIO(body))
     release.save(cell / 'build.json', {'sdist': str(sdist), 'sdist_sha256': release.wheels.digest(sdist)})
@@ -63,12 +63,12 @@ class GlibcEvidence:
     def __init__(self, root):
         self.root = root
         files = {
-            'Project.toml': 'version = "1.1.0"\n',
-            'python/pyproject.toml': '[project]\nversion = "1.1.0"\n',
-            'python-native/pyproject.toml': '[project]\nversion = "0.1.0"\n',
-            'python-native/python/amalthea_native/__init__.py': '__version__ = "0.1.0"\n',
-            'CITATION.cff': 'version: "1.1.0"\n',
-            'docs/dev/releases/v1.1.0.md': '# Amalthea.jl v1.1.0\n\n`amalthea-native` 0.1.0\n',
+            'Project.toml': 'version = "1.1.1"\n',
+            'python/pyproject.toml': '[project]\nversion = "1.1.1"\n',
+            'python-native/pyproject.toml': '[project]\nversion = "0.1.1"\n',
+            'python-native/python/amalthea_native/__init__.py': '__version__ = "0.1.1"\n',
+            'CITATION.cff': 'version: "1.1.1"\n',
+            'docs/dev/releases/v1.1.1.md': '# Amalthea.jl v1.1.1\n\n`amalthea-native` 0.1.1\n',
         }
         for name in ('amalthea/build.rs', 'amalthea/Cargo.toml', 'amalthea/Cargo.lock',
                      'python-native/Cargo.toml', 'python-native/Cargo.lock',
@@ -103,10 +103,10 @@ class GlibcEvidence:
             host = dict(zip(('system', 'machine', 'target', 'tag'),
                             release.wheels.PLATFORMS['linux-x86_64'][:4]))
             host.update(python=python + '.9', executable='/expired/python/bin/python3')
-            archive = build_dir / 'sdist/amalthea_native-0.1.0.tar.gz'
+            archive = build_dir / 'sdist/amalthea_native-0.1.1.tar.gz'
             archive.parent.mkdir(parents=True)
             with tarfile.open(archive, 'w:gz') as stream:
-                entry = tarfile.TarInfo('amalthea_native-0.1.0/PKG-INFO')
+                entry = tarfile.TarInfo('amalthea_native-0.1.1/PKG-INFO')
                 body = package_bytes(); entry.size = len(body)
                 stream.addfile(entry, io.BytesIO(body))
             build = {'format_version': 1, 'status': 'built', 'revision': SHA,
@@ -135,12 +135,12 @@ class GlibcEvidence:
             release.save(gate / 'probe.log', probe)
             for kind, count in release.wheels.MINIMUM_TESTS.items():
                 cp = 'cp' + python.replace('.', '')
-                filename = f'amalthea_native-0.1.0-{cp}-{cp}-{host["tag"]}.whl'
+                filename = f'amalthea_native-0.1.1-{cp}-{cp}-{host["tag"]}.whl'
                 wheel = build_dir / 'wheels' / kind / filename
                 wheel.parent.mkdir(parents=True)
                 extension = '_native.cpython-' + python.replace('.', '') + '-x86_64-linux-gnu.so'
                 with zipfile.ZipFile(wheel, 'w') as stream:
-                    stream.writestr('amalthea_native-0.1.0.dist-info/METADATA', package_bytes())
+                    stream.writestr('amalthea_native-0.1.1.dist-info/METADATA', package_bytes())
                     stream.writestr('amalthea_native/__init__.py',
                                     files['python-native/python/amalthea_native/__init__.py'])
                     stream.writestr('amalthea_native/' + extension,
@@ -269,15 +269,15 @@ class GlibcEvidence:
 
 class ReleaseChecks(unittest.TestCase):
     def test_metadata_matches_candidate_and_refuses_other_tags(self):
-        result = release.metadata(ROOT, 'v1.1.0')
-        self.assertEqual(result['python_version'], '0.1.0')
-        for tag in ('v1.0.4', 'v1.1.0-rc1', '1.1.0', 'main', 'v01.1.0'):
+        result = release.metadata(ROOT, 'v1.1.1')
+        self.assertEqual(result['python_version'], '0.1.1')
+        for tag in ('v1.1.0', 'v1.0.4', 'v1.1.1-rc1', '1.1.1', 'main', 'v01.1.1'):
             with self.subTest(tag=tag), self.assertRaises(ValueError):
                 release.metadata(ROOT, tag)
 
     def test_metadata_refuses_stale_wrapper_import_citation_and_notes(self):
         paths = ('Project.toml', 'python/pyproject.toml', 'python-native/pyproject.toml',
-                 'python-native/python/amalthea_native/__init__.py', 'CITATION.cff', 'docs/dev/releases/v1.1.0.md')
+                 'python-native/python/amalthea_native/__init__.py', 'CITATION.cff', 'docs/dev/releases/v1.1.1.md')
         for name in paths:
             with self.subTest(name=name), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
@@ -286,7 +286,7 @@ class ReleaseChecks(unittest.TestCase):
                     target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(ROOT / path, target)
                 target = root / name
-                text = target.read_text().replace('1.1.0', '1.0.4').replace('0.1.0', '0.0.1.dev0')
+                text = target.read_text().replace('1.1.1', '1.0.4').replace('0.1.1', '0.0.1.dev0')
                 target.write_text(text)
                 with self.assertRaises((ValueError, FileNotFoundError)):
                     release.metadata(root)
@@ -361,7 +361,7 @@ class ReleaseChecks(unittest.TestCase):
                 if kind == 'digest': wheel.write_bytes(b'corrupt')
                 elif kind == 'metadata':
                     with zipfile.ZipFile(wheel, 'w') as archive:
-                        archive.writestr('amalthea_native-0.1.0.dist-info/METADATA', package_bytes('0.0.1.dev0'))
+                        archive.writestr('amalthea_native-0.1.1.dist-info/METADATA', package_bytes('0.0.1.dev0'))
                     record['sha256'] = release.wheels.digest(wheel)
                 elif kind == 'report': report.update(status='incomplete', errors=['missing cell'])
                 else: next(artifacts.rglob('*.tar.gz')).write_bytes(b'broken archive')
@@ -524,7 +524,7 @@ class GlibcReleaseChecks(unittest.TestCase):
             record = build['wheels']['source']
             wheel = build_path.parent / 'wheels/source' / release.wheels.basename(record['path'])
             with zipfile.ZipFile(wheel, 'w') as archive:
-                archive.writestr('amalthea_native-0.1.0.dist-info/METADATA', package_bytes('0.0.9'))
+                archive.writestr('amalthea_native-0.1.1.dist-info/METADATA', package_bytes('0.0.9'))
                 archive.writestr('amalthea_native/_native.cpython-311-x86_64-linux-gnu.so', b'synthetic')
             record['sha256'] = release.wheels.digest(wheel)
             release.save(build_path, build)
@@ -541,7 +541,7 @@ class GlibcReleaseChecks(unittest.TestCase):
             build = release.read(build_path)
             archive = build_path.parent / 'sdist' / release.wheels.basename(build['sdist'])
             with tarfile.open(archive, 'w:gz') as stream:
-                entry = tarfile.TarInfo('amalthea_native-0.1.0/PKG-INFO')
+                entry = tarfile.TarInfo('amalthea_native-0.1.1/PKG-INFO')
                 body = package_bytes('0.0.9'); entry.size = len(body)
                 stream.addfile(entry, io.BytesIO(body))
             build['sdist_sha256'] = release.wheels.digest(archive)
@@ -590,7 +590,7 @@ class GlibcReleaseChecks(unittest.TestCase):
                 archive.write_bytes(damaged)
                 fixture.rebind_artifact_hashes()
                 with self.assertRaises(exception):
-                    release.sdist_metadata(archive, '0.1.0')
+                    release.sdist_metadata(archive, '0.1.1')
                 before = fixture.snapshot()
                 output = root / 'reports/malformed-archive.json'
                 self.assertEqual(fixture.cli(output), 1)

@@ -4,6 +4,23 @@ All notable changes to Amalthea.jl are documented here. This project is a
 fork of [Luna.jl](https://github.com/LupoLab/Luna.jl); versions below are
 this fork's own, starting from the point the Rust backend was introduced.
 
+## [Unreleased]
+
+### Fixed
+- Reject incompatible HDF5 checkpoints before updating simulation metadata.
+  Low-level continuation requires a stable `cache_key`. Native scan writes
+  report close errors and coordinate concurrent library access.
+- Use Julia for single-mode full-field pressure gradients with plasma or
+  Raman so each response uses the local gas density.
+- Check phase mismatch in `Tools.λRDW` to reject resonance poles and find
+  previously missed dispersive-wave roots.
+- Compute Gaussian peak power from intensity FWHM in the parameter tools.
+
+### Changed
+- Clarify GNLSE polarisation and the instantaneous Kerr fraction in Julia
+  and standalone Python 0.1.1. Document gas-dependent capillary Raman defaults.
+- See the [upgrade notes](docs/dev/releases/v1.1.1.md) for rerun guidance.
+
 ## [1.1.0] — 2026-12-02
 
 ### Added

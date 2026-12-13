@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "amalthea-native"
-version = "0.1.0"
+version = "0.1.1"
 description = "Julia-free nonlinear optical pulse propagation with a Rust CPU solver"
 readme = "README.md"
 license = "MIT"

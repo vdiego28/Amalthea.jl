@@ -10498,3 +10498,21 @@ and test logs under cp311–cp314. Raw artifacts reside in the temporary root.
 Platform tags do not demonstrate execution on glibc 2.28. No hosted,
 cross-platform, tag or publication checks were claimed. `git diff --check`
 passed. [Handoff](../BACKLOG.md#start-here--current-resume-queue).
+
+## 2026-12-13 — v1.1.1 candidate preparation — Codex
+
+**Status** Prepared after correctness commit c008f0e0. [Design §56](PLANS.md#56-prepare-and-deliver-v111-2026-12-13).
+Reviewed origin/main c0943b68 and the branch at 9a90f91f (hosted tests
+49030492005 succeeded). The earlier Phase A run ultimately shows cancelled.
+Excluded the unrelated CoolProp PR #84. The GitHub CLI defaults to the
+upstream fork here. Use explicit vdiego28/Amalthea.jl for release operations.
+
+Changed Project.toml, python/pyproject.toml, CITATION.cff, CHANGELOG.md,
+the release notes and standalone metadata, import version and README.
+Updated the glibc228_release workflow and helper to select the actual
+candidate tag and wheel metadata. Kept the SHA and tag checks. No FFI changes.
+`python3 test/release.py metadata --tag v1.1.1` returned Julia and wrapper
+1.1.1 and standalone 0.1.1. Ran `python3 test/test_NAME.py -v` for release
+(24), verify_release_assets (6), glibc228_release (17), python_native_validation
+(23), wheel_collection (8) and benchmark_guard (3). All passed. Logs in
+`.rust_test_logs/v111/`. [Queue](../BACKLOG.md#start-here--current-resume-queue).

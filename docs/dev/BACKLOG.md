@@ -31,14 +31,14 @@ the design before code and are linked from the log.
 
 ## Start here — current resume queue
 
-Reviewed 2026-12-13 at `9a90f91f` with local changes. **Target v1.1.1 for scientific correctness.**
+Reviewed 2026-12-13 after `c008f0e0`. **Target v1.1.1 for scientific correctness.**
 Phase A (`8c6baf73`) and the Phase B gradient fix (`2ef12809`) are on
 `fix/phase-a-reliability-20261212`, pending integration and release.
 
 ### 1. v1.1.1 correctness priorities
 
-**Correctness work is complete locally.** Next, review the working-tree
-changes and prepare the v1.1.1 candidate under the [release checklist](releases/README.md).
+**Correctness work is complete locally.** Follow the [release checklist](releases/README.md)
+for exact-revision validation and publication.
 The [draft notes](releases/v1.1.1.md) describe affected v1.1.0 calculations
 and when to rerun with a fresh output path.
 See the [local reproductions and source review](native-port/PORT_LOG.md#2026-12-12--luna-upstream-review-at-2ef12809--codex).
@@ -71,8 +71,8 @@ Record each design in [PLANS](native-port/PLANS.md) before changing source.
   build the docs and verify Linux x86_64 wheels on CPython 3.11–3.14 against
   fresh Julia references. [Local evidence](native-port/PORT_LOG.md#2026-12-13--correctness-phase-validation--codex)
   covers the working tree on `9a90f91f`. Rerun guidance is in the draft.
-- [ ] Prepare version and citation metadata. The manifests still identify
-  v1.1.0. Preserve the published citation until candidate preparation.
+- [x] Prepare [candidate metadata](native-port/PORT_LOG.md#2026-12-13--v111-candidate-preparation--codex) for Julia and wrapper 1.1.1 and standalone 0.1.1.
+  Confirm the actual release date and version DOI after publication.
 - [ ] Integrate the reviewed fixes into main and verify the Phase A checks below.
 - [ ] Validate the final revision on hosted CI, including all 16 wheel cells,
   actual Apple and ARM64 hardware, docs and the separate minimum-glibc runtime gate.
@@ -85,7 +85,7 @@ covers the original reliability commit.
 
 - **Benchmark.** The [December alert](https://github.com/vdiego28/Amalthea.jl/actions/runs/47084798298/job/144178497891)
   did not reproduce in a [paired local comparison](native-port/PORT_LOG.md#2026-12-12--paired-native-benchmark-investigation--codex).
-  The cause remains unknown. The branch benchmark passed. The workflow compares main with its
+  The cause remains unknown. The [branch run at 9a90f91f](https://github.com/vdiego28/Amalthea.jl/actions/runs/49030492005) passed. The workflow compares main with its
   previous tip on the same runner. After an authorized push to main, inspect
   both loaded paths, CPU details, ratio and published history. Keep the
   1.50× limit. Isolate the realfft and libc updates only if the slowdown

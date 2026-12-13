@@ -11,6 +11,6 @@ from .ppt import IonRatePPT, IonRatePPTAccel, IonRatePPTCached
 from .molecular import MolecularRaman
 from .callbacks import ResponseContext
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 __all__ = ["ResponseContext", "Mode", "MolecularRaman", "IonRatePPT", "IonRatePPTAccel", "IonRatePPTCached", "IonRateADK", "MarcatiliMode", "EnvGrid", "RealGrid", "SolveResult", "solve_precon",
            "PropagationResult", "prop_gnlse", "prop_capillary", "GaussPulse", "SechPulse", "DataPulse", "PropagatedPulse"]

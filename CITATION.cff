@@ -15,9 +15,9 @@ authors:
   - family-names: "Travers"
     given-names: "John C."
     orcid: "https://orcid.org/0000-0003-0350-9104"
-version: "1.1.0"
-date-released: 2026-12-02
-doi: "10.5281/zenodo.24760366"
+version: "1.1.1"
+# Use the concept DOI until the new version is published and archived.
+doi: "10.5281/zenodo.20359892"
 repository-code: "https://github.com/vdiego28/Amalthea.jl"
 url: "https://vdiego28.github.io/Amalthea.jl/stable/"
 license: MIT
