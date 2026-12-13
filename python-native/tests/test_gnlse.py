@@ -138,3 +138,25 @@ def test_invalid_array_and_phase():
             prop_gnlse(.01, .01, BETAS, **(BASE | dict(pulse=pulse, tau_fwhm=None)))
     with pytest.raises(ValueError):
         _Gnlse(.01, .01, BETAS, **(BASE | dict(phi=[np.inf])))
+
+
+@pytest.mark.parametrize('backend', ['native', 'python'])
+@pytest.mark.parametrize('options,fraction', [({}, .18), ({'fr': 0.}, 0.), ({'fr': .4}, .4)])
+def test_instantaneous_kerr_phase(backend, options, fraction):
+    gamma, power, duration, dz = .01, 2000., 40e-15, 1e-4
+    result = prop_gnlse(gamma, .01, [0., 0., 0.], lambda0=800e-9,
+                        lambda_lims=(450e-9, 1800e-9), trange=800e-15,
+                        tau_fwhm=duration, power=power, saveN=101, shock=False,
+                        raman=False, backend=backend, init_dz=dz, min_dz=dz,
+                        max_dz=dz, **options)
+    assert result.metadata['backend'] == backend
+    field = result.temporal_field()
+    profile = power * np.exp(-4 * np.log(2) * (result.grid.t / duration)**2)
+    for i, tolerance in ((1, 1e-13), (-1, 1e-10)):
+        phase = gamma * profile * result.z[i]
+        reference = field[:, 0] * np.exp(-1j * (1 - fraction) * phase)
+        error = relative(field[:, i], reference)
+        print(f'{backend} fr={fraction} index={i} relative Kerr field error {error:.3e}')
+        assert error < tolerance
+        wrong = field[:, 0] * np.exp(-1j * (.82 if fraction == 0 else 1.) * phase)
+        assert relative(wrong, reference) > 1e-4

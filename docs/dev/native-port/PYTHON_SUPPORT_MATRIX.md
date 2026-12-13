@@ -2,7 +2,7 @@
 
 This reference describes implemented `amalthea_native` behavior. Release state,
 unfinished validation and immediate work belong in the
-[BACKLOG resume queue](../BACKLOG.md#start-here--current-resume-queue-2026-09-06).
+[BACKLOG resume queue](../BACKLOG.md#start-here--current-resume-queue).
 Numerical evidence is recorded in [PORT_LOG](PORT_LOG.md); acceptance rules are
 in [TESTING](TESTING.md). The implementation contract is
 [PYTHON_NATIVE_PLAN](PYTHON_NATIVE_PLAN.md). This matrix does not establish a

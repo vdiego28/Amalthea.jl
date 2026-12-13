@@ -1,7 +1,7 @@
 module Tools
 import Amalthea: Modes, PhysData, Capillary, RectModes, Maths
 import Amalthea.PhysData: wlfreq
-import Roots: find_zero
+import Roots: find_zero, ConvergenceFailed
 import Base: show
 import Cubature: hquadrature
 import Printf: @sprintf
@@ -57,14 +57,10 @@ function getN(P0, τfw, γ, β2; shape=:sech)
     sqrt(Ld(τfw, β2, shape=shape)/Lnl(P0, γ))
 end
 
+"Peak power from energy and intensity FWHM for a sech² or Gaussian pulse."
 function E_to_P0(E, τfw; shape=:sech)
     τ0 = τfw_to_τ0(τfw, shape)
-    if shape == :sech
-        P0 = E/(2*τ0)
-    else
-        error("shape must be one of: :sech")
-    end
-    P0
+    E / (shape == :gauss ? sqrt(π)*τ0 : 2*τ0)
 end
 
 function P0_to_I(P0, m)
@@ -151,32 +147,49 @@ Calculate the phase-matching wavelength for resonant dispersive wave (RDW) emiss
 mode `m` when pumping at `λ0`. If the dispersive-wave mode `mRDW` and soliton mode `mS` are
 given separately, calculate phase-matching for RDW in mode `mRDW` when pumping in mode `mS`.
 
-This neglects the nonlinear contribution to the phase mismatch.
+This neglects the nonlinear contribution to the phase mismatch. Search from
+long to short wavelengths and return the first resolved phase match, or
+`missing`. Narrow `λlims` to isolate closely spaced crossings. An isolated
+tangency without a sign change may be missed.
 """
 function λRDW(m::Modes.AbstractMode, λ0; z=0, λlims=(100e-9, 0.9λ0))
-    ω0 = wlfreq(λ0)
-    β1 = Modes.dispersion(m, 1, ω0; z=z)
-    β0 = Modes.β(m, ω0; z=z)
-    Δβ(ω) = Modes.β(m, ω; z=z) - β1*(ω.-ω0) - β0
-    try
-        ωRDW = find_zero(Δβ, extrema(wlfreq.(λlims)))
-        wlfreq(ωRDW)
-    catch
-        missing
-    end
+    λRDW(m, m, λ0; z, λlims)
 end
 
 function λRDW(mRDW::Modes.AbstractMode, mS::Modes.AbstractMode, λ0; z=0, λlims=(100e-9, 0.9λ0))
     ω0 = wlfreq(λ0)
-    β1 = Modes.dispersion(mS, 1, ω0; z=z)
-    β0 = Modes.β(mS, ω0; z=z)
-    Δβ(ω) = Modes.β(mRDW, ω; z=z) - β1*(ω.-ω0) - β0
-    try
-        ωRDW = find_zero(Δβ, extrema(wlfreq.(λlims)))
-        wlfreq(ωRDW)
-    catch
-        missing
+    β1 = Modes.dispersion(mS, 1, ω0; z)
+    β0 = Modes.β(mS, ω0; z)
+    function mismatch(λ)
+        ω = wlfreq(λ)
+        Modes.β(mRDW, ω; z) - β1*(ω - ω0) - β0
     end
+    _rdw_root(mismatch, λlims)
+end
+
+function _rdw_root(mismatch, λlims)
+    lo, hi = extrema(λlims)
+    previous, value = hi, NaN
+    for λ in range(hi, lo; length=513)
+        current = try
+            mismatch(λ)
+        catch err
+            err isa DomainError || rethrow()
+            NaN
+        end
+        iszero(current) && return λ
+        if isfinite(current) && isfinite(value) && signbit(current) != signbit(value)
+            # A Sellmeier pole can give a sign change even in a very narrow bracket.
+            try
+                root = find_zero(mismatch, (λ, previous))
+                abs(mismatch(root)) <= 1e-6 && return root
+            catch err
+                err isa Union{DomainError, ConvergenceFailed} || rethrow()
+            end
+        end
+        previous, value = λ, current
+    end
+    missing
 end
 
 """

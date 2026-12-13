@@ -66,8 +66,10 @@ for result in (fiber, capillary):
 Set `envelope=True` for envelope capillary propagation, and `plasma=False` to
 disable carrier plasma. `raman=None` infers molecular Raman from the gas;
 `raman=False` disables it. GNLSE supports `ramanmodel="sdo"` and `"SiO2"`.
-Its instantaneous term retains the Julia `(1-fr)` factor even when Raman is
-disabled; use `fr=0` for an entirely instantaneous response.
+In GNLSE, `gamma` includes the Raman fraction. With `raman=False`, the
+instantaneous coefficient remains `(1 - fr) * gamma`, or `0.82 * gamma`
+at the default `fr=0.18`. Set `raman=False, fr=0` to use the full supplied
+`gamma` for Kerr propagation.
 
 ASCII aliases include `lambda0`, `lambda_lims`, `tau_fwhm`, `delta_t`, `phi`
 and `polarization`; the corresponding Greek aliases and `polarisation` are

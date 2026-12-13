@@ -156,6 +156,11 @@ def prop_gnlse(gamma, flength, betas, **kwargs):
     Required keywords: lambda0, lambda_lims, trange; Gaussian/sech pulses also
     require duration and energy or power. Unicode aliases follow Julia. An
     optional pulse array must already match the grid (time or frequency domain).
+    gamma is the total nonlinear coefficient in 1/(W m). The instantaneous
+    Kerr coefficient is always (1 - fr) * gamma. With raman=False the delayed
+    term is omitted, leaving 0.82 * gamma at the default fr=0.18. Specify
+    raman=False, fr=0 for a pure Kerr response at the full supplied gamma.
+
     Kerr/shock and SDO/SiO2 Raman support Python evaluation or resident Rust
     evaluation with portable FFTs. Quantum noise is disabled. responses accepts
     callbacks (complete time/component field, ResponseContext) returning physical

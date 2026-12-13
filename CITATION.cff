@@ -17,8 +17,7 @@ authors:
     orcid: "https://orcid.org/0000-0003-0350-9104"
 version: "1.1.0"
 date-released: 2026-12-02
-# Concept DOI for all Amalthea releases.
-doi: "10.5281/zenodo.20359892"
+doi: "10.5281/zenodo.24760366"
 repository-code: "https://github.com/vdiego28/Amalthea.jl"
 url: "https://vdiego28.github.io/Amalthea.jl/stable/"
 license: MIT

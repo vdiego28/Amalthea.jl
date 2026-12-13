@@ -1,5 +1,6 @@
 module Output
 import HDF5
+import SHA
 using H5Zblosc
 import Logging
 import Base: getindex, show, haskey
@@ -176,24 +177,30 @@ mutable struct HDF5Output{sT, S} <: AbstractOutput
     cache::Bool # whether to cache latest solution point (for continuing after interrupt)
     cachehash::UInt64 # safety hash to prevent cache-continuing for different propagations
     readonly::Bool
+    cache_key::Union{Nothing,String}
 end
 
-"Simple constructor"
+"""
+For low-level `Amalthea.run` continuation, pass the same string `cache_key`
+on both attempts. Change it whenever operators, callbacks or statistics
+change. Legacy files and runs without a key can be read but cannot resume.
+"""
 function HDF5Output(fpath, tmin, tmax, saveN::Integer, statsfun=nostats;
                     yname="Eω", tname="z", compression=false, script=nothing, cache=true,
-                    readonly=false)
+                    readonly=false, cache_key::Union{Nothing,String}=nothing)
     save_cond = GridCondition(tmin, tmax, saveN)
-    HDF5Output(fpath, save_cond, yname, tname, statsfun, compression, script, cache, readonly)
+    HDF5Output(fpath, save_cond, yname, tname, statsfun, compression, script, cache, readonly, cache_key)
 end
 
 "Internal constructor - creates the file"
 function HDF5Output(fpath, save_cond, yname, tname, statsfun, compression,
-                    script=nothing, cache=true, readonly=false)
+                    script=nothing, cache=true, readonly=false, cache_key=nothing)
     if isfile(fpath) && cache
-        HDF5.h5open(fpath, "cw") do file
+        saved, chash = HDF5.h5open(fpath, "r") do file
             if HDF5.haskey(file["meta"], "cache")
+                haskey(file, "meta/cache/saved") || cache_mismatch(fpath)
                 saved = read(file["meta"]["cache"]["saved"])
-                chash = hash((sort(keys(file["stats"])), size(file[yname])[1:end-1]))
+                saved, hash((sort(keys(file["stats"])), size(file[yname])[1:end-1]))
             else
                 error("cached HDF5Output created, file exists, but has no cache")
             end
@@ -225,7 +232,7 @@ function HDF5Output(fpath, save_cond, yname, tname, statsfun, compression,
     end
     stats0 = Vector{Dict{String, Any}}()
     HDF5Output(fpath, save_cond, yname, tname, saved, statsfun, stats0,
-               compression, cache, chash, readonly)
+               compression, cache, chash, readonly, cache_key)
 end
 
 function HDF5Output(fpath::AbstractString)
@@ -486,26 +493,37 @@ function (o::HDF5Output)(key::AbstractString, val; force=false, meta=false, grou
     end
 end
 
-"""
-    check_cache(o::HDF5Output, y, t, dt)
+cache_mismatch(path) = throw(ArgumentError(
+    "Cannot verify a matching propagation in $path. Use a fresh output path."))
 
-Check for an existing cached propagation in the output `o` and return this cache if present.
-"""
-function check_cache(o::HDF5Output, y, t, dt)
-    if !o.cache || !haskey(o["meta"]["cache"], "t")
+# Hash dense field/grid data without formatting millions of floating-point values.
+cache_digest(x) = bytes2hex(SHA.sha256(repr(x; context=:limit => false)))
+cache_digest(x::Array{T}) where {T<:Number} =
+    (T, size(x), bytes2hex(SHA.sha256(reinterpret(UInt8, vec(x)))))
+
+function check_cache(o::HDF5Output, y, t, dt, grid, controls)
+    o.cache || return y, t, dt
+    grid_key = sort!([(k, cache_digest(v)) for (k, v) in grid]; by=first)
+    identity = cache_digest(("Amalthea-v1", o.cache_key, grid_key, cache_digest(y),
+                             t, dt, controls, o.save_cond, o.yname, o.tname))
+    if o.cachehash == 0
+        HDF5.h5open(o.fpath, "r+") do file
+            file["meta/cache/identity"] = identity
+        end
         return y, t, dt
     end
-    tc = o["meta"]["cache"]["t"]
-    if tc < t
-        return y, t, dt
+    isnothing(o.cache_key) && cache_mismatch(o.fpath)
+    HDF5.h5open(o.fpath, "r") do file
+        cache = file["meta/cache"]
+        haskey(cache, "identity") && read(cache["identity"]) == identity ||
+            cache_mismatch(o.fpath)
+        tc = read(cache["t"])
+        tc > t || cache_mismatch(o.fpath)
+        read(cache["y"]), tc, read(cache["dt"])
     end
-    yc = o["meta"]["cache"]["y"]
-    dtc = o["meta"]["cache"]["dt"]
-    return yc, tc, dtc
 end
 
-# For other outputs (e.g. MemoryOutput or another function), checking the cache does nothing.
-check_cache(o, y, t, dt) = y, t, dt
+check_cache(o, y, t, dt, grid, controls) = y, t, dt
 
 "Condition callable that distributes save points evenly on a grid"
 struct GridCondition
@@ -629,6 +647,12 @@ function write_scan_point_native(fpath::AbstractString, y::AbstractArray, z::Abs
 end
 
 function savescan(out, scan, scanidx)
+    if out isa HDF5Output && out.cache
+        if !isnothing(out.cache_key)
+            out.cache_key = cache_digest((out.cache_key, scanidx, scan.variables, scan.arrays))
+        end
+        out.cachehash != 0 && return out
+    end
     out("scanidx", scanidx, meta=true)
     vars = Dict{String, Any}()
     arrays = Dict{String, Any}()

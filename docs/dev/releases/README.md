@@ -1,8 +1,9 @@
 # Release operation
 
 Design: [PLANS §32](../native-port/PLANS.md#32-launch-preparation-and-exact-source-release-artifacts-2026-09-29).
-Current status and blockers: [BACKLOG resume queue](../BACKLOG.md#start-here--current-resume-queue-2026-09-06).
-Prepared release body: [v1.1.0.md](v1.1.0.md).
+Current status and blockers: [BACKLOG resume queue](../BACKLOG.md#start-here--current-resume-queue).
+The [v1.1.1 draft](v1.1.1.md) covers the correctness fixes. The published
+[v1.1.0 notes](v1.1.0.md) remain available.
 
 Read candidate versions from the package manifests and the matching release
 body. This checklist describes the procedure; current commits, completed

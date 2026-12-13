@@ -319,7 +319,10 @@ In this case, all keyword arguments except for `λ0` are ignored.
 
 # Nonlinear interaction options
 - `kerr`: Whether to include the Kerr effect. Defaults to `true`.
-- `raman`: Whether to include the Raman effect. Defaults to `false`.
+- `raman`: The default `nothing` enables Raman for `:N2`, `:H2`, `:D2`, `:N2O`,
+    `:CH4` and `:SF6` and disables it for other gases. This applies to both
+    full-field and envelope simulations. Set `raman=false` to disable Raman
+    or `raman=true` to request it for a gas with a Raman model.
 - `plasma`: Can be one of
     - `:ADK` -- include plasma using the ADK ionisation rate.
     - `:PPT` -- include plasma using the PPT ionisation rate.
@@ -335,9 +338,10 @@ In this case, all keyword arguments except for `λ0` are ignored.
     caution.
 - `thg::Bool`: Whether to include third-harmonic generation. Defaults to `true` for
     full-field simulations and to `false` for envelope simulations.
-If `raman` is `true`, then the following options apply:
-    - `rotation::Bool = true`: whether to include the rotational Raman contribution
-    - `vibration::Bool = true`: whether to include the vibrational Raman contribution
+
+When Raman is enabled, including by gas selection, the following options apply:
+- `rotation::Bool = true`: whether to include the rotational Raman contribution
+- `vibration::Bool = true`: whether to include the vibrational Raman contribution
 
 # Output options
 - `stats_kwargs::Dict{Symbol, Any}`: a dictionary of keyword arguments to `Stats.default`
@@ -346,6 +350,9 @@ If `raman` is `true`, then the following options apply:
     only in the working memory. If not `nothing`, should be a file path as a `String`,
     and the results are saved in a file at this location. If `scan` is passed, `filepath`
     determines the output **directory** for the scan instead.
+    Resume requires matching arguments and an identical initial field. Recreate
+    the same seeded RNG for shot noise. Use a fresh path for changed simulations,
+    including changes to custom functions, and for files without a run identity.
 - `scan`: A `Scan` instance defining a parameter scan. If `scan` is given`, a
     `Output.ScanHDF5Output` is used to automatically name and populate output files of
     the scan. `scanidx` must also be given.
@@ -437,7 +444,8 @@ function _prop_capillary_args(radius, flength, gas, pressure;
     saveargs(output; radius, flength, gas, pressure, λlims, trange, envelope, thg, δt,
         λ0, τfwhm, τw, ϕ, power, energy, pulseshape, polarisation, propagator, pulses,
         shotnoise, modes, model, loss, raman, kerr, plasma, PPT_options,
-        temperature, saveN, filepath, filename)
+        temperature, radial_integral_rtol, preionfrac, rotation, vibration, stats_kwargs,
+        saveN, filepath, filename)
 
     return Eω, grid, linop, transform, FT, output
 end
@@ -453,6 +461,10 @@ function check_orth(modes)
 end
 
 function saveargs(output; kwargs...)
+    if output isa Output.HDF5Output && output.cache
+        output.cache_key = Output.cache_digest((output.cache_key, (; kwargs...)))
+        output.cachehash != 0 && return
+    end
     d = Dict{String, String}()
     for (k, v) in kwargs
         d[string(k)] = string(v)
@@ -959,7 +971,7 @@ end
 function makeoutput(grid, saveN, stats, filepath, scan, scanidx, filename)
     isnothing(scanidx) && error("scanidx must be passed along with scan.")
     Output.ScanHDF5Output(scan, scanidx, 0, grid.zmax, saveN, stats;
-                          fdir=filepath, fname=filename)
+                          fdir=filepath, fname=filename, cache_key="Interface")
 end
 
 """
@@ -968,7 +980,7 @@ end
 Simulate pulse propagation using the GNLSE.
 
 # Mandatory arguments
-- `γ::Number`: The nonlinear coefficient.
+- `γ::Number`: Total nonlinear coefficient (W⁻¹ m⁻¹), including the Raman fraction.
 - `flength::Number`: Length of the fibre.
 - `βs`: The Taylor expansion of the propagation constant about `λ0`.
 - `λ0`: (keyword argument) the reference wavelength for the simulation. For simple
@@ -986,7 +998,8 @@ Simulate pulse propagation using the GNLSE.
 A single pulse can be specified by the keyword arguments below.
 More complex inputs can be defined by a single `AbstractPulse` or a `Vector{AbstractPulse}`.
 In this case, all keyword arguments except for `λ0` are ignored.
-Note that the current GNLSE model is single mode only.
+The GNLSE model propagates one scalar mode. Simple inputs use linear
+polarisation. `prop_gnlse` does not accept a `polarisation` keyword.
 
 - `λ0`: Central wavelength
 - `τfwhm`: The pulse duration as defined by the full width at half maximum.
@@ -997,10 +1010,6 @@ Note that the current GNLSE model is single mode only.
 - `power`: Peak power **after any spectral phases are added**.
 - `pulseshape`: Shape of the transform-limited pulse. Can be `:gauss` for a Gaussian pulse
     or `:sech` for a sech² pulse.
-- `polarisation`: Polarisation of the input pulse. Can be `:linear` (default), `:circular`,
-    or an ellipticity number -1 ≤ ε ≤ 1, where ε=-1 corresponds to left-hand circular,
-    ε=1 to right-hand circular, and ε=0 to linear polarisation. The major axis for
-    elliptical polarisation is always the y-axis.
 - `propagator`: A function `propagator!(Eω, grid)` which **mutates** its first argument to
                 apply an arbitrary propagation to the pulse before the simulation starts.
 - `shotnoise`: `true` (default) adds one-photon-per-mode noise to the input field.
@@ -1018,7 +1027,10 @@ Note that the current GNLSE model is single mode only.
    used for silica). `ramanmodel` can also be set to `:SiO2` which uses the more
    advanced model of Hollenbeck and Cantrell.
 - `loss`: the power loss [dB/m]. Defaults to 0.
-- `fr`: fractional Raman contribution to `γ`. Defaults to `fr = 0.18`.
+- `fr`: Fractional Raman contribution to `γ`. The instantaneous Kerr coefficient
+    is always `(1 - fr)γ`. Setting `raman=false` removes the delayed term and
+    leaves `0.82γ` at the default `fr=0.18`. Use `raman=false, fr=0` for pure
+    Kerr propagation at the full supplied `γ`.
 - `τ1`: the Raman oscillator period.
 - `τ2`: the Raman damping time.
 
@@ -1028,6 +1040,9 @@ Note that the current GNLSE model is single mode only.
     only in the working memory. If not `nothing`, should be a file path as a `String`,
     and the results are saved in a file at this location. If `scan` is passed, `filepath`
     determines the output **directory** for the scan instead.
+    Resume requires matching arguments and an identical initial field. Recreate
+    the same seeded RNG for shot noise. Use a fresh path for changed simulations,
+    including changes to custom functions, and for files without a run identity.
 - `scan`: A `Scan` instance defining a parameter scan. If `scan` is given`, a
     `Output.ScanHDF5Output` is used to automatically name and populate output files of
     the scan. `scanidx` must also be given.

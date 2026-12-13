@@ -266,18 +266,14 @@ fpath = joinpath(homedir(), ".luna", "output_test", "test.h5")
     statsfun = Stats.collect_stats(grid, Eω,
                                    Stats.ω0(grid),
                                    Stats.energy(grid, energyfunω))
-    output = Output.HDF5Output(fpath, 0, grid.zmax, 51, statsfun)
-    function stepfun(Eω, z, dz, interpolant)
-        output(Eω, z, dz, interpolant)
-        if z > 3e-2
-            error("Oh no!")
-        end
+    function interrupt_stats(y, z, dz)
+        z > 3e-2 && error("interrupted")
+        statsfun(y, z, dz)
     end
-    stepfun(args...; kwargs...) = output(args...; kwargs...)
-    try
-        Amalthea.run(Eω, grid, linop, transform, FT, stepfun, status_period=10, z0=0.0)
-    catch
-    end
+    key = "Ar 5 bar, 13 μm, Kerr only, no loss, ω0 and energy"
+    output = Output.HDF5Output(fpath, 0, grid.zmax, 51, interrupt_stats; cache_key=key)
+    @test_throws ErrorException Amalthea.run(Eω, grid, linop, transform, FT, output)
+    @test 0 < output.saved < 51
 
     # Run again, starting from 3 cm
     inputs = Fields.GaussField(λ0=λ0, τfwhm=τ, energy=1e-6)
@@ -286,7 +282,15 @@ fpath = joinpath(homedir(), ".luna", "output_test", "test.h5")
     statsfun = Stats.collect_stats(grid, Eω,
                                    Stats.ω0(grid),
                                    Stats.energy(grid, energyfunω))
-    output = Output.HDF5Output(fpath, 0, grid.zmax, 51, statsfun)
+    original = read(fpath)
+    for other in (nothing, "different operator")
+        wrong = Output.HDF5Output(fpath, 0, grid.zmax, 51, statsfun; cache_key=other)
+        @test_throws ArgumentError Amalthea.run(Eω, grid, linop, transform, FT, wrong)
+        @test read(fpath) == original
+    end
+    output = Output.HDF5Output(fpath, 0, grid.zmax, 51, statsfun; cache_key=key)
+    @test_throws ArgumentError Amalthea.run(2Eω, grid, linop, transform, FT, output)
+    @test read(fpath) == original
     Amalthea.run(Eω, grid, linop, transform, FT, output, status_period=5)
 
     # Run from scratch with MemoryOutput
@@ -305,7 +309,9 @@ fpath = joinpath(homedir(), ".luna", "output_test", "test.h5")
     Eω = output["Eω"][idx1:idx2, :]
     Iω = abs2.(Eω)
     Iωm = abs2.(Eωm)
-    @test norm(Iω - Iωm)/norm(Iω) < 1e-7
+    intensity_error = norm(Iω - Iωm)/norm(Iω)
+    @info "Resumed relative spectral intensity error" intensity_error
+    @test intensity_error < 1e-7
     @test all(isapprox.(Eωm, Eω, atol=1e-4*maximum(abs.(Eωm))))
     @test all(isapprox.(output["stats"]["ω0"], mem.data["stats"]["ω0"], rtol=1e-6))
     @test all(output["stats"]["energy"] .≈ mem.data["stats"]["energy"])
@@ -317,4 +323,48 @@ end
 rm(fpath, force=true)
 rm(splitdir(fpath)[1], force=true)
 
+end
+
+@testitem "HDF5 propagation identity" tags=[:io] begin
+    using Amalthea
+    import HDF5
+    import LinearAlgebra: norm
+
+    function simulate(filepath; energy=1e-6, pressure=1.0, flength=0.01, saveN=5,
+                      scan=nothing, scanidx=nothing)
+        prop_capillary(100e-6, flength, :Ar, pressure; λ0=800e-9,
+            τfwhm=30e-15, λlims=(250e-9, 2e-6), trange=200e-15,
+            energy, shotnoise=false, plasma=false, raman=false, saveN, filepath, scan, scanidx)
+    end
+    mktempdir() do dir
+        path = joinpath(dir, "original.h5")
+        result = simulate(path)
+        field = result["Eω"]
+        @test simulate(path)["Eω"] == field
+        original = read(path)
+        for change in ((energy=50e-6,), (pressure=5.0,), (flength=0.02,))
+            fresh = simulate(tempname(dir); change...)
+            difference = norm(fresh["Eω"] - field) / norm(field)
+            @info "Fresh propagation relative field change" change difference
+            @test difference > 1e-6
+            @test_throws ArgumentError simulate(path; change...)
+            @test read(path) == original
+        end
+        @test_throws ArgumentError simulate(path; saveN=7)
+        @test read(path) == original
+        HDF5.h5open(path, "r+") do file
+            HDF5.delete_object(file["meta/cache"], "identity")
+        end
+        legacy = read(path)
+        @test_throws ArgumentError simulate(path)
+        @test read(path) == legacy
+        @test Output.HDF5Output(path)["Eω"] == field
+
+        scan = Scan("identity", Scans.LocalExec(); energy=[1e-6, 2e-6])
+        point = simulate(dir; scan, scanidx=1)
+        before = read(point.fpath)
+        changed = Scan("identity", Scans.LocalExec(); energy=[1e-6, 3e-6])
+        @test_throws ArgumentError simulate(dir; scan=changed, scanidx=1)
+        @test read(point.fpath) == before
+    end
 end

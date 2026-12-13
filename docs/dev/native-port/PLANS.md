@@ -4266,3 +4266,94 @@ and complete fixed-step fields against independent Julia-only runs. Require
 a non-vacuous difference from the response-off control and continued native
 Kerr selection. Exercise both ADK and molecular Raman. Keep the comparative
 benchmark on the original revision separate from the candidate validation.
+
+## 51. HDF5 propagation identity (2026-12-13)
+
+Reject a mismatched or unverifiable checkpoint with ArgumentError and a
+fresh-path suggestion before writing anything to an existing file. Open
+existing files read-only during construction, skip setup writes for existing
+scan and interface metadata and check a versioned SHA-256 identity in
+meta/cache before returning any solver state. Keep the statistics/shape
+check as a separate append guard. Legacy data remains readable.
+
+Use resolved interface arguments (including physics, statistics and scan
+configuration), grid, output schedule, solver controls and exact initial
+field bytes. A new shot-noise draw is a different input. Recreate the same
+seeded RNG for continuation. Low-level callers must supply a stable cache_key
+covering their operators, callbacks and statistics to resume because arbitrary
+Julia closures cannot be reliably identified. Use fresh paths for changes in
+external state or custom function implementations. Preserve cache=false
+overwrite semantics. Test genuine interruption through the stats callback
+so both attempts enter run with the HDF5 output itself. Compare changed
+energy, pressure and length to independent fresh runs and check file bytes
+after each refusal. No integration math or FFI changes.
+
+## 52. RDW phase matching (2026-12-13)
+
+Share the single-mode and two-mode search. Scan 512 adjacent wavelength
+intervals from the longest wavelength down, taking the first resolved
+phase match (nearest the pump for the default blue-side range). Bracket
+only finite samples of opposite sign. Refine in wavelength with Roots,
+then require a finite absolute phase mismatch at the returned wavelength
+of at most 1e-6 rad/m. This allows roundoff in subtracting propagation
+constants of order 1e7 rad/m while excluding pole candidates. Treat domain
+gaps and failed refinements locally and retain missing for no match. This
+finite scan cannot guarantee isolation of arbitrarily close or tangent
+roots. Test the argon cases, a pole-only interval, absent roots, a synthetic
+discontinuity and the helium inverse. Recompute residuals independently.
+
+## 53. GNLSE Kerr convention (2026-12-13)
+
+Keep γ as the total material coefficient. The instantaneous part is
+(1 − fr)γ even when the delayed response is removed. This preserves the
+soliton power normalization already used in test/test_gnlse.jl and avoids
+silently increasing the default Kerr strength by about 22%. Set fr=0
+for full-strength pure Kerr. Document both APIs. No solver change or
+rerun is needed for this clarification.
+
+With no dispersion, loss, shock, Raman or noise, compare the complex
+Gaussian envelope to A(t,0) exp(−i (1 − fr)γ P(t) z) using the prescribed
+power and intensity FWHM. Verify actual Julia and resident selection and
+both Python evaluators with omitted fr, zero and a nonzero override.
+Require first-step relative error below 1e-13 and final error below
+1e-10, with an explicit check against the wrong coefficient.
+
+## 54. Gaussian peak power (2026-12-13)
+
+Integrate the intensity profiles exp(−(t/τ₀)²) and sech²(t/τ₀) to obtain
+effective durations √π τ₀ and 2τ₀. Reuse τfw_to_τ0 for width conversion
+and shape validation. Keep the sech default and existing shape forwarding.
+Check peak power, dispersion length, soliton order and fission length
+from independent FWHM expressions through capillary_params and direct
+helpers. No changes to propagation, FFI or pulse sampling.
+
+## 55. Complete the v1.1.1 correctness phase (2026-12-13)
+
+Align the Julia docstrings with the existing entry points. The scalar
+GNLSE builder fixes the simple input to linear polarisation and exposes
+no polarisation keyword. Capillary RealGrid and EnvGrid infer Raman for
+N2, H2, D2, N2O, CH4 and SF6 when raman=nothing. Describe explicit
+overrides and when rotation and vibration apply. Check the loaded docs
+against both response builders and the public keyword behavior.
+
+Keep the published version and citation intact while checking the local
+working tree. Draft v1.1.1 rerun guidance and distinguish local CPU and
+installed-wheel evidence from the final tagged release matrix. Follow the
+[validation procedure](TESTING.md#5-commands) with fresh reference exports.
+
+## 56. Prepare and deliver v1.1.1 (2026-12-13)
+
+Follow the [release checklist](../releases/README.md). Retain the published
+v1.1.0 citation in history before switching the candidate to the concept
+DOI. Version Julia and its Python wrapper together at 1.1.1. Issue standalone
+0.1.1 because the source distribution, docs, tests and native engine have
+changed. Reusing 0.1.0 filenames would make distinct distributions ambiguous.
+Keep CoolProp pinned. Use the exact source revision for the main push,
+manual preparation, tag, checked draft and runtime verification.
+
+The minimum-glibc helper must derive the tag and standalone package version
+from the selected checkout and still verify the tag resolves to that SHA.
+Use explicit workflow inputs for the CI run, revision and reference digest.
+Verify the draft assets against the producer and all four runtime reports
+before publication. Keep the previous release available and public install
+examples on the published version until the new assets can be downloaded.

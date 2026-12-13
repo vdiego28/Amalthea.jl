@@ -341,19 +341,19 @@ This project is a fork of [Luna.jl](https://github.com/LupoLab/Luna.jl), origina
 
 ## Citing
 
-If you use Amalthea.jl in your research, please cite it using the following DOI:
+For Amalthea.jl v1.1.0, please cite the archived release.
 
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.20359892.svg)](https://doi.org/10.5281/zenodo.20359892)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24760366.svg)](https://doi.org/10.5281/zenodo.24760366)
 
 ```bibtex
-@software{valenzuela_berrios_2026_amalthea_1_0_3,
+@software{valenzuela_berrios_2026_amalthea_1_1_0,
   author    = {Valenzuela Berríos, Diego Andrés and Brahms, Christian and Travers, John C.},
   title     = {Amalthea.jl},
   year      = {2026},
-  version   = {1.0.3},
+  version   = {1.1.0},
   publisher = {Zenodo},
-  doi       = {10.5281/zenodo.21872422},
-  url       = {https://doi.org/10.5281/zenodo.21872422}
+  doi       = {10.5281/zenodo.24760366},
+  url       = {https://doi.org/10.5281/zenodo.24760366}
 }
 ```
 

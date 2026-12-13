@@ -70,3 +70,42 @@ end
 ##
 Logging.global_logger(old_logger)
 end
+
+@testitem "GNLSE instantaneous Kerr phase" tags=[:sim_propagation] begin
+    using Amalthea
+    import FFTW: ifft
+    import LinearAlgebra: norm
+
+    γ, power, τfwhm = 0.01, 2000.0, 40e-15
+    dz = 1e-4
+    for native in (false, true)
+        if native && !isfile(RK45._LIBAMALTHEA_RK45)
+            @test_skip "Resident library unavailable"
+            continue
+        end
+        withenv("AMALTHEA_USE_RUST_NATIVE" => (native ? "1" : "0"),
+                "AMALTHEA_USE_RUST_STEPPER" => "0") do
+            for (options, fraction) in ((NamedTuple(), 0.18), ((fr=0.0,), 0.0), ((fr=0.4,), 0.4))
+                args = Interface.prop_gnlse_args(γ, 0.01, [0., 0., 0.];
+                    λ0=800e-9, λlims=(450e-9, 1800e-9), trange=800e-15,
+                    τfwhm, power, saveN=101, shotnoise=false, shock=false,
+                    raman=false, options...)
+                Amalthea.run(args...; min_dz=dz, max_dz=dz, init_dz=dz)
+                expected = native ? RK45.RustNativeStepper : RK45.PreconStepper
+                @test Amalthea.backend_report().last_stepper_type <: expected
+                grid, output = args[2], args[end]
+                A = ifft(output["Eω"], 1)
+                P = @. power * exp(-4log(2)*(grid.t/τfwhm)^2)
+                for i in (2, 101)
+                    phase = γ .* P .* output["z"][i]
+                    reference = A[:, 1] .* cis.(-(1-fraction) .* phase)
+                    error = norm(A[:, i] - reference) / norm(reference)
+                    @info "Relative Kerr field error" native fraction i error
+                    @test error < (i == 2 ? 1e-13 : 1e-10)
+                    wrong = A[:, 1] .* cis.(-(fraction == 0 ? 0.82 : 1.0) .* phase)
+                    @test norm(wrong - reference) / norm(reference) > 1e-4
+                end
+            end
+        end
+    end
+end

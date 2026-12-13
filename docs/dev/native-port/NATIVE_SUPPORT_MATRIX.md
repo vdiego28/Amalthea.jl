@@ -201,7 +201,7 @@ see the Modal table below).
   fixed and now covered by regression tests, not represented as open rows in
   this matrix.
 - When a config falls back, `Amalthea.backend_report()`
-  (`src/Luna.jl:100`) reports the concrete stepper type actually used for a
+  (`src/Amalthea.jl`) reports the concrete stepper type actually used for a
   given `solve` call — check it if you're unsure whether your config is
   hitting the fast path.
 

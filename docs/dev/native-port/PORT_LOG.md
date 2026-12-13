@@ -10109,6 +10109,48 @@ and the process integration test. The required Julia-launched HDF5 gate
 passed all five serial cases and the multiprocess queue case. Both PRs
 had passing hosted checks before integration.
 
+## 2026-12-12 — Backlog review and release citation — Codex
+
+**Status at this checkpoint** Review complete. The performance alert remains open.
+
+**Did** Prioritized the [resume queue](../BACKLOG.md#start-here--current-resume-queue)
+and updated links in releases/README.md and PYTHON_SUPPORT_MATRIX.md. Under
+[PLANS §33](PLANS.md#33-authorized-v110-integration-and-publication-2026-09-30),
+checked [DataCite](https://api.datacite.org/dois/10.5281/zenodo.24760366).
+The findable Amalthea.jl record names v1.1.0, links the exact GitHub tag
+and identifies 10.5281/zenodo.20359892 as its parent. Updated CITATION.cff,
+README.md and releases/v1.1.0.md. No remote metadata or software changed.
+
+**Findings** GitHub's open issues endpoint returned only #84. General's
+[wrapper compatibility](https://github.com/JuliaRegistries/General/blob/master/C/CoolProp/Compat.toml)
+still excludes 8.x and the [binary registry](https://github.com/JuliaRegistries/General/blob/master/jll/C/CoolProp_jll/Versions.toml)
+ends at 8.0.0+0. Upstream HEAD matched .github/upstream-reviewed.txt.
+The first page of checks at c0943b68 included one failure, the
+[benchmark publisher](https://github.com/vdiego28/Amalthea.jl/actions/runs/47084798298/job/144178497891).
+The [published series](https://github.com/vdiego28/Amalthea.jl/blob/gh-pages/bench/data.js)
+showed b2902f51, 27df5036, c4f2d7a5 and c0943b68 at 1.518017, 2.611511,
+1.474506 and 2.620358 ms/step respectively. Only the engine lockfile
+(realfft and libc) and documentation changed between the last two.
+No paired timing or causal attribution was attempted in this review.
+
+**Checks** `python3 -B -m unittest discover -s test -p 'test*release*.py'`
+passed 47 tests. Checked citation YAML against the README and release notes,
+local queue links and `git diff --check`. Documentation only.
+
+## 2026-12-12 — Local agent handoff update — Codex
+
+**Status at this checkpoint** Complete.
+
+**Did** Updated local AGENTS.md §§0, 3 and 6 to preserve local work,
+use the [resume queue](../BACKLOG.md#start-here--current-resume-queue)
+and distinguish benchmark diagnosis from native implementation. Applied
+the existing [performance plan](PERFORMANCE_AUDIT_PLAN.md).
+
+**Checks** `git check-ignore -v AGENTS.md` confirmed the local ignore rule.
+A Python Markdown check verified all 25 links and heading targets, section
+numbering and trailing whitespace. `git diff --check` passed for tracked
+changes. No benchmark or native code ran.
+
 ## 2026-12-12 — Paired native benchmark investigation — Codex
 
 **Status at this checkpoint** The hosted slowdown did not reproduce on this
@@ -10327,3 +10369,132 @@ under the [upstream triage policy](UPSTREAM_TRIAGE.md). Linked the Phase B
 measurements and separated the release checklist from later profiling.
 Documentation only. Checked the staged diff and local log links. No solver,
 FFI or test changes.
+
+## 2026-12-13 — HDF5 propagation identity — Codex
+
+**Status** Complete locally on 9a90f91f. [Design §51](PLANS.md#51-hdf5-propagation-identity-2026-12-13).
+Updated `src/Output.jl` (`HDF5Output`, `savescan`, `check_cache`),
+`src/Interface.jl` (`saveargs`, `makeoutput`) and `src/Amalthea.jl` (`run`).
+Check the saved identity before returning state or updating existing
+metadata. No Rust, FFI or integrator changes. Low-level continuation now
+requires a caller-supplied key. Function display text cannot establish
+that custom implementations or external state are unchanged.
+
+**Tests** Ran `python3 test/validate.py --groups rust io --max-workers 4`.
+Sandbox preflight hit a read-only Julia depot. Host evidence is in
+`.rust_test_logs/validation/20261213T123511Z-2vcququd/`. Release build,
+local library preflight, Cargo (113 passed, one ignored) and required
+HDF5 (8 passed) succeeded. A server restart interrupted the outer wrapper
+and left the Julia exit code null in summary.json. The surviving
+run_full_gate.py wrote the full summary in julia-tests.log. All workers
+exited zero, with 43,108 Rust group passes, 11 broken, and 2,383/2,383 I/O.
+The scan key guard was tightened after initial preflight and before
+worker precompilation. A basename-only diagnostic also selected six archived
+copies with the old unkeyed restart test. Reran this checkout alone with
+`LUNA_BUCKET_TAG=io LUNA_BUCKET_ITEMS=test_output.jl JULIA_NUM_THREADS=1 julia --startup-file=no --project test/run_group_bucket.jl`
+(106/106, output-focused.log).
+
+**Results** In `test/test_output.jl`, interrupted versus uninterrupted
+relative spectral intensity error was 3.80e-11 (limit 1e-7). Fresh energy,
+pressure and length changes shifted the field by relative norms 6.072,
+0.766 and 0.630. Rejections preserved file bytes, including legacy files,
+changed schedules and scan metadata. In the evidence directory, ran
+`julia --startup-file=no --project seed.jl` with the repository project
+and arguments `create` and `resume` in separate processes. Seed 42 recovered
+the identical field and seed 43 was rejected without changing bytes.
+`git diff --check` passed. [Resume queue](../BACKLOG.md#start-here--current-resume-queue).
+
+## 2026-12-13 — RDW, Kerr and Gaussian parameters — Codex
+
+**Status** Implemented locally on 9a90f91f. No solver, Rust or FFI changes.
+[Design §§52–54](PLANS.md#52-rdw-phase-matching-2026-12-13).
+[Resume queue](../BACKLOG.md#start-here--current-resume-queue).
+
+**Changes and measurements** In `src/Tools.jl`, `λRDW` now shares
+`_rdw_root` across modes and verifies phase mismatch. In `test/test_tools.jl`
+the 125 μm argon capillary at 800 nm gave 154.6123163 and 205.0684167 nm
+at 0.025 and 0.05 bar, with absolute residuals 3.73e-9 rad/m. The 0.5,
+1 and 2.5 bar cases returned missing. Tested distinct modes, discontinuities,
+domain gaps, multiple crossings, reversed limits and the helium inverse.
+The finite scan can miss unresolved pairs or tangencies. `E_to_P0` now
+supports Gaussian pulses. For 300 μJ, 10 fs helium capillary inputs the
+Gaussian and sech peak powers were 28.1831 and 26.4412 GW. Peak power,
+dispersion length, N and fission length passed at 1e-14 relative tolerance.
+
+Clarified `prop_gnlse` in `src/Interface.jl`,
+`python-native/python/amalthea_native/gnlse.py` and `docs/src/python_native.md`.
+The existing soliton normalization and Python guide both support retaining
+(1 − fr)γ. No results change. In `test/test_gnlse.jl` and
+`python-native/tests/test_gnlse.py` the default, fr=0 and fr=0.4 cases
+matched the analytic complex envelope. Maximum relative errors at the
+first step and 1 cm were 3.58e-16 and 8.35e-15 across Julia and resident
+Rust, 4.38e-16 and 2.02e-14 across standalone Python and native evaluators.
+The alternative coefficient changed every reference by more than 1e-4.
+
+**Focused evidence** From the repository root with
+`d=.rust_test_logs/correctness-20261213`, ran
+`LUNA_BUCKET_TAG=fields LUNA_BUCKET_ITEMS=test_tools.jl JULIA_NUM_THREADS=1 julia --startup-file=no --project test/run_group_bucket.jl`
+(44/44 in tools-extended.log) and the same command with
+`sim_propagation` and `test_gnlse.jl` (34/34).
+Ran `julia --startup-file=no --project python-native/tools/export_gnlse_oracle.jl "$d/oracle"`
+and `PYTHONPATH=python-native/python AMALTHEA_GNLSE_ORACLE="$d/oracle" python-native/.venv/bin/python -m pytest -qs python-native/tests/test_gnlse.py`
+(46/46, python.log, local extension and 12 fresh Julia-only cases).
+
+**Recorded validation** `python3 test/validate.py --groups rust fields sim_propagation --max-workers 4`
+passed in `.rust_test_logs/validation/20261213T124759Z-grqk3wsz/`.
+Cargo 113 passed and one ignored, required HDF5 8 passed, Rust group
+43,110 passed with 11 broken, propagation 48/48 and fields 417/417.
+`git diff --check` passed.
+
+## 2026-12-13 — Correctness phase validation — Codex
+
+**Scope** Local changes on 9a90f91f, [design §55](PLANS.md#55-complete-the-v111-correctness-phase-2026-12-13).
+Corrected the `prop_gnlse` and `prop_capillary` docstrings in
+`src/Interface.jl`. Added [draft rerun guidance](../releases/v1.1.1.md)
+and linked it in the release checklist. No solver, FFI or version changes.
+
+**Full CPU gate** `python3 test/validate.py --all --max-workers 8` passed
+in `.rust_test_logs/validation/20261213T125811Z-dm_9ucdg/`. Cargo 113 passed
+and one ignored, required HDF5 8 passed. Julia 48,361 passed and 12 broken.
+Physics 2,028/2,028, Rust 43,110/43,121, multimode 41/42, interface 314/314,
+propagation 48/48, I/O 2,383/2,383, fields 417/417 and examples 20/20.
+Relative intensity error after HDF5 continuation was 3.79521e-11 or less.
+The two argon residuals had magnitude 3.726e-9 rad/m or less.
+
+**Documentation and tooling** From the repository root set
+`d=.rust_test_logs/phase-correctness-20261213` and
+`root=/tmp/amalthea-correctness-rjY3kOvk`.
+`julia --startup-file=no --project "$d/api.jl"` passed 53/53 checks of
+the loaded docs, unsupported keyword, six Raman gases and argon on both
+grids with explicit overrides. Ran
+`julia --startup-file=no --project=docs "$d/docs.jl" "$root/docbuild"`
+to build from docs/make.jl without deployment. Doctests and HTML rendering
+passed. Checked interface.html for polarisation, gas defaults and Kerr.
+`python3 test/test_release.py -v` passed 24/24 and
+`python3 test/test_python_native_validation.py -v` passed 23/23.
+`python3 test/release.py metadata` confirmed the published v1.1.0 package
+metadata and standalone 0.1.0. These are working-tree checks only.
+
+**Installed Linux wheels** Ran
+`python3 python-native/tools/export_oracles.py --output "$root/oracles"`
+with Julia 1.12.6 and CoolProp 7.2.0. All 20 families and 7,130 files
+verified before and after installed tests. Built in temporary environments
+with maturin 1.15.0, Zig 0.16.0 and auditwheel 6.8.2. CPython 3.11.18
+was installed under the temporary root using uv. Used
+`python python-native/tools/wheel_validation.py build --output "$root/cp314"`
+and `bash "$d/build-linux.sh" "$root"` for 3.12.12, 3.13.11 and 3.11.18.
+`bash "$d/test-linux.sh" "$root" "$d"` checked the reference manifest and
+ran the maintained test command with each matching interpreter.
+
+All eight checkout/source builds passed the manylinux_2_28_x86_64 audit
+and 17 offline examples each. Each checkout wheel passed 34 tests. Each
+source wheel passed 955 tests. Rechecked every XML report with
+`python3 python-native/tools/check_validation.py pytest REPORT.xml`.
+No skips, errors or failures. Full plasma modal refinement gave the same
+relative field errors on all four interpreters, 1.116e-10 at coarse
+tolerance and 1.600e-14 or less after refinement. The evidence directory
+retains the reference manifest, builds, audits, installed reports, XML
+and test logs under cp311–cp314. Raw artifacts reside in the temporary root.
+Platform tags do not demonstrate execution on glibc 2.28. No hosted,
+cross-platform, tag or publication checks were claimed. `git diff --check`
+passed. [Handoff](../BACKLOG.md#start-here--current-resume-queue).

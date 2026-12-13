@@ -31,34 +31,33 @@ the design before code and are linked from the log.
 
 ## Start here — current resume queue
 
-Reviewed 2026-12-12 at `2ef12809`. **Target v1.1.1 for scientific correctness.**
+Reviewed 2026-12-13 at `9a90f91f` with local changes. **Target v1.1.1 for scientific correctness.**
 Phase A (`8c6baf73`) and the Phase B gradient fix (`2ef12809`) are on
 `fix/phase-a-reliability-20261212`, pending integration and release.
 
 ### 1. v1.1.1 correctness priorities
 
-**Start with HDF5 cache reuse.** Until fixed, use a fresh output path for
-each changed simulation, including reruns of affected v1.1.0 calculations.
+**Correctness work is complete locally.** Next, review the working-tree
+changes and prepare the v1.1.1 candidate under the [release checklist](releases/README.md).
+The [draft notes](releases/v1.1.1.md) describe affected v1.1.0 calculations
+and when to rerun with a fresh output path.
 See the [local reproductions and source review](native-port/PORT_LOG.md#2026-12-12--luna-upstream-review-at-2ef12809--codex).
 Record each design in [PLANS](native-port/PLANS.md) before changing source.
 
-- [ ] 🔴 **Prevent stale HDF5 results** ([Luna #464](https://github.com/LupoLab/Luna.jl/issues/464)).
-  Check whether the saved run matches the requested simulation before resuming.
-  Test changed energy, pressure and length on the same grid against fresh files.
-  Preserve valid interrupted runs and protect existing data on mismatch.
-  Phase A addressed file handling. Cache identity remains open.
-- [ ] 🔴 **Repair `Tools.λRDW`** ([Luna #463](https://github.com/LupoLab/Luna.jl/issues/463)).
-  Separate physical roots from Sellmeier poles. Cover missed argon roots,
-  discontinuities and no-root cases. Verify the phase mismatch at returned wavelengths.
-- [ ] 🔴 **Resolve the GNLSE Kerr convention** ([Luna #466](https://github.com/LupoLab/Luna.jl/issues/466)).
-  Decide what `γ` means with `raman=false` before changing the current
-  `1 - fr` factor. Test nonlinear phase against an analytic reference with
-  default and explicit `fr` across Julia, resident Rust and standalone Python.
-  Document any change to existing results.
-- [ ] 🟡 **Support Gaussian pulse parameters** ([Luna #462](https://github.com/LupoLab/Luna.jl/issues/462)).
-  Correct `Tools.E_to_P0` for `:gauss`. Check peak power, soliton order and
-  fission length for Gaussian and sech pulses. Local `getN` already passes the shape.
-- [ ] **Correct the API docs** for [GNLSE polarisation](https://github.com/LupoLab/Luna.jl/issues/465)
+- [x] **Prevent stale HDF5 results** ([Luna #464](https://github.com/LupoLab/Luna.jl/issues/464)).
+  The local [identity check](native-port/PLANS.md#51-hdf5-propagation-identity-2026-12-13)
+  rejects mismatches and legacy checkpoints before writing. See the
+  [restart tests](native-port/PORT_LOG.md#2026-12-13--hdf5-propagation-identity--codex).
+- [x] **Repair `Tools.λRDW`** ([Luna #463](https://github.com/LupoLab/Luna.jl/issues/463)).
+  The local [search](native-port/PLANS.md#52-rdw-phase-matching-2026-12-13)
+  checks phase mismatch and skips poles. Recheck earlier estimates near resonances.
+- [x] **Resolve the GNLSE Kerr convention** ([Luna #466](https://github.com/LupoLab/Luna.jl/issues/466)).
+  [Preserve the existing convention](native-port/PLANS.md#53-gnlse-kerr-convention-2026-12-13).
+  Use `raman=false, fr=0` for full-strength instantaneous Kerr.
+- [x] **Support Gaussian pulse parameters** ([Luna #462](https://github.com/LupoLab/Luna.jl/issues/462)).
+  [Gaussian peak power](native-port/PLANS.md#54-gaussian-peak-power-2026-12-13)
+  now works through `Tools.capillary_params`. See [validation for all three items](native-port/PORT_LOG.md#2026-12-13--rdw-kerr-and-gaussian-parameters--codex).
+- [x] **Correct the API docs** for [GNLSE polarisation](https://github.com/LupoLab/Luna.jl/issues/465)
   and [gas-dependent capillary Raman defaults](https://github.com/LupoLab/Luna.jl/issues/467).
 - [x] **Guard pressure gradients with plasma or Raman** in single-mode RealGrid
   propagation. The [fallback](native-port/PLANS.md#50-pressure-gradients-with-plasma-or-raman-2026-12-12)
@@ -68,10 +67,15 @@ Record each design in [PLANS](native-port/PLANS.md) before changing source.
 
 ### 2. Validate and release v1.1.1
 
-- [ ] Run the [full validation suite](native-port/TESTING.md#5-commands) and
-  verify standalone wheels against independent Julia references. Record numerical
-  results and include affected configurations and rerun guidance in release notes.
+- [x] Run the [full CPU validation suite](native-port/TESTING.md#5-commands),
+  build the docs and verify Linux x86_64 wheels on CPython 3.11–3.14 against
+  fresh Julia references. [Local evidence](native-port/PORT_LOG.md#2026-12-13--correctness-phase-validation--codex)
+  covers the working tree on `9a90f91f`. Rerun guidance is in the draft.
+- [ ] Prepare version and citation metadata. The manifests still identify
+  v1.1.0. Preserve the published citation until candidate preparation.
 - [ ] Integrate the reviewed fixes into main and verify the Phase A checks below.
+- [ ] Validate the final revision on hosted CI, including all 16 wheel cells,
+  actual Apple and ARM64 hardware, docs and the separate minimum-glibc runtime gate.
 - [ ] Publish v1.1.1 and verify downloadable artifacts and checksums.
 
 #### Phase A integration checks

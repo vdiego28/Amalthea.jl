@@ -396,13 +396,15 @@ function run(Eω, grid,
     end
 
     # check_cache does nothing except for HDF5Outputs
-    Eωc, zc, dzc = Output.check_cache(output, Eω, z0, init_dz)
+    griddata = Grid.to_dict(grid)
+    controls = (; min_dz, max_dz, rtol, atol, safety, norm)
+    Eωc, zc, dzc = Output.check_cache(output, Eω, z0, init_dz, griddata, controls)
     if zc > z0
         Logging.@info("Found cached propagation. Resuming...")
         Eω, z0, init_dz = Eωc, zc, dzc
     end
 
-    output(Grid.to_dict(grid), group="grid")
+    output(griddata, group="grid")
     output(simtype(grid, transform, linop), group="simulation_type")
     save_modeinfo_maybe(output, transform)
 
