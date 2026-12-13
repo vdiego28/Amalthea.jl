@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796293208776,
+  "lastUpdate": 1797172909309,
   "repoUrl": "https://github.com/vdiego28/Amalthea.jl",
   "entries": {
     "Benchmark": [
@@ -1217,6 +1217,35 @@ window.BENCHMARK_DATA = {
           {
             "name": "native mode-avg+plasma per-step (fixed dt)",
             "value": 2.620358,
+            "unit": "ms/step"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "vdiego28@yahoo.es",
+            "name": "vdiego28",
+            "username": "vdiego28"
+          },
+          "committer": {
+            "email": "vdiego28@yahoo.es",
+            "name": "vdiego28",
+            "username": "vdiego28"
+          },
+          "distinct": true,
+          "id": "d38b3b5698d5ffbe06b7e1adfcf0f6c50667c2f5",
+          "message": "Prepare Amalthea v1.1.1 and standalone 0.1.1 with version-aware release verification",
+          "timestamp": "2026-12-13T11:35:36-03:00",
+          "tree_id": "b5e587e6da3efcbc3e169ff994f53f420b2e6ba9",
+          "url": "https://github.com/vdiego28/Amalthea.jl/commit/d38b3b5698d5ffbe06b7e1adfcf0f6c50667c2f5"
+        },
+        "date": 1797172908894,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "native mode-avg+plasma per-step (fixed dt)",
+            "value": 1.911261,
             "unit": "ms/step"
           }
         ]
