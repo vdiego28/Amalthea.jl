@@ -31,15 +31,15 @@ the design before code and are linked from the log.
 
 ## Start here — current resume queue
 
-Reviewed 2026-12-13 after `c008f0e0`. **Target v1.1.1 for scientific correctness.**
-Phase A (`8c6baf73`) and the Phase B gradient fix (`2ef12809`) are on
-`fix/phase-a-reliability-20261212`, pending integration and release.
+Reviewed 2026-12-20. **[v1.1.1](https://github.com/vdiego28/Amalthea.jl/releases/tag/v1.1.1)
+shipped December 15 at `d38b3b56`.** All [26 published files](releases/v1.1.1-verification.json)
+match the tagged build. The [verification log](native-port/PORT_LOG.md#2026-12-20--v111-public-release-verification--codex)
+explains the failed draft download and completed local verification.
+Next, continue the [Python performance snapshot](#3-resume-performance-work-after-v111).
 
 ### 1. v1.1.1 correctness priorities
 
-**Correctness work is complete locally.** Follow the [release checklist](releases/README.md)
-for exact-revision validation and publication.
-The [draft notes](releases/v1.1.1.md) describe affected v1.1.0 calculations
+**Released in v1.1.1.** The [upgrade notes](releases/v1.1.1.md) describe affected v1.1.0 calculations
 and when to rerun with a fresh output path.
 See the [local reproductions and source review](native-port/PORT_LOG.md#2026-12-12--luna-upstream-review-at-2ef12809--codex).
 Record each design in [PLANS](native-port/PLANS.md) before changing source.
@@ -70,13 +70,14 @@ Record each design in [PLANS](native-port/PLANS.md) before changing source.
 - [x] Run the [full CPU validation suite](native-port/TESTING.md#5-commands),
   build the docs and verify Linux x86_64 wheels on CPython 3.11–3.14 against
   fresh Julia references. [Local evidence](native-port/PORT_LOG.md#2026-12-13--correctness-phase-validation--codex)
-  covers the working tree on `9a90f91f`. Rerun guidance is in the draft.
+  covers the working tree on `9a90f91f`. See the [rerun guidance](releases/v1.1.1.md).
 - [x] Prepare [candidate metadata](native-port/PORT_LOG.md#2026-12-13--v111-candidate-preparation--codex) for Julia and wrapper 1.1.1 and standalone 0.1.1.
-  Confirm the actual release date and version DOI after publication.
-- [ ] Integrate the reviewed fixes into main and verify the Phase A checks below.
-- [ ] Validate the final revision on hosted CI, including all 16 wheel cells,
-  actual Apple and ARM64 hardware, docs and the separate minimum-glibc runtime gate.
-- [ ] Publish v1.1.1 and verify downloadable artifacts and checksums.
+  Confirmed the [version DOI](https://doi.org/10.5281/zenodo.25250742) and release date.
+- [x] Integrate the reviewed fixes into main and verify the Phase A checks below.
+- [x] Validate the final revision on hosted CI, including all 16 wheel cells,
+  actual Apple and ARM64 hardware and docs on the tag.
+- [x] Verify the public downloads against the producer and all four minimum-glibc runtime reports.
+- [x] Publish v1.1.1 and verify downloadable artifacts and checksums.
 
 #### Phase A integration checks
 
@@ -86,20 +87,22 @@ covers the original reliability commit.
 - **Benchmark.** The [December alert](https://github.com/vdiego28/Amalthea.jl/actions/runs/47084798298/job/144178497891)
   did not reproduce in a [paired local comparison](native-port/PORT_LOG.md#2026-12-12--paired-native-benchmark-investigation--codex).
   The cause remains unknown. The [branch run at 9a90f91f](https://github.com/vdiego28/Amalthea.jl/actions/runs/49030492005) passed. The workflow compares main with its
-  previous tip on the same runner. After an authorized push to main, inspect
-  both loaded paths, CPU details, ratio and published history. Keep the
-  1.50× limit. Isolate the realfft and libc updates only if the slowdown
-  reproduces under controlled conditions.
+  previous tip on the same runner. The main comparison and history
+  publication passed at d38b3b56. Keep the 1.50× limit. Isolate the realfft and
+  libc updates only if the slowdown reproduces under controlled conditions.
 - **HDF5.** The [Phase A changes](native-port/PORT_LOG.md#2026-12-12--native-hdf5-reliability--codex)
   check close errors and serialize native calls across files. The required
   HDF5 checks passed on Linux, macOS and Windows. Preserve file locking for shared queue transactions.
 
 ### 3. Resume performance work after v1.1.1
 
-Profile the standalone Python envelope gradient solve and
-Julia gradient setup separately. Repeat Kerr on a quieter host and complete
-the eight unmeasured cases before drawing broader conclusions. See the
-[first three cases](native-port/PORT_LOG.md#2026-12-12--phase-b-initial-performance-snapshot--codex).
+The [v1.1.1 profiles](native-port/PORT_LOG.md#2026-12-20--v111-gradient-and-kerr-profiles--codex)
+identify duplicate Julia density spline construction and time spent in the
+Python linear operator. Test sharing one gradient within a Julia setup and
+measure Python dispersion separately. Preserve pressure-dependent behavior.
+Both Kerr repeats exceeded timing variability limits. Repeat on a quiet
+host and complete the eight unmeasured cases before ranking broader changes.
+See the [first three cases](native-port/PORT_LOG.md#2026-12-12--phase-b-initial-performance-snapshot--codex).
 
 ### 4. Verify the cloud runtime in its deployment environment
 
