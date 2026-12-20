@@ -6,6 +6,10 @@ this fork's own, starting from the point the Rust backend was introduced.
 
 ## [Unreleased]
 
+## [1.1.1] — 2026-12-15
+
+[Archived release](https://doi.org/10.5281/zenodo.25250742)
+
 ### Fixed
 - Reject incompatible HDF5 checkpoints before updating simulation metadata.
   Low-level continuation requires a stable `cache_key`. Native scan writes

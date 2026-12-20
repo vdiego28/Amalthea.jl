@@ -40,10 +40,10 @@ There are two ways of using Amalthea.jl:
 
 For a short introduction on how to use the simple interface, see the [Quickstart](#quickstart) or [GNLSE](#gnlse) sections below. More information, including on the internals of Amalthea.jl, can be found in the [Documentation](https://vdiego28.github.io/Amalthea.jl/stable/).
 
-Amalthea.jl v1.1.0 includes the separate `amalthea-native` 0.1.0 Python beta.
+Amalthea.jl v1.1.1 includes the separate `amalthea-native` 0.1.1 Python beta.
 It provides CPU GNLSE and scalar/modal capillary simulations without a Julia
 runtime, with NumPy results and optional HDF5 output. See the
-[Python guide](docs/src/python_native.md) and [release downloads](https://github.com/vdiego28/Amalthea.jl/releases/tag/v1.1.0).
+[Python guide](docs/src/python_native.md) and [release downloads](https://github.com/vdiego28/Amalthea.jl/releases/tag/v1.1.1).
 
 ## Relationship to Luna.jl
 
@@ -142,10 +142,10 @@ workload benchmark above. Exact commands and JSON interpretation are in
 
 Amalthea.jl requires Julia 1.10 or newer. It is not yet registered in Julia's
 General registry, so install the latest tagged release directly from GitHub
-(currently `v1.1.0`):
+(currently `v1.1.1`):
 
 ```julia
-pkg> add https://github.com/vdiego28/Amalthea.jl#v1.1.0
+pkg> add https://github.com/vdiego28/Amalthea.jl#v1.1.1
 ```
 
 Check the [Releases page](https://github.com/vdiego28/Amalthea.jl/releases)
@@ -341,19 +341,19 @@ This project is a fork of [Luna.jl](https://github.com/LupoLab/Luna.jl), origina
 
 ## Citing
 
-For Amalthea.jl v1.1.0, please cite the archived release.
+For Amalthea.jl v1.1.1, please cite the archived release.
 
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24760366.svg)](https://doi.org/10.5281/zenodo.24760366)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25250742.svg)](https://doi.org/10.5281/zenodo.25250742)
 
 ```bibtex
-@software{valenzuela_berrios_2026_amalthea_1_1_0,
+@software{valenzuela_berrios_2026_amalthea_1_1_1,
   author    = {Valenzuela Berríos, Diego Andrés and Brahms, Christian and Travers, John C.},
   title     = {Amalthea.jl},
   year      = {2026},
-  version   = {1.1.0},
+  version   = {1.1.1},
   publisher = {Zenodo},
-  doi       = {10.5281/zenodo.24760366},
-  url       = {https://doi.org/10.5281/zenodo.24760366}
+  doi       = {10.5281/zenodo.25250742},
+  url       = {https://doi.org/10.5281/zenodo.25250742}
 }
 ```
 

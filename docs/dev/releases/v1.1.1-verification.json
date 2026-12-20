@@ -1,0 +1,139 @@
+{
+  "status": "release_assets_and_glibc_passed",
+  "revision": "d38b3b5698d5ffbe06b7e1adfcf0f6c50667c2f5",
+  "source_run": 49531671617,
+  "runtime_run": "49590283944",
+  "verification_revision": "d38b3b5698d5ffbe06b7e1adfcf0f6c50667c2f5",
+  "release_run": 49531671579,
+  "wheel_cells": 16,
+  "assets_sha256": {
+    "amalthea_native-0.1.1-cp314-cp314-manylinux_2_28_x86_64.whl": "bd9882484f4ca0a7881fb2da5755546fd52c8a66a22e229528e2b6f9505e9141",
+    "wheel-evidence.md": "41acf9efa7f0df15d83402bdffd3377b20806fd0e19c6e7afdd9ce2c172123c0",
+    "amalthea_native-0.1.1-cp313-cp313-win_amd64.whl": "e6f0dc6a5f6dfdc8cb34430c57d73aaca19f61303446c8d7799a7f346a0b27f0",
+    "amalthea_native-0.1.1-cp312-cp312-manylinux_2_28_aarch64.whl": "564e9a236c5b470a399c7054d400903b9f5efcf72dc4e04473b3277d6975fc05",
+    "amalthea_native-0.1.1-cp311-cp311-win_amd64.whl": "3f3609a1319aa4145b6f04fa2824aed51325d93179290159bd75fc4f9adfcba2",
+    "amalthea_native-0.1.1-cp313-cp313-macosx_11_0_arm64.whl": "c64445b24b01e32a1b7042bd3464da3681fdd1037fb3d2179982b0e0dc829031",
+    "wheel-evidence.json": "82d483da6049b83efdc5a275bda6314dc2887d774563ad396b4ef15c106a742e",
+    "python-artifacts.json": "b1931697cbc9a7731fe737e1d68e5515519d1b02be1530ecd8745366e4569e70",
+    "amalthea_native-0.1.1-cp311-cp311-manylinux_2_28_aarch64.whl": "804e6f2864d2ea35dde3c9837f533b8cc44eb8cc13c382fa61fb1133879ece25",
+    "SHA256SUMS.txt": "b185503eed93b9408170ef0a69c158857e84e73ee37ecc2d81cb6b8acfdbcc8e",
+    "amalthea_native-0.1.1-cp311-cp311-macosx_11_0_arm64.whl": "2cf498e4f5550d26a0548830c4bc01b697e7a4f13d15e1aae1bac99a8207cfa5",
+    "libamalthea-x86_64-unknown-linux-gnu.so": "2c2677241109c8951cbc8cab31fd58a9c4dc1ae07ae47878374d8f0b308620c8",
+    "release-manifest.json": "e2bff2660f1b19203ff0e9dd15b6955960984c0dc92095164856fba9b24cd04a",
+    "amalthea_native-0.1.1-cp312-cp312-macosx_11_0_arm64.whl": "73ec3e326a6f952acd739a4e8ced4cf58a34558ee0bdf9576ecee429e933fd62",
+    "amalthea_native-0.1.1-cp311-cp311-manylinux_2_28_x86_64.whl": "c0962b706404b9c39006c833b2b7098d83a17505b9551dd9023852ca72ad5b1a",
+    "libamalthea-x86_64-pc-windows-msvc.dll": "0ef1de098ef4b183262fb699e75f0400aa113d3e1f711ef487a543939c9a6991",
+    "amalthea_native-0.1.1-cp314-cp314-macosx_11_0_arm64.whl": "8ef569438fa9b5dd3cc2986695abe68d427467ca234374bdcdaa07c58c2c6424",
+    "amalthea_native-0.1.1-cp312-cp312-manylinux_2_28_x86_64.whl": "7006adc896c9ea4afdda4c4641929284c89c10603a5818a7f1edc9234d3fe828",
+    "amalthea_native-0.1.1-cp313-cp313-manylinux_2_28_aarch64.whl": "d326850ccae1057c2a3e8e75cc00a197e052fcfc3b085a1c1b4f02a71cf2bbea",
+    "libamalthea-aarch64-apple-darwin.dylib": "9c7e20f6cf9e4258c878c1d0f48853e1a03bb945ae33bf7802774fb4a79a4dda",
+    "libamalthea-aarch64-unknown-linux-gnu.so": "9bff55cd9d36228aaa059f71fce6ca0901b1f3738539fa171b0c353eca6fb4b9",
+    "amalthea_native-0.1.1.tar.gz": "ef33408b64597d8ae81cedcfbdf4e41fc69f7160d7c30a9290003d010bf702d3",
+    "amalthea_native-0.1.1-cp314-cp314-manylinux_2_28_aarch64.whl": "7e4702ba27b47225a316c0cc01be304035ac569287f3290041b57c90e81b781f",
+    "amalthea_native-0.1.1-cp312-cp312-win_amd64.whl": "2d01c6043232e55bcda7c627f9963be42846c22cd3e005aceb21a41832d86494",
+    "amalthea_native-0.1.1-cp314-cp314-win_amd64.whl": "8bfcb1969099243a22c3f841c5afa91683e2561de65174fdf7d4bec69853f22e",
+    "amalthea_native-0.1.1-cp313-cp313-manylinux_2_28_x86_64.whl": "68d8f9748a4ea3a45d148a50af514a4d2e248780af25e307df44c42190c939e9"
+  },
+  "glibc": {
+    "3.11": {
+      "status": "passed",
+      "wheels": {
+        "checkout": {
+          "filename": "amalthea_native-0.1.1-cp311-cp311-manylinux_2_28_x86_64.whl",
+          "sha256": "a9de937aaa3a53e6f7984cc1ee51fed518babd3f1e97e3f71ddb193916829070",
+          "tests": {
+            "passed": 34,
+            "failures": 0,
+            "skipped": 0
+          },
+          "examples": 17
+        },
+        "source": {
+          "filename": "amalthea_native-0.1.1-cp311-cp311-manylinux_2_28_x86_64.whl",
+          "sha256": "c0962b706404b9c39006c833b2b7098d83a17505b9551dd9023852ca72ad5b1a",
+          "tests": {
+            "passed": 955,
+            "failures": 0,
+            "skipped": 0
+          },
+          "examples": 17
+        }
+      }
+    },
+    "3.12": {
+      "status": "passed",
+      "wheels": {
+        "checkout": {
+          "filename": "amalthea_native-0.1.1-cp312-cp312-manylinux_2_28_x86_64.whl",
+          "sha256": "82b8bb529aaa70dfef6703d5128571c9b4aac83a0195a9b9e7ac78b7ea8e56cb",
+          "tests": {
+            "passed": 34,
+            "failures": 0,
+            "skipped": 0
+          },
+          "examples": 17
+        },
+        "source": {
+          "filename": "amalthea_native-0.1.1-cp312-cp312-manylinux_2_28_x86_64.whl",
+          "sha256": "7006adc896c9ea4afdda4c4641929284c89c10603a5818a7f1edc9234d3fe828",
+          "tests": {
+            "passed": 955,
+            "failures": 0,
+            "skipped": 0
+          },
+          "examples": 17
+        }
+      }
+    },
+    "3.13": {
+      "status": "passed",
+      "wheels": {
+        "checkout": {
+          "filename": "amalthea_native-0.1.1-cp313-cp313-manylinux_2_28_x86_64.whl",
+          "sha256": "e4be36b7a802f90653a1613298d8985b479baefbaa2790825fb9eef3db7e3ad4",
+          "tests": {
+            "passed": 34,
+            "failures": 0,
+            "skipped": 0
+          },
+          "examples": 17
+        },
+        "source": {
+          "filename": "amalthea_native-0.1.1-cp313-cp313-manylinux_2_28_x86_64.whl",
+          "sha256": "68d8f9748a4ea3a45d148a50af514a4d2e248780af25e307df44c42190c939e9",
+          "tests": {
+            "passed": 955,
+            "failures": 0,
+            "skipped": 0
+          },
+          "examples": 17
+        }
+      }
+    },
+    "3.14": {
+      "status": "passed",
+      "wheels": {
+        "checkout": {
+          "filename": "amalthea_native-0.1.1-cp314-cp314-manylinux_2_28_x86_64.whl",
+          "sha256": "ba78feccd9b3c17ccb95cd4c622a7f7f4e1ce3263a156124454534ee0174ec04",
+          "tests": {
+            "passed": 34,
+            "failures": 0,
+            "skipped": 0
+          },
+          "examples": 17
+        },
+        "source": {
+          "filename": "amalthea_native-0.1.1-cp314-cp314-manylinux_2_28_x86_64.whl",
+          "sha256": "bd9882484f4ca0a7881fb2da5755546fd52c8a66a22e229528e2b6f9505e9141",
+          "tests": {
+            "passed": 955,
+            "failures": 0,
+            "skipped": 0
+          },
+          "examples": 17
+        }
+      }
+    }
+  }
+}
