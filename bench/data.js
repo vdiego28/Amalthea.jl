@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797172909309,
+  "lastUpdate": 1797803747298,
   "repoUrl": "https://github.com/vdiego28/Amalthea.jl",
   "entries": {
     "Benchmark": [
@@ -1246,6 +1246,35 @@ window.BENCHMARK_DATA = {
           {
             "name": "native mode-avg+plasma per-step (fixed dt)",
             "value": 1.911261,
+            "unit": "ms/step"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "vdiego28@yahoo.es",
+            "name": "vdiego28",
+            "username": "vdiego28"
+          },
+          "committer": {
+            "email": "vdiego28@yahoo.es",
+            "name": "vdiego28",
+            "username": "vdiego28"
+          },
+          "distinct": true,
+          "id": "97d0ea15b19c60f58a6c41a6246ffc6a35656c8a",
+          "message": "Record v1.1.1 release verification, restore historical notes and resume gradient profiling",
+          "timestamp": "2026-12-20T18:48:59-03:00",
+          "tree_id": "97adac2cb941f77db1bd0431d8a8e1ac96bef439",
+          "url": "https://github.com/vdiego28/Amalthea.jl/commit/97d0ea15b19c60f58a6c41a6246ffc6a35656c8a"
+        },
+        "date": 1797803746562,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "native mode-avg+plasma per-step (fixed dt)",
+            "value": 2.071153,
             "unit": "ms/step"
           }
         ]
