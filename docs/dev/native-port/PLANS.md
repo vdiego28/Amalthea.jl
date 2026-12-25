@@ -4455,3 +4455,55 @@ Use explicit workflow inputs for the CI run, revision and reference digest.
 Verify the draft assets against the producer and all four runtime reports
 before publication. Keep the previous release available and public install
 examples on the published version until the new assets can be downloaded.
+
+## 57. Share one pressure gradient per capillary setup (2026-12-20)
+
+The [v1.1.1 profile](PORT_LOG.md#2026-12-20--v111-gradient-and-kerr-profiles--codex)
+shows that mode and density construction sample the same CoolProp density
+table independently. For a two-point or multipoint fill, call
+`Capillary.gradient` once inside the high-level Julia setup. Pass the
+returned graded core through the existing mode and polarisation expansion
+and use its paired density function for the nonlinear transform. Keep the
+original pressure for dispatch eligibility and saved arguments. Preserve
+the existing standalone mode constructor used by the Python oracle exporter.
+
+The shared spline uses the same uniform pressure grid, bounds, temperature
+and interpolation as before. Restrict sharing to a single setup. Preserve
+caller-supplied modes and construct the response density from the requested
+fill even if a supplied mode describes another gas. Keep scalar pressures
+on the existing constant path. No global cache, new FFI or solver changes.
+
+Check identity of the shared profile across modes and independence across
+setups. Compare density and index values to independent gradients, including
+interior points and reversed pressures. Compare initial data, RHS and full
+saved fields against 97d0ea15 on the envelope gradient benchmark. Measure
+setup and solve separately with identical settings and the same library.
+
+## 58. Reuse wavelength data in Python gradient propagation (2026-12-20)
+
+Follow the [gradient profiling gate](PYTHON_NATIVE_PLAN.md#measured-gradient-workload--profiling-and-optimization-gate)
+and the [v1.1.1 profiles](PORT_LOG.md#2026-12-20--v111-gradient-and-kerr-profiles--codex).
+For a numeric radius and data-defined variable pressure, the carrier,
+selected spectrum and first derivative bound stencil recur at different
+positions. Silica index and gas polarizability depend only on wavelength
+and material. Prototype bounded reuse of those pure functions in an isolated
+worker. Retain only after demonstrating at least 5% complete-workload savings.
+
+Use a separate four-entry LRU per built-in material function in a scalar
+capillary setup, keyed by shape and exact float64 wavelength bytes. This
+accommodates the three recurring spectra and a changing derivative stencil.
+Keep the original arithmetic, adaptive derivative step and mode dispatch.
+Recompute pressure, density, susceptibility, index and effective propagation
+constants at each requested position. Exclude callable radii, callable
+pressures (including any mixture constituent), standalone modes and modal
+propagation. Never cache callback results. No shared process cache or FFI
+changes. Compare independent installed wheels, derivative and operator
+values, full saved fields, controls and adaptive counts. Exercise callback
+order, changing input arrays and cache isolation.
+
+The isolated installed-wheel prototype at `.rust_test_logs/python-gradient-97d0ea15/probe.py`
+produced identical fields. Five diagnostic samples after warmup gave
+189 ms baseline, 167 ms reusing silica and 144 ms reusing both materials.
+Implement both using the existing first-derivative batching eligibility
+check. Store only the unscaled material spectra and keep cached arrays
+read-only. Confirm the gain with the independent paired comparison.

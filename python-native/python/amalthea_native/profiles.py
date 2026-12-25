@@ -1,4 +1,5 @@
 """Exact scalar pressure profiles and Julia's structured-gradient convention."""
+from functools import partial
 import math
 import numpy as np
 
@@ -12,6 +13,7 @@ from .solver import _range_positions
 class _GasProfile:
     def __init__(self, gas, pressure, length, temperature):
         self.gas = materials._gas(gas)
+        self._polarizability = partial(materials.polarizability, self.gas)
         self.temperature = _scalar(temperature, 'temperature', positive=True)
         self.spline = None
         self.constant = None
@@ -72,7 +74,7 @@ class _GasProfile:
 
     def core_index(self, omega, *, z):
         return materials._owned(np.sqrt(1+np.asarray(
-            materials.polarizability(self.gas, 2*math.pi*C/omega)*self.density(z), dtype=complex)))
+            self._polarizability(2*math.pi*C/omega)*self.density(z), dtype=complex)))
 
 
 class _MixtureProfile:
@@ -93,5 +95,5 @@ class _MixtureProfile:
         wavelength = 2*math.pi*C/omega
         susceptibility = np.zeros(np.shape(omega), dtype=complex)
         for profile in self.profiles:
-            susceptibility += materials.polarizability(profile.gas, wavelength)*profile.density(z)
+            susceptibility += profile._polarizability(wavelength)*profile.density(z)
         return materials._owned(np.sqrt(1+susceptibility))

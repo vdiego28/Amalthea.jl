@@ -16,7 +16,7 @@ using TestItems
     else
         # ── Test Geometry & Setup ─────────────────────────────────────────────
         # A 3-segment piecewise pressure profile: `pressure = (Z, P)` with
-        # length(Z) > 2 triggers Interface.jl's `makemode_s`/`makedensity`
+        # length(Z) > 2 triggers Interface.jl's `makegradient`
         # general-tuple branch (`Capillary.gradient(gas, Z, P)`), which now
         # (docs/dev/BACKLOG.md Phase F item 3) builds a `MultiPointGradient` instead of
         # `nothing`, so `LinearOps.make_linop`'s Capillary specialization
@@ -42,6 +42,7 @@ using TestItems
         end
 
         @test linop isa Amalthea.Capillary.ZDepLinopMarcatili
+        @test linop.densf === transform.densityfun
         @test linop.Z == Float64.(Z)
         @test linop.P == Float64.(P)
 

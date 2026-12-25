@@ -142,6 +142,7 @@ class MarcatiliMode(Mode):
         self._core=options['core_index']; self._cladding=options['cladding_index']
         # Public/custom mode construction always keeps scalar callback semantics.
         self._batch_dispersion=False
+        self._silica_index=silica_index
         for name,callback in [('core_index',self._core),('cladding_index',self._cladding)]:
             if callback is not None and not callable(callback):
                 raise TypeError(f'{name} must be callable')
@@ -170,7 +171,7 @@ class MarcatiliMode(Mode):
     def neff(self,omega,*,z=0.):
         omega=materials._values(omega,'omega',positive=True)
         z=_scalar(z,'z'); a=self.radius(z)
-        cladding = self._index(self._cladding,omega,z) if self._cladding else silica_index(2*math.pi*C/omega)
+        cladding = self._index(self._cladding,omega,z) if self._cladding else self._silica_index(2*math.pi*C/omega)
         core = (self._index(self._core,omega,z) if self._core else
                 (1.+0j if self.gas is None else materials.refractive_index(self.gas,2*math.pi*C/omega,self.pressure(z),self.temperature)))
         return self._neff_from_indices(omega,core,cladding,a)

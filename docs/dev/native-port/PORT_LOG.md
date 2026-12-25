@@ -11302,3 +11302,93 @@ same-input RHS error below 3.74e-16, control 0.131). Neither passed the
 3% complete-workload relative MAD limit after 30 samples. Julia reached
 4.34% in the first run and resident Rust reached 3.87% after precompilation
 finished. No Kerr speedup accepted. [Queue](../BACKLOG.md#start-here--current-resume-queue).
+
+## 2026-12-20 — Shared capillary gradient — Codex
+
+Implemented [§57](PLANS.md#57-share-one-pressure-gradient-per-capillary-setup-2026-12-20)
+in src/Interface.jl on 97d0ea15. make_modes_density calls makegradient
+once per graded fill, then passes the core to makemode_s before expanding
+modes and polarisations. The transform receives the paired density function.
+Kept standalone mode and density helpers, constant fills and supplied modes.
+No FFI changes. The first precompile exposed a missing explicit Capillary
+import for the new type annotation. Added it before testing.
+
+Added tests in test/test_gradient.jl, test/test_native_zdep_linop.jl and
+test/test_native_multipoint_gradient.jl for independent setups, identity
+between linear and nonlinear density functions, and physical values.
+The exploratory filename filter also matched historical copies. The recorded
+gate used checkout-specific paths. Ran
+`python3 test/validate.py --groups rust fields sim-interface sim-multimode --max-workers 8`.
+Evidence in `.rust_test_logs/validation/20261220T230821Z-0f72pbdc/`.
+Cargo passed 113 tests and the separate HDF5 process test passed. Julia
+passed 43,925 checks with 11 CPU-only GPU skips and one four-thread skip.
+All four groups passed. `git diff --check` passed.
+
+Paired benchmark evidence in `.rust_test_logs/gradient-97d0ea15/` and
+its repeat/ subdirectory. Ran `python -I paired.py` by absolute script path
+from the checkout using the v1.1.1 smoke environment. Used the existing
+test/python_performance Julia worker and capillary-gradient fixture, single
+thread on Ryzen 5 5600X CPU 11, identical manifest and release library,
+two warmups and ten alternating pairs per run. First run overlapped the
+exploratory tests. Repeated with fresh processes after validation finished.
+
+| Median ms | Baseline setup | Shared setup | Baseline setup + solve | Shared setup + solve |
+|---|---:|---:|---:|---:|
+| First run | 342.55 | 175.64 | 351.67 | 184.71 |
+| Quiet repeat | 339.33 | 178.60 | 348.35 | 187.69 |
+
+Both results.json files passed the timing criteria. Complete-workload
+relative MAD was below 0.3% and bootstrap 95% CI half-width below 0.6%.
+In both runs the public field, initial field, linear operator, RHS and
+full saved fields matched exactly. Each timed solve took 20 accepted steps
+and zero rejections. Replacing the gradient with constant pressure changed
+the field by 0.01198 relative. The measured gain applies to this Julia
+envelope case. [Queue](../BACKLOG.md#start-here--current-resume-queue).
+
+## 2026-12-20 — Python gradient material spectra — Codex
+
+Implemented [§58](PLANS.md#58-reuse-wavelength-data-in-python-gradient-propagation-2026-12-20)
+in python-native/python/amalthea_native/. In capillary.py, _Capillary uses
+the existing scalar dispersion batching eligibility to wrap modes.py's
+silica lookup and profiles.py's per-gas polarizability in materials.py's
+_cached_spectrum. Each model retains up to four exact spectra per material.
+The grid, carrier and derivative bound stencil recur, while adaptive
+frequencies can change. Pressure, density and arbitrary callbacks remain
+uncached. No Rust or FFI changes. Extended python-native/tests/test_gradient_batching.py
+to exercise uncached references, shape and one-ULP differences, per-setup
+isolation, variable mixture density and callable exclusions.
+
+Evidence in `.rust_test_logs/python-gradient-97d0ea15/`. Built baseline
+and candidate separately from python-native/ using
+`.venv/bin/maturin build --release --locked --compatibility linux --interpreter PYTHON --out OUT`.
+Both CPython 3.14 environments had identical dependencies and byte-identical
+Rust extensions. See wheels.txt and path. These are local test wheels only.
+Ran `PYTHON -I tests.py focused` and `PYTHON -I tests.py full` via the evidence
+script against the installed candidate. 26 focused checks passed. The full
+suite passed 957 tests with no failures or skips using all 20 verified
+v1.1.1 Julia reference families. Validated full.xml with _validation.py.
+All 17 installed_smoke.py examples passed offline under network isolation.
+
+operator_probe.py found identical dispersion and linear operator bytes at
+127 positions. Across eight profiled solves each material lookup fell from
+4,840 calls to 928, with all 5,904 density evaluations preserved. Inclusive
+linear operator time fell from 0.942 to 0.700 s, including dispersion from
+0.448 to 0.396 s. Profiler timings are diagnostic.
+
+Ran `bash .rust_test_logs/python-gradient-97d0ea15/run-pairs.sh 731 732`
+after validation. Used test/python_performance workers on Ryzen 5 5600X
+CPU 11, one thread, two warmups and ten randomized pairs per fresh run.
+Both runs passed MAD and confidence limits for solve and complete time.
+See 731/results.json and 732/results.json.
+
+| Median ms | Baseline solve | Candidate solve | Baseline setup + solve | Candidate setup + solve |
+|---|---:|---:|---:|---:|
+| 731 | 159.55 | 120.16 | 172.68 | 133.42 |
+| 732 | 157.75 | 119.80 | 170.72 | 133.25 |
+
+Setup stayed near 13 ms. The public and matched fields were byte-identical
+between wheels, including all timed samples with 20 accepted steps and zero
+rejections. Against the [local Julia reference](#2026-12-20--shared-capillary-gradient--codex),
+relative field errors were 3.70e-10 public and 8.36e-12 matched, and the
+same-input RHS error was 1.54e-15 (rounded up). The constant-pressure
+control differed by 0.01198. [Queue](../BACKLOG.md#start-here--current-resume-queue).

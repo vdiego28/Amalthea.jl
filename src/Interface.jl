@@ -1,7 +1,7 @@
 module Interface
 using Amalthea
 import Amalthea.PhysData: wlfreq, roomtemp
-import Amalthea: Grid, Modes, Output, Fields
+import Amalthea: Grid, Modes, Output, Fields, Capillary
 import Random: AbstractRNG, GLOBAL_RNG
 import Logging: @info, @debug
 
@@ -426,10 +426,9 @@ function _prop_capillary_args(radius, flength, gas, pressure;
     thg = isnothing(thg) ? !envelope : thg
 
     grid = makegrid(flength, λ0, λlims, trange, envelope, thg, δt)
-    mode_s = makemode_s(
+    mode_s, density = make_modes_density(
         modes, flength, radius, gas, pressure, temperature, model, loss, both_modes)
     check_orth(mode_s)
-    density = makedensity(flength, gas, pressure, temperature)
     resp = makeresponse(grid, gas, raman, kerr, plasma, thg, pol, rotation, vibration,
                         PPT_options, preionfrac, temperature)
     inputs = makeinputs(mode_s, λ0, pulses, τfwhm, τw, ϕ,
@@ -555,15 +554,21 @@ function makemode_s(mode::Union{Symbol, Dict}, flength, radius, gas, pressure::N
     makemodes_pol(both, radius, gas, pressure; T=temperature, model, loss, parse_mode(mode)...)
 end
 
-function makemode_s(mode::Union{Symbol, Dict}, flength, radius, gas, pressure::Tuple{<:Number, <:Number},
-                    temperature, model, loss, both)
-    coren, _ = Capillary.gradient(gas, flength, pressure..., T=temperature)
-    makemodes_pol(both, radius, coren; model, loss, parse_mode(mode)...)
+function makegradient(flength, gas, pressure::Tuple{<:Number, <:Number}, temperature)
+    Capillary.gradient(gas, flength, pressure...; T=temperature)
+end
+
+function makegradient(flength, gas, pressure, temperature)
+    Z, P = pressure
+    Capillary.gradient(gas, Z, P; T=temperature)
 end
 
 function makemode_s(mode::Union{Symbol, Dict}, flength, radius, gas, pressure, temperature, model, loss, both)
-    Z, P = pressure
-    coren, _ = Capillary.gradient(gas, Z, P, T=temperature)
+    coren, _ = makegradient(flength, gas, pressure, temperature)
+    makemode_s(mode, radius, coren, model, loss, both)
+end
+
+function makemode_s(mode::Union{Symbol, Dict}, radius, coren::Capillary.GradedCoreIndex, model, loss, both)
     makemodes_pol(both, radius, coren; model, loss, parse_mode(mode)...)
 end
 
@@ -593,14 +598,20 @@ function makedensity(flength, gas, pressure::Number, temperature)
     z -> ρ0
 end
 
-function makedensity(flength, gas, pressure::Tuple{<:Number, <:Number}, temperature)
-    _, density = Capillary.gradient(gas, flength, pressure..., T=temperature)
-    density
+makedensity(flength, gas, pressure, temperature) =
+    last(makegradient(flength, gas, pressure, temperature))
+
+function make_modes_density(modes, flength, radius, gas, pressure::Number,
+                            temperature, model, loss, both)
+    mode_s = makemode_s(modes, flength, radius, gas, pressure, temperature, model, loss, both)
+    mode_s, makedensity(flength, gas, pressure, temperature)
 end
 
-function makedensity(flength, gas, pressure, temperature)
-    _, density = Capillary.gradient(gas, pressure..., T=temperature)
-    density
+function make_modes_density(modes, flength, radius, gas, pressure,
+                            temperature, model, loss, both)
+    # Build the density spline once, before expanding mode and polarisation tuples.
+    coren, density = makegradient(flength, gas, pressure, temperature)
+    makemode_s(modes, radius, coren, model, loss, both), density
 end
 
 """

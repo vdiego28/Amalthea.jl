@@ -96,12 +96,12 @@ covers the original reliability commit.
 
 ### 3. Resume performance work after v1.1.1
 
-The [v1.1.1 profiles](native-port/PORT_LOG.md#2026-12-20--v111-gradient-and-kerr-profiles--codex)
-identify duplicate Julia density spline construction and time spent in the
-Python linear operator. Test sharing one gradient within a Julia setup and
-measure Python dispersion separately. Preserve pressure-dependent behavior.
-Both Kerr repeats exceeded timing variability limits. Repeat on a quiet
-host and complete the eight unmeasured cases before ranking broader changes.
+[Julia gradient sharing](native-port/PORT_LOG.md#2026-12-20--shared-capillary-gradient--codex)
+and [Python material spectrum reuse](native-port/PORT_LOG.md#2026-12-20--python-gradient-material-spectra--codex)
+passed local validation in the working tree at `97d0ea15`. The timing gains
+apply to the scalar envelope gradient fixture. Next, complete the eight
+unmeasured cases and repeat Kerr on a quiet host. Both [previous Kerr runs](native-port/PORT_LOG.md#2026-12-20--v111-gradient-and-kerr-profiles--codex)
+exceeded timing variability limits. Defer broader rankings until those checks pass.
 See the [first three cases](native-port/PORT_LOG.md#2026-12-12--phase-b-initial-performance-snapshot--codex).
 
 ### 4. Verify the cloud runtime in its deployment environment

@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from amalthea_native import MarcatiliMode
+from amalthea_native import MarcatiliMode, materials, modes
 from amalthea_native.capillary import _Capillary
 from amalthea_native.differentiation import derivative, _evaluate, _evaluate_batched
 from amalthea_native.envelope import solve_envelope_model
@@ -76,7 +76,7 @@ def test_public_custom_mode_never_enables_batching():
     ('radius_callback', False), ('pressure_callback', False),
     ('mixture_callback', False), ('flat_callback', False),
 ])
-def test_only_data_defined_variable_modes_batch(kind, expected):
+def test_only_data_defined_variable_modes_batch(kind, expected, monkeypatch):
     radius, gas, pressure = 125e-6, 'Ar', (2., 4.)
     profile_calls = []
 
@@ -99,6 +99,9 @@ def test_only_data_defined_variable_modes_batch(kind, expected):
     elif kind == 'pressure_callback': pressure = pressure_callback
     elif kind == 'mixture_callback': gas, pressure = ('Ar', 'Ne'), ((2., 4.), pressure_callback)
     elif kind == 'flat_callback': pressure = flat_callback
+    if not expected:
+        monkeypatch.setattr(materials, '_cached_spectrum',
+                            lambda function: pytest.fail("unexpected spectral cache"))
     model = _Capillary(radius, LENGTH, gas, pressure, **OPTIONS)
     original = model.mode.beta
     frequency_shapes = []
@@ -141,9 +144,11 @@ CASES = [
 
 
 @pytest.mark.parametrize('gas,pressure,extra', CASES)
-def test_complete_gradient_transport_and_same_input_operators(gas, pressure, extra):
+def test_complete_gradient_transport_and_same_input_operators(gas, pressure, extra, monkeypatch):
     options = OPTIONS | extra
-    reference = _Capillary(125e-6, LENGTH, gas, pressure, **options)
+    with monkeypatch.context() as patch:
+        patch.setattr(materials, "_cached_spectrum", lambda function: function)
+        reference = _Capillary(125e-6, LENGTH, gas, pressure, **options)
     reference.mode._batch_dispersion = False
     candidate = _Capillary(125e-6, LENGTH, gas, pressure, **options)
     for z in (0., .1*LENGTH, .371*LENGTH, LENGTH, 1.1*LENGTH):
@@ -180,3 +185,47 @@ def test_nonlinear_callback_trace_and_exceptions_unchanged():
     with pytest.raises(RuntimeError) as caught:
         solve_envelope_model(model)
     assert caught.value is error
+
+
+def test_spectrum_keys_include_shape_and_exact_values():
+    calls = []
+
+    def spectrum(wavelength):
+        calls.append(wavelength.shape)
+        return wavelength.copy()
+
+    lookup = materials._cached_spectrum(spectrum)
+    axis = np.array([800e-9, 790e-9])
+    first = lookup(axis)
+    assert not first.flags.writeable
+    np.testing.assert_array_equal(lookup(axis.copy()), first)
+    assert lookup(axis.reshape(1, 2)).shape == (1, 2)
+    axis[0] = np.nextafter(axis[0], np.inf)
+    assert lookup(axis)[0] != first[0]
+    assert calls == [(2,), (1, 2), (2,)]
+
+
+def test_gradient_reuses_only_material_spectra(monkeypatch):
+    calls = []
+    silica = modes.silica_index
+    polar = materials.polarizability
+
+    def cladding(wavelength):
+        calls.append('silica')
+        return silica(wavelength)
+
+    def gas_index(gas, wavelength):
+        calls.append(gas)
+        return polar(gas, wavelength)
+
+    monkeypatch.setattr(modes, 'silica_index', cladding)
+    monkeypatch.setattr(materials, 'polarizability', gas_index)
+    for _ in range(2):
+        model = _Capillary(125e-6, LENGTH, ('Ar', 'Ne'), ((2., 4.), 1.), **OPTIONS)
+        omega = np.array([2.31e15, 2.33e15])
+        calls.clear()
+        start = model.mode.neff(omega, z=0.)
+        end = model.mode.neff(omega.copy(), z=LENGTH)
+        assert relative(start, end) > 1e-5
+        np.testing.assert_array_equal(model.mode.neff(omega, z=0.), start)
+        assert calls == ['silica', 'Ar', 'Ne']

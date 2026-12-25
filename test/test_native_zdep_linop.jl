@@ -18,6 +18,7 @@ using TestItems
                       plasma=false, raman=false, model=model)
                 E, grid, linop, rhs!, FT, _ = Interface.prop_capillary_args(args...; kw...)
                 @test linop isa Capillary.ZDepLinopMarcatili
+                @test linop.densf === rhs!.densityfun
                 core, _ = Capillary.gradient(gas, args[2], args[4]...)
                 @test core.γ(kw.λ0*1e6) isa Complex
                 @test imag(core.γ(kw.λ0*1e6)) == 0

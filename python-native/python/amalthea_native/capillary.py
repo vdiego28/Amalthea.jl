@@ -117,6 +117,12 @@ class _Capillary(_EnvelopeModel):
         profiles=profile.profiles if self.is_mixture else (profile,)
         mode._batch_dispersion=(self.variable and not callable(radius)
                                 and all(item.callback is None for item in profiles))
+        if mode._batch_dispersion:
+            # Only material spectra are independent of z. Each core evaluation
+            # still samples the local density for every gas.
+            mode._silica_index = materials._cached_spectrum(mode._silica_index)
+            for item in profiles:
+                item._polarizability = materials._cached_spectrum(item._polarizability)
         self.responses=tuple(_ScalarGasResponse(grid,name,options|{'temperature':kw['temperature']},self.thg)
                              for name,options in zip(self.gases,options_by_species))
         self._refresh_responses(0.)

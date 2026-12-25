@@ -173,3 +173,38 @@ rel_grad_array = norm(output_grad_array.data["Eω"][grid.sidx, :] - output_const
 end
 
 end
+
+@testitem "Capillary setup shares one gradient per fill" tags=[:fields] begin
+    import Amalthea: Interface, Capillary, PhysData
+    import Test: @test
+
+    L, a, T = 0.02, 125e-6, 310.0
+    ω = PhysData.wlfreq(800e-9)
+    build(modes, pressure, both=false) =
+        Interface.make_modes_density(modes, L, a, :Ar, pressure, T, :full, true, both)
+
+    for (modes, pressure, both) in ((2, (4.0, 2.0), false),
+                                   ((:HE11, :HE12), ([0., L/2, L], [2., 4., 3.]), true))
+        ms, density = build(modes, pressure, both)
+        ref, ρ = first(pressure) isa Number ? Capillary.gradient(:Ar, L, pressure...; T) :
+                                              Capillary.gradient(:Ar, pressure...; T)
+        @test length(ms) == (both ? 4 : 2)
+        @test all(m -> m.coren.densf === density, ms)
+        @test all(m -> m.coren.dspl === first(ms).coren.dspl, ms)
+        @test density(0.) != density(L/2)
+        for z in (0., 0.2L, L/2, 0.8L, L)
+            @test density(z) == ρ(z)
+            @test all(m -> m.coren(ω; z) == ref(ω; z), ms)
+        end
+        other, _ = build(:HE11, pressure)
+        @test other.coren.dspl !== first(ms).coren.dspl
+    end
+
+    supplied = Capillary.MarcatiliMode(a, :He, 1.)
+    mode, density = build(supplied, (2., 4.))
+    @test mode === supplied
+    @test density(L) ≈ PhysData.density(:Ar, 4., T)
+    mode, constant = build(:HE11, 2.)
+    @test !(mode.coren isa Capillary.GradedCoreIndex)
+    @test constant(0.) == constant(L) == PhysData.density(:Ar, 2., T)
+end

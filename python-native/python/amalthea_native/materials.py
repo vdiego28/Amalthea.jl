@@ -47,6 +47,24 @@ def _owned(value):
     return value.item() if value.ndim == 0 else value
 
 
+def _cached_spectrum(function):
+    """Reuse a built-in material spectrum within one gradient model."""
+    # Selected grid, carrier, bound stencil and the latest adaptive stencil.
+    @lru_cache(maxsize=4)
+    def evaluate(shape, data):
+        wavelength = np.frombuffer(data, dtype=np.float64).reshape(shape)
+        value = function(wavelength)
+        if isinstance(value, np.ndarray):
+            value.setflags(write=False)
+        return value
+
+    def lookup(wavelength):
+        axis = np.asarray(wavelength, dtype=np.float64)
+        return evaluate(axis.shape, axis.tobytes())
+
+    return lookup
+
+
 def _thermo(gas, value, temperature, inverse):
     gas = _gas(gas)
     name = 'density' if inverse else 'pressure'
