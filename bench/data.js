@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797803747298,
+  "lastUpdate": 1798235809167,
   "repoUrl": "https://github.com/vdiego28/Amalthea.jl",
   "entries": {
     "Benchmark": [
@@ -1275,6 +1275,35 @@ window.BENCHMARK_DATA = {
           {
             "name": "native mode-avg+plasma per-step (fixed dt)",
             "value": 2.071153,
+            "unit": "ms/step"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "vdiego28@yahoo.es",
+            "name": "vdiego28",
+            "username": "vdiego28"
+          },
+          "committer": {
+            "email": "vdiego28@yahoo.es",
+            "name": "vdiego28",
+            "username": "vdiego28"
+          },
+          "distinct": true,
+          "id": "4cb6281446b40a2f92dd85801795b55144fbdec1",
+          "message": "Reuse Julia pressure gradients and Python material spectra in capillary simulations",
+          "timestamp": "2026-12-25T18:48:32-03:00",
+          "tree_id": "c3fc6c367d7e56bd17010412adb6ce9ef7d84349",
+          "url": "https://github.com/vdiego28/Amalthea.jl/commit/4cb6281446b40a2f92dd85801795b55144fbdec1"
+        },
+        "date": 1798235808607,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "native mode-avg+plasma per-step (fixed dt)",
+            "value": 2.685647,
             "unit": "ms/step"
           }
         ]
