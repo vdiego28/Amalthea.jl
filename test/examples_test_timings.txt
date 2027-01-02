@@ -1,4 +1,5 @@
-# Historical per-item wall-clock durations (seconds) for the `examples`
-# group, measured 2026-07-28 via parallel_group_tests.py
-# --group examples --update-timings-only.
-test_examples_smoke.jl 151.8
+# Per-item wall times in seconds for LPT scheduling. Measured locally on
+# 2026-12-26 UTC with other checks running, using parallel_group_tests.py
+# --group examples --max-workers 1 --update-timings-only. Missing items use the
+# median. These estimates do not set correctness or performance limits.
+test_examples_smoke.jl 339.4

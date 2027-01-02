@@ -34,50 +34,63 @@ if kind == "modal"
         end
     end
     xs = reshape(collect(range(0.08a, 0.92a; length=65)), 1, :)
-    reference = zeros(2length(Eω), size(xs, 2))
-    threaded = similar(reference)
+    reference = fill(NaN, 2length(Eω), size(xs, 2))
+    threaded = copy(reference)
+    use_threads = Threads.nthreads() > 1
+    @assert transform.modal_threaded == use_threads
+    @assert length(transform.modal_scratch) == (use_threads ? Threads.nthreads() : 0)
     NonlinearRHS.reset!(transform, Eω, 0.0)
     transform.modal_threaded = false
     NonlinearRHS.pointcalc!(reference, xs, transform)
     NonlinearRHS.reset!(transform, Eω, 0.0)
-    transform.modal_threaded = !isempty(transform.modal_scratch)
+    @assert all(isfinite, reference) && all(col -> any(!iszero, col), eachcol(reference))
+    transform.modal_threaded = use_threads
     NonlinearRHS.pointcalc!(threaded, xs, transform)
+    @assert threaded == reference && transform.ncalls == size(xs, 2)
     GC.gc()
-    elapsed = @elapsed for _ in 1:5
-        NonlinearRHS.reset!(transform, Eω, 0.0)
-        NonlinearRHS.pointcalc!(threaded, xs, transform)
+    times = map(1:5) do _
+        fill!(threaded, NaN)
+        duration = @elapsed begin
+            NonlinearRHS.reset!(transform, Eω, 0.0)
+            NonlinearRHS.pointcalc!(threaded, xs, transform)
+        end
+        @assert threaded == reference && transform.ncalls == size(xs, 2)
+        duration
     end
     write_json(output_path, [
         "kind" => json_string(kind),
         "threads" => string(Threads.nthreads()),
         "threaded_enabled" => string(transform.modal_threaded),
         "exact" => string(threaded == reference),
-        "elapsed_seconds" => repr(elapsed / 5),
+        "elapsed_seconds" => repr(sum(times) / length(times)),
         "points" => string(size(xs, 2)),
     ])
 elseif kind == "scan"
-    Core.eval(Main, :(using Amalthea))
     before = sort(Distributed.workers())
-    dir = mktempdir()
-    name = "apple_quick_scan_$(getpid())"
-    scan = Scan(name, Scans.QueueExec(nproc=2, threads_per_worker=1); value=1:8)
-    elapsed = @elapsed Main.eval(quote
-        Amalthea.Scans.runscan($scan) do scanidx, value
-            write(joinpath($dir, string(scanidx)), "$(value):$(Threads.nthreads())")
-        end
-    end)
-    files = sort(parse.(Int, readdir(dir)))
-    worker_threads_ok = all(s -> endswith(s, ":1"),
-                            read.(joinpath.(dir, string.(1:8)), String))
-    cleanup_ok = sort(Distributed.workers()) == before
-    rm(dir; recursive=true)
-    write_json(output_path, [
-        "kind" => json_string(kind),
-        "elapsed_seconds" => repr(elapsed),
-        "exact_once" => string(files == collect(1:8)),
-        "worker_threads_ok" => string(worker_threads_ok),
-        "cleanup_ok" => string(cleanup_ok),
-    ])
+    mktempdir() do root
+        dir = mkdir(joinpath(root, "markers"))
+        queuefile = joinpath(root, "queue.h5")
+        executor = Scans.QueueExec(; nproc=2, threads_per_worker=1, queuefile)
+        scan = Scan("apple_quick_scan", executor; value=11:18)
+        elapsed = @elapsed Main.eval(quote
+            Amalthea.Scans.runscan($scan) do scanidx, value
+                # A filename based on the index would hide duplicate work.
+                write(tempname($dir; cleanup=false), string(scanidx, ",", value, ",", Threads.nthreads()))
+            end
+        end)
+        rows = [parse.(Int, split(read(path, String), ",")) for path in readdir(dir; join=true)]
+        exact_once = sort([(r[1], r[2]) for r in rows]) == collect(enumerate(11:18))
+        worker_threads_ok = !isempty(rows) && all(r -> r[3] == 1, rows)
+        cleanup_ok = sort(Distributed.workers()) == before && readdir(root) == ["markers"]
+        write_json(output_path, [
+            "kind" => json_string(kind),
+            "elapsed_seconds" => repr(elapsed),
+            "exact_once" => string(exact_once),
+            "worker_threads_ok" => string(worker_threads_ok),
+            "cleanup_ok" => string(cleanup_ok),
+        ])
+        @assert exact_once && worker_threads_ok && cleanup_ok
+    end
 else
     error("unknown kind $kind")
 end

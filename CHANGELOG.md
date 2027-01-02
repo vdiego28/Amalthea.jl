@@ -6,6 +6,57 @@ this fork's own, starting from the point the Rust backend was introduced.
 
 ## [Unreleased]
 
+### Fixed
+- Interpolated CPU fields now use the spatial operator at the requested
+  distance for tapered capillaries and graded free space. Recheck saved
+  fields from these simulations, especially just before a step boundary.
+- Corrected reduced Marcatili attenuation and higher radial mode projections.
+  The zero-dispersion tracker can recover after a missing crossing near vacuum.
+- A missing wavelength could also change the next silica index lookup.
+  Recheck graded multimode runs with missing dispersion statistics,
+  particularly the final field near a vacuum outlet.
+- Fixed the group delay of fixed-bore capillaries with a pressure gradient
+  in Julia and standalone Python. High-precision differentiation of a
+  material spline now retains the cladding slope, including in the ultraviolet.
+- Preserve the Nyquist bin and the last positive odd bin in native Raman
+  intensity calculations. Corrected odd frequency grids and Wigner axes.
+- HDF5 writes respect `force=false` for nested paths and grouped metadata.
+  A duplicate dataset skips the entire output request. Scan workers
+  report missing active queues and invalid completion indices.
+- Fixed cold callback stepper loading, CUDA PPT handling of nonfinite
+  fields, NumPy loading after radial setup and standalone Python checks
+  for nonfinite radial projections.
+- Propagated pulses retain their optics when split into polarisation
+  components. Fixed material file loading, explicit gas reconstruction,
+  direct PPT defaults, mixture statistics and plots with many modes.
+- `prop_capillary` now explains how to resolve an envelope calculation
+  that requests plasma. Use `envelope=false` for PPT or ADK, or set
+  `plasma=false` for an envelope calculation.
+- The resident CPU and CUDA solvers now use Julia's tapered, sampled response for
+  GNLSE and mode-averaged envelope Raman with one damped oscillator.
+  This restores agreement on coarse temporal grids. Rebuild the local
+  Rust library when updating Julia source.
+- Test runners now reject missing selections, incomplete worker summaries
+  and duplicate result identities. The full Julia example runner isolates
+  scripts, skips its own entry point and reports every failed example.
+
+### Changed
+- Reduced the cost of envelope Kerr evaluation and spectrum copying
+  in the CPU solver. The standalone wheel uses RustFFT's immutable-input
+  transforms with reusable workspace.
+- Julia memory and HDF5 outputs build the source snapshot in one buffer
+  and share a single Git commit lookup per output.
+- Standalone Python accelerates setup for constant built-in HE1m modes.
+  Automatic radial propagation can use Rust for projection and initial
+  Gauss–Kronrod sums. SciPy handles further refinement. See the
+  [execution matrix](docs/dev/native-port/PYTHON_SUPPORT_MATRIX.md#execution-paths)
+  for backend selection and metadata.
+- Expanded numerical controls, backend checks and installed-package
+  validation. The [test audit](docs/dev/TEST_AUDIT_LOG.md#review-register)
+  records which cases were consolidated. The
+  [follow-up register](docs/dev/TEST_AUDIT_LOG.md#2027-01-02--follow-up-case-register)
+  identifies the nine added regression cases and the failures they detect.
+
 ## [1.1.1] — 2026-12-15
 
 [Archived release](https://doi.org/10.5281/zenodo.25250742)

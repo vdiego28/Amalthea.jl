@@ -4,9 +4,10 @@ using TestItems
 using Amalthea
 import Test: @test, @testset
 import Logging
+import LinearAlgebra: norm
 
 logger = Logging.SimpleLogger(stdout, Logging.Warn)
-old_logger = Logging.global_logger(logger)
+Logging.with_logger(logger) do
 
 @testset "Soliton" begin
     # N = 4 soliton over 2 periods
@@ -24,7 +25,11 @@ old_logger = Logging.global_logger(logger)
     trange = 4e-12
     output = prop_gnlse(γ, flength, βs; λ0, τfwhm, power=P0, pulseshape=:sech, λlims, trange,
                         raman=false, shock=false, fr, shotnoise=false)
-    Eωin = output["Eω"][:,1]
+    spectra = output["Eω"]
+    Eωin = spectra[:, 1]
+    @test output["z"][[1, end]] == [0, flength]
+    variation = maximum(norm(abs2.(col) - abs2.(Eωin)) for col in eachcol(spectra)) / norm(abs2.(Eωin))
+    @test variation > 0.1
     Eωout = output["Eω"][:,end]
     @test isapprox(abs2.(Eωin), abs2.(Eωout), rtol=1e-2)
     grid = Processing.makegrid(output)
@@ -50,6 +55,7 @@ end
                         raman=true, shock=false, fr, shotnoise=false, ramanmodel=:sdo, τ1=12.2e-15, τ2=32e-15)
     Eωout = output["Eω"][:,end]
     ω = output["grid"]["ω"]
+    @test ω[argmax(abs2.(Eωout))] < 0.9PhysData.wlfreq(λ0)
     # these numbers checked with two independent GNLSE codes. rtol loosened
     # from 1e-14 (docs/dev/BACKLOG.md Phase F.2): RamanPolarEnv is now natively
     # eligible (previously always NativeIneligible — this test's default
@@ -68,7 +74,7 @@ end
 end
 
 ##
-Logging.global_logger(old_logger)
+end # scoped logger
 end
 
 @testitem "GNLSE instantaneous Kerr phase" tags=[:sim_propagation] begin
@@ -84,12 +90,14 @@ end
             continue
         end
         withenv("AMALTHEA_USE_RUST_NATIVE" => (native ? "1" : "0"),
+                "AMALTHEA_NATIVE_GPU" => "off",
                 "AMALTHEA_USE_RUST_STEPPER" => "0") do
             for (options, fraction) in ((NamedTuple(), 0.18), ((fr=0.0,), 0.0), ((fr=0.4,), 0.4))
                 args = Interface.prop_gnlse_args(γ, 0.01, [0., 0., 0.];
                     λ0=800e-9, λlims=(450e-9, 1800e-9), trange=800e-15,
                     τfwhm, power, saveN=101, shotnoise=false, shock=false,
                     raman=false, options...)
+                RK45._LAST_STEPPER_TYPE[] = nothing
                 Amalthea.run(args...; min_dz=dz, max_dz=dz, init_dz=dz)
                 expected = native ? RK45.RustNativeStepper : RK45.PreconStepper
                 @test Amalthea.backend_report().last_stepper_type <: expected

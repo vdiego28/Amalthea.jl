@@ -82,6 +82,33 @@ def check_isolation(kind):
     return record
 
 
+def run_examples(examples, output, record):
+    """Collect independent failures without counting unfinished examples as passes."""
+    if not __debug__:
+        raise RuntimeError('installed examples require Python assertions enabled')
+    failures = record['failed_examples'] = {}
+    first_error = None
+    for name in EXAMPLES:
+        record['current_example'] = name
+        save_json(output, record)
+        stream = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(stream):
+                runpy.run_path(str(examples/f'{name}.py'), run_name='__main__')
+        except (Exception, SystemExit) as error:
+            failures[name] = repr(error)
+            if first_error is None:
+                first_error = error
+        else:
+            print(f'Passed example: {name}', flush=True)
+        finally:
+            record['examples'][name] = stream.getvalue()
+    record['current_example'] = None
+    save_json(output, record)
+    if failures:
+        raise RuntimeError('failed installed examples: ' + ', '.join(failures)) from first_error
+
+
 def smoke(examples, output, isolation=None):
     import amalthea_native as an
     from amalthea_native import _native
@@ -96,26 +123,19 @@ def smoke(examples, output, isolation=None):
                 raise RuntimeError(f'module is outside the installed environment: {module.__file__}')
         if isolation is not None:
             record['isolation'] = check_isolation(isolation)
-        save_json(output, record)
-        for name in EXAMPLES:
-            record['current_example'] = name
-            save_json(output, record)
-            stream = io.StringIO()
-            try:
-                with contextlib.redirect_stdout(stream):
-                    runpy.run_path(str(examples/f'{name}.py'), run_name='__main__')
-            finally:
-                record['examples'][name] = stream.getvalue()
-            print(f'Passed example: {name}', flush=True)
+        run_examples(examples, output, record)
         for gas in _GASES:
             assert density(gas, 2) > 0, gas
         for material in _IONISATION_POTENTIALS:
             assert an.IonRateADK(material)(4e10) > 0, material
         mode = an.MarcatiliMode(lambda z: 1e-4*(1+z*z), 'N2', lambda z: 1+z)
         assert mode.alpha(2.35e15, z=.137) > 0 and mode.dispersion(1, 2.35e15, z=.137) > 0
-        assert _phi(1, 40) > 0
+        phi = float(_phi(1, 40))
+        assert 0 < phi < float('inf')
         record.update(gases=len(_GASES), adk_materials=len(_IONISATION_POTENTIALS),
-                      high_precision_phi=float(_phi(1, 40)), libraries=loaded_libraries())
+                      high_precision_phi=phi, libraries=loaded_libraries())
+        if not record['libraries']:
+            raise RuntimeError('no loaded runtime libraries were inspected')
         for path in record['libraries']:
             if any(name in Path(path).name.lower() for name in ('julia', 'fftw', 'cubature', 'cuda')):
                 raise RuntimeError(f'forbidden runtime library: {path}')

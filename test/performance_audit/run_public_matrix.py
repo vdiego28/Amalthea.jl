@@ -6,33 +6,19 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
-import math
 import os
 import pathlib
 import random
 import statistics
-import struct
 import subprocess
 
 from run_matrix import bootstrap_half_width, physical_cpu_set, relative_mad
 
+from audit_checks import WORK, check_sample, relative_error, sample_field
+
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-
-
-def read_field(path: pathlib.Path) -> list[complex]:
-    raw = path.read_bytes()
-    values = struct.unpack(f"={len(raw) // 8}d", raw)
-    return [complex(values[i], values[i + 1]) for i in range(0, len(values), 2)]
-
-
-def relative_error(actual: list[complex], expected: list[complex]) -> float:
-    if len(actual) != len(expected):
-        return math.inf
-    numerator = math.sqrt(sum(abs(a - b) ** 2 for a, b in zip(actual, expected)))
-    denominator = math.sqrt(sum(abs(value) ** 2 for value in expected))
-    return numerator / denominator if denominator else numerator
 
 
 def run_sample(
@@ -58,7 +44,8 @@ def run_sample(
         }
     )
     if backend == "upstream":
-        env["JULIA_DEPOT_PATH"] = "/tmp/luna-upstream-depot:/home/diego/.julia"
+        if "AMALTHEA_UPSTREAM_DEPOT" in env:
+            env["JULIA_DEPOT_PATH"] = env["AMALTHEA_UPSTREAM_DEPOT"]
         command = [
             "taskset", "-c", affinity, "julia", "--startup-file=no",
             f"--project={upstream_project}",
@@ -66,7 +53,6 @@ def run_sample(
             config, str(destination),
         ]
     else:
-        env["JULIA_DEPOT_PATH"] = "/tmp/luna-julia-depot:/home/diego/.julia"
         command = [
             "taskset", "-c", affinity, "julia", "--startup-file=no", "--project",
             str(HERE / "run_public_benchmark.jl"),
@@ -101,7 +87,9 @@ def main() -> int:
     )
     parser.add_argument("--output", type=pathlib.Path)
     args = parser.parse_args()
-    output = args.output or HERE / "results" / f"public-{args.config}.json"
+    if not 0 < args.minimum_samples <= args.maximum_samples:
+        parser.error("invalid sample range")
+    output = args.output or WORK / f"public-{args.config}.json"
     sample_root = output.with_suffix("")
     sample_root.mkdir(parents=True, exist_ok=True)
     affinity = physical_cpu_set(args.core, 1)
@@ -121,6 +109,7 @@ def main() -> int:
                     args.config, backend, destination, affinity,
                     args.upstream_project, args.timeout,
                 )
+            check_sample(result, destination, backend=backend, config=args.config, julia_threads=1)
             samples[backend].append(result)
             if len(samples[backend]) > 1:
                 prior = pathlib.Path(samples[backend][-2]["field_path"])
@@ -137,7 +126,7 @@ def main() -> int:
             ):
                 break
 
-    oracle = read_field(pathlib.Path(samples["julia"][-1]["field_path"]))
+    oracle = sample_field(samples["julia"][-1])
     summaries = []
     equivalence = []
     for backend in backends:
@@ -159,7 +148,7 @@ def main() -> int:
                 ),
             }
         )
-        field = read_field(pathlib.Path(samples[backend][-1]["field_path"]))
+        field = sample_field(samples[backend][-1])
         error = relative_error(field, oracle)
         equivalence.append(
             {"backend": backend, "relative_error": error, "passed": error < 1e-6}

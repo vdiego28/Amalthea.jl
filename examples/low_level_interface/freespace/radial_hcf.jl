@@ -1,4 +1,5 @@
 using Amalthea
+import PyPlot: pygui, plt
 import Amalthea.PhysData: wlfreq
 import FFTW
 import Hankel
@@ -83,21 +84,20 @@ idcs = [argmin(abs.(zout .- point)) for point in points]
 Epoints = [Hankel.symmetric(Et[:, :, idxi], q) for idxi in idcs]
 rsym = Hankel.Rsymmetric(q);
 
-import PyPlot:pygui, plt
 pygui(true)
 
 plt.figure()
 plt.pcolormesh(zout*1e2, q.r*1e3, Iωr[ω0idx, :, :])
 plt.colorbar()
-plt.ylim(0, 4)
+plt.ylim(0, R*1e3)
 plt.xlabel("z (cm)")
 plt.ylabel("r (mm)")
 plt.title("I(r, ω=ω0)")
 
 plt.figure()
-plt.pcolormesh(zout*1e2, q.r*1e3, It[length(grid.t)÷2, :, :])
+plt.pcolormesh(zout*1e2, q.r*1e3, It[argmin(abs.(grid.t)), :, :])
 plt.colorbar()
-plt.ylim(0, 4)
+plt.ylim(0, R*1e3)
 plt.xlabel("z (cm)")
 plt.ylabel("r (mm)")
 plt.title("I(r, t=0)")
@@ -115,7 +115,7 @@ plt.title("\$\\int I(r, \\omega) d\\omega\$")
 plt.figure()
 plt.pcolormesh(zout*1e2, grid.ω*1e-15/2π, Iω0log)
 plt.colorbar()
-plt.clim(0, -6)
+plt.clim(-6, 0)
 plt.xlabel("z (cm)")
 plt.ylabel("f (PHz)")
 plt.title("I(r=0, ω)")
@@ -125,12 +125,14 @@ plt.plot(zout.*1e2, energy.*1e6)
 plt.xlabel("Distance [cm]")
 plt.ylabel("Energy [μJ]")
 
-jw = Plotting.cmap_white("jet", 512, 10)
+jw = Plotting.cmap_white("jet"; N=512, n=10)
 fig = plt.figure()
 fig.set_size_inches(12, 4)
 for ii in 1:3
     plt.subplot(1, 3, ii)
     plt.pcolormesh(grid.t*1e15, rsym*1e3, abs2.(Epoints[ii]'), cmap=jw)
+    plt.xlabel("t (fs)")
+    plt.ylabel("r (mm)")
     plt.xlim(-42, 42)
-    plt.ylim(-1.8, 1.8)
+    plt.ylim(-R*1e3, R*1e3)
 end

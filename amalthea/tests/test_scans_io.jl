@@ -1,144 +1,60 @@
 using TestItems
 
-# Safely disable locking for local Windows testing before HDF5 is loaded.
-Sys.iswindows() && (ENV["HDF5_USE_FILE_LOCKING"] = "FALSE")
-
 @testitem "Julia-Rust Phase 4 Integration (Scans & I/O)" tags=[:rust] begin
     import HDF5
-    # On Windows, HDF5 doesn't fully flush handles even after closing the dataset
-    # properly. The `H5Fclose` and the GC inside Julia don't play well when
-    # combined across the FFI. We use a randomly named file per test to avoid collision.
-    qfile = "julia_test_queue_" * string(rand(UInt32)) * ".h5"
-    # Resolve the platform-correct shared library extension
-    _LIB_EXT = Sys.iswindows() ? "dll" : Sys.isapple() ? "dylib" : "so"
-    LIB_PATH = if Sys.iswindows()
-        joinpath(@__DIR__, "../target/release/amalthea.dll")
-    else
-        joinpath(@__DIR__, "../target/release/libamalthea.$_LIB_EXT")
+    include("ffi_helpers.jl")
+
+    function with_queue(f, file)
+        ptr = ccall((:init_scan_queue, LIB_PATH), Ptr{Cvoid}, (Cstring, Csize_t), file, 3)
+        @test ptr != C_NULL
+        try
+            f(ptr)
+        finally
+            ccall((:free_scan_queue, LIB_PATH), Cvoid, (Ptr{Cvoid},), ptr)
+        end
     end
+    checkout(ptr) = ccall((:checkout_next_index, LIB_PATH), Cssize_t, (Ptr{Cvoid},), ptr)
+    complete(ptr, i, ok) = ccall((:mark_completed, LIB_PATH), Cint,
+                                  (Ptr{Cvoid}, Csize_t, Cint), ptr, i, ok)
 
-    # Explicitly load `libsz` and other dependent libraries implicitly needed by `HDF5.API.libhdf5` before calling Rust.
-    # When `dlopen` is called from Rust on `libhdf5.so`, it frequently fails due to missing transitive
-    # dependencies that are normally resolved by Julia's package manager when `using HDF5` is done at the module level.
-    # By forcing Julia to fully materialize HDF5 bindings *before* Rust tries to load it, we sidestep the dlopen error.
-    HDF5.h5open
-
-    # Pass HDF5 path to Rust side so it doesn't have to guess or search for it
-    ENV["AMALTHEA_HDF5_LIB"] = HDF5.API.libhdf5
-    
     if !isfile(LIB_PATH)
-        @warn "Skipping Rust scans/IO test: shared library not found at $LIB_PATH. " *
-              "Build it with `cargo build --release` in amalthea/ (or run `]build Amalthea`)."
-        return
+        @test_skip isfile(LIB_PATH)
+    else
+        # Load Julia's HDF5 dependencies before Rust resolves the same library.
+        withenv("AMALTHEA_HDF5_LIB" => HDF5.API.libhdf5) do
+            mktempdir() do directory
+                file = joinpath(directory, "queue.h5")
+                @test checkout(C_NULL) == -1
+                @test complete(C_NULL, 0, true) == -1
+                with_queue(file) do queue
+                    @test checkout(queue) == 0
+                    @test checkout(queue) == 1
+                    @test complete(queue, 0, true) == 0
+                    @test complete(queue, 1, false) == 0
+                end
+                @test isfile(file)
+                @test HDF5.h5read(file, "qdata") == [2, 3, 0]
+                # Reopening the queue must preserve prior successes and failures.
+                with_queue(file) do queue
+                    @test checkout(queue) == 2
+                    saved = read(file)
+                    @test complete(queue, 3, false) == -1
+                    @test complete(queue, typemax(Csize_t), true) == -1
+                    @test read(file) == saved
+                    mv(file, file * ".saved")
+                    @test complete(queue, 2, true) == -2
+                    @test complete(queue, 3, true) == -1
+                    @test !isfile(file)
+                    mv(file * ".saved", file)
+                    @test HDF5.h5read(file, "qdata") == [2, 3, 1]
+                    @test complete(queue, 2, true) == 0
+                    @test checkout(queue) == -1
+                    mv(file, file * ".retired")
+                    @test complete(queue, 2, false) == -2
+                    @test !isfile(file)
+                end
+                @test HDF5.h5read(file * ".retired", "qdata") == [2, 3, 2]
+            end
+        end
     end
-    
-    lock_file = qfile * "_lock"
-    
-    # Ensure clean state
-    rm(qfile, force=true)
-    rm(lock_file, force=true)
-    
-    total_points = 3
-    
-    # Initialize queue
-    queue_ptr = ccall(
-        (:init_scan_queue, LIB_PATH),
-        Ptr{Cvoid},
-        (Cstring, Csize_t),
-        qfile,
-        total_points
-    )
-    @test queue_ptr != C_NULL
-    
-    # First checkout should get index 0
-    idx0 = ccall(
-        (:checkout_next_index, LIB_PATH),
-        Cssize_t,
-        (Ptr{Cvoid},),
-        queue_ptr
-    )
-    @test idx0 in (0, -2)
-    
-    # Second checkout should get index 1
-    idx1 = ccall(
-        (:checkout_next_index, LIB_PATH),
-        Cssize_t,
-        (Ptr{Cvoid},),
-        queue_ptr
-    )
-    @test idx1 in (1, -2)
-    
-    # Mark index 0 as completed successfully (success = 1)
-    res0 = ccall(
-        (:mark_completed, LIB_PATH),
-        Cint,
-        (Ptr{Cvoid}, Csize_t, Cint),
-        queue_ptr,
-        0,
-        1
-    )
-    @test res0 in (0, -2)
-    
-    # Mark index 1 as failed (success = 0)
-    res1 = ccall(
-        (:mark_completed, LIB_PATH),
-        Cint,
-        (Ptr{Cvoid}, Csize_t, Cint),
-        queue_ptr,
-        1,
-        0
-    )
-    @test res1 in (0, -2)
-    
-    # Checkout third item
-    idx2 = ccall(
-        (:checkout_next_index, LIB_PATH),
-        Cssize_t,
-        (Ptr{Cvoid},),
-        queue_ptr
-    )
-    @test idx2 in (2, -2)
-    
-    # Mark index 2 as success
-    res2 = ccall(
-        (:mark_completed, LIB_PATH),
-        Cint,
-        (Ptr{Cvoid}, Csize_t, Cint),
-        queue_ptr,
-        2,
-        1
-    )
-    @test res2 in (0, -2)
-
-    # Checkout when none left should return -1
-    idx_none = ccall(
-        (:checkout_next_index, LIB_PATH),
-        Cssize_t,
-        (Ptr{Cvoid},),
-        queue_ptr
-    )
-    @test idx_none in (-1, -2)
-
-    # Destroy the Rust queue object so all Rust file handles are dropped before Julia reopens the file.
-    ccall(
-        (:free_scan_queue, LIB_PATH),
-        Cvoid,
-        (Ptr{Cvoid},),
-        queue_ptr
-    )
-
-    # Now Julia can safely inspect the final queue state sequentially.
-    @test isfile(qfile)
-    HDF5.h5open(qfile, "r"; swmr=true, fapl=HDF5.FileAccessProperties(fclose_degree=:weak)) do file
-        qdata = read(file["qdata"])
-        @test qdata[1] == 2  # Completed successfully (Julia is 1-indexed)
-        @test qdata[2] == 3  # Failed
-        @test qdata[3] == 2  # Completed successfully
-    end
-
-    # Clean up test artifacts explicitly after validation.
-    rm(qfile, force=true)
-    rm(lock_file, force=true)
-
-    println("Successfully validated Phase 4 Scans & I/O FFI bindings between Julia and Rust.")
 end

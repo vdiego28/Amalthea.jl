@@ -6,18 +6,17 @@ LPT (longest-processing-time-first) bin packing, keyed on historical
 per-item durations in test/<group>_test_timings.txt, so workers finish at
 roughly the same time instead of one long file straggling behind many short
 ones. Each worker runs its assigned items in one Julia process via
-run_group_bucket.jl (required: @run_package_tests resolves the package root
-from its own file location, so it must live in test/, not a scratch dir).
+run_group_bucket.jl. Both Julia entry points read test/test_roots.txt
+before discovery so they visit the same directories as this scheduler.
 
-Groups with few files (e.g. sim-interface, 2 files) get correspondingly
-little benefit from this — parallelism is capped at the file count, not
---max-workers.
+Each worker receives at least one item. Several items from the same
+file can run on different workers.
 
 Usage: julia --project must be runnable from the repo root.
     python3 test/parallel_group_tests.py --group rust [--max-workers N] [--ci]
         [--update-timings | --update-timings-only]
 
-Exit code is 0 iff every worker's Pass == Total (no failures/errors).
+Every worker must report a consistent nonempty summary without failures or errors.
 """
 import argparse
 import hashlib
@@ -51,14 +50,14 @@ def _blas_threads_for(n_workers):
     return max(1, (os.cpu_count() or 1) // max(1, n_workers))
 
 # `rust`'s timings file predates this generic script and is kept under its
-# original name for backward compatibility (CLAUDE.md, existing tooling).
+# original name for backward compatibility with existing tooling.
 TIMINGS_FILE_OVERRIDE = {"rust": TEST_DIR / "rust_test_timings.txt"}
 
 
 def timings_file_for(group):
     # Normalize hyphen/underscore the same way discover_group_files() does
     # (tag_sym) before building the filename — otherwise passing the
-    # CLAUDE.md-documented hyphenated group name (e.g. "sim-interface")
+    # documented hyphenated group name (e.g. "sim-interface")
     # silently misses the on-disk underscored timings file and falls back
     # to a blind median-duration estimate for every file, degrading LPT
     # bin-packing to near-random assignment.
@@ -220,7 +219,7 @@ def julia_bucket_command(log_path, ci=False):
 def julia_preflight_command(log_path, ci=False):
     """Build a serial module-load command matching worker compile options."""
     cmd = julia_worker_command_prefix(log_path, ci)
-    cmd.extend(["-e", "using TestItemRunner; import Amalthea"])
+    cmd.extend(["-e", 'using TestItemRunner; include("test/load_package.jl")'])
     return cmd
 
 
@@ -301,35 +300,37 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def parse_summary(log_path):
-    """Reads the TestItemRunner "Test Summary: | <cols...>" header and the
-    following "Package | <values...>" row. Column set varies (Pass/Fail/
-    Error/Broken/Total/Time, only the ones that occurred appear) — parse by
-    column name, not position, since e.g. a Broken column shifts Total's
-    index. `ok` requires zero Fail/Error, not passed==total: `@test_broken`
-    items are intentional expected-failures, not a real gate failure. No
-    such items remain in `test/` as of 2026-07-22 (so every group currently
-    reports passed==total, physics included — the "1645/1657 + 12 broken"
-    baseline quoted by older BACKLOG entries is historical, not current),
-    but the tolerance is kept so reintroducing one doesn't fail the gate."""
+    """Read the outer Package summary, allowing explicit skips in Broken."""
     lines = [
         _ANSI_RE.sub("", line)
         for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines()
     ]
-    for i, line in enumerate(lines):
-        if line.strip().startswith("Test Summary") and "|" in line:
-            cols = line.split("|", 1)[1].split()
-            if i + 1 >= len(lines):
-                return None, None, False
-            vals_part = lines[i + 1].split("|", 1)
-            if len(vals_part) != 2:
+    invalid = (None, None, False)
+    for i in range(len(lines) - 1, -1, -1):
+        header, _, columns = lines[i].partition("|")
+        if header.strip() != "Test Summary:":
+            continue
+        if i + 1 == len(lines):
+            return invalid
+        label, _, values = lines[i + 1].partition("|")
+        if label.strip() != "Package":
+            return invalid
+        cols, vals = columns.split(), values.split()
+        if len(cols) != len(vals) or len(cols) != len(set(cols)) or "Total" not in cols:
+            return invalid
+        counts = {}
+        for name, value in zip(cols, vals):
+            if name == "Time":
                 continue
-            vals = vals_part[1].split()
-            data = dict(zip(cols, vals))
-            total = int(data.get("Total", 0))
-            passed = int(data.get("Pass", 0))
-            fail = int(data.get("Fail", 0)) + int(data.get("Error", 0))
-            return passed, total, fail == 0
-    return None, None, False
+            if name not in ("Pass", "Fail", "Error", "Broken", "Total") or not value.isdecimal():
+                return invalid
+            counts[name] = int(value)
+        total = counts.pop("Total")
+        if not total or total != sum(counts.values()):
+            return invalid
+        ok = not counts.get("Fail") and not counts.get("Error")
+        return counts.get("Pass", 0), total, ok
+    return invalid
 
 
 def console_safe(text, encoding=None):
@@ -420,7 +421,7 @@ def update_timings(group, files, max_workers, log_dir, timings_file):
         for fut in as_completed(futs):
             name, dur, rc, log_path = fut.result()
             durations[name] = dur
-            if rc == 0:
+            if rc == 0 and parse_summary(log_path)[2]:
                 print(f"  measured {name}: {dur:.1f}s")
             else:
                 failures.append((name, rc, log_path))

@@ -1,18 +1,13 @@
-# Historical per-file wall-clock durations (seconds) for the `fields` test
-# group, one file per process (measured 2026-07-11, via
-# parallel_group_tests.py --group fields --update-timings). Used by
-# parallel_group_tests.py to load-balance files across worker processes
-# via LPT (longest-processing-time-first) bin packing. Files not listed
-# here (new test files) fall back to the median duration below. Stale
-# entries are harmless — they only affect scheduling, never correctness.
-# Re-measure periodically with --update-timings.
-test_fields.jl 93.4
-test_gradient.jl 32.9
-test_noise.jl 36.9
-test_processing.jl 25.0
-# Scheduling estimate only; API checks, no measured package timing yet.
-test_spectral_phase_api.jl 25.0
-# Scheduling estimate only; small FFT/analytic diagnostics.
-test_processing_math.jl 25.0
-test_tools.jl 16.7
-test_utils.jl 19.2
+# Per-item wall times in seconds for LPT scheduling. Measured locally on
+# 2026-12-26 UTC with other checks running, using parallel_group_tests.py
+# --group fields --max-workers 3 --update-timings-only. Missing items use the
+# median. These estimates do not set correctness or performance limits.
+test_fields.jl 163.7
+test_gradient.jl::Capillary setup shares one gradient per fill 18.4
+test_gradient.jl::Gradient 39.2
+test_noise.jl 26.5
+test_processing.jl 79.5
+test_processing_math.jl 24.9
+test_spectral_phase_api.jl 20.8
+test_tools.jl 24.1
+test_utils.jl 24.4

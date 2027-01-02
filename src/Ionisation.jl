@@ -344,24 +344,15 @@ function IonRatePPT(material::Symbol, λ0; stark_shift=true, dipole_corr=true, k
     IonRatePPT(ip, λ0, float(Z), l; Δα, α_ion, kwargs...)
 end
 
-function IonRatePPT(ip, λ0, Z, l; Δα=0, α_ion=0, sum_tol=1e-6,
+function IonRatePPT(ip, λ0, Z, l; Δα=0.0, α_ion=0.0, sum_tol=1e-6,
     cycle_average=false, sum_integral=false, msum=true, Cnl=missing, occupancy=2)
 
-    if ismissing(Δα)
-        Δα = 0.0
-    end
+    shift = Float64(coalesce(Δα, 0.0))
+    α_ion_au = Float64(coalesce(α_ion, 0.0) / au_polarisability)
+    ω0_au = Float64(au_time * (2π*c/λ0))
 
-    if ismissing(α_ion)
-        α_ion = 0.0
-    end
-
-    α_ion_au = α_ion/au_polarisability
-
-    ω0 = 2π*c/λ0
-    ω0_au = au_time*ω0
-
-    IonRatePPT(float(Z), l, Δα, α_ion_au, ω0_au, Cnl, ip, occupancy,
-        msum, sum_integral, sum_tol, cycle_average)
+    IonRatePPT(Float64(Z), Int(l), shift, α_ion_au, ω0_au, Cnl, Float64(ip), occupancy,
+        msum, sum_integral, Float64(sum_tol), cycle_average)
 end
 
 function (ir::IonRatePPT)(E)

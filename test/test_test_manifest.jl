@@ -1,7 +1,10 @@
 using TestItems
 
 @testitem "Maintained test coverage and scheduler manifests agree" tags=[:rust] begin
-    import Test: @test, @testset
+    import Test
+    import Test: @test, @testset, @test_throws
+    import TestItemRunner
+    include("worker_inventory.jl")
 
     repo_root = normpath(joinpath(@__DIR__, ".."))
     roots = [
@@ -20,37 +23,73 @@ using TestItems
         replace(relpath(path, repo_root), '\\' => '/')
     end
 
-    output_lines(output) = Set(filter(!isempty, readlines(IOBuffer(output))))
-    @test output_lines("first\r\nsecond\r\n") == Set(["first", "second"])
+    output_lines(output) = filter(!isempty, readlines(IOBuffer(output)))
+    @test output_lines("first\r\nsecond\r\n") == ["first", "second"]
 
-    item_re = r"(?m)^\s*@testitem\s+\"([^\"]+)\"\s+tags\s*=\s*\[([^\]\n]*)\]\s+begin\b"
-    item_start_re = r"(?m)^\s*@testitem\b"
+    @testset "Worker inventory" begin
+        function node(name, children...)
+            ts = Test.DefaultTestSet(name)
+            for child in children
+                Test.record(ts, child)
+            end
+            return ts
+        end
+        # Earlier runners used relative file names. Newer ones group
+        # siblings and collapse directories with only one child.
+        skip = Test.Broken(:skipped, :optional)
+        item() = node("shared", Test.Pass(:test, :satisfied, nothing, true),
+                      node("nested/path", skip),
+                      node("nested/path", Test.Broken(:test, :known)))
+        dirs = ["test", "amalthea/tests"]
+        package(children...) = node("Package", node("Package", children...),
+                                    node("Package", node("a.jl", item())))
+        flat = package(node(raw"group\a.jl", item()), node("group/b.jl", item()))
+        grouped = package(node("group", node("a.jl", item()), node("b.jl", item())))
+        files = ["test/group/a.jl", "test/group/b.jl", "amalthea/tests/a.jl"]
+        selected = Set((f, "shared") for f in files)
+        expected = [(String[], 0, 0, 0)]
+        for f in files
+            push!(expected, ([f], 0, 0, 0), ([f, "shared"], 1, 0, 0),
+                  ([f, "shared", "nested/path"], 0, 1, 0),
+                  ([f, "shared", "nested/path"], 0, 0, 1))
+        end
+        for tree in (flat, grouped)
+            rows = worker_inventory(tree, dirs, selected)
+            @test [(r["path"], r["passed"], r["skipped"], r["broken"]) for r in rows] ==
+                expected
+        end
+        missing = union(selected, [(first(files), "missing")])
+        @test_throws ArgumentError worker_inventory(grouped, dirs, missing)
+        repeated = package(node("group/a.jl", item(), item()), node("group/b.jl", item()))
+        @test_throws ArgumentError worker_inventory(repeated, dirs, selected)
+        for extra in (node("other"), node("group", skip))
+            tree = package(node("group/a.jl", item()), node("group/b.jl", item()), extra)
+            @test_throws ArgumentError worker_inventory(tree, dirs, selected)
+        end
+        @test_throws ArgumentError worker_inventory(flat, [dirs; "absent"], selected)
+    end
+
+    # Use the serial runner's syntax-aware detector as the oracle. Returning
+    # false collects metadata without executing tests recursively.
     declarations = Dict{String,Vector{Tuple{String,Set{String}}}}()
     for root in roots
-        for (dir, _, files) in walkdir(root)
-            for file in files
-                endswith(file, ".jl") || continue
-                path = joinpath(dir, file)
-                text = read(path, String)
-                matches = collect(eachmatch(item_re, text))
-                @test length(matches) == length(collect(eachmatch(item_start_re, text)))
-                isempty(matches) && continue
-                declarations[manifest_name(path)] = [
-                    (m.captures[1], Set(
-                        tag.captures[1]
-                        for tag in eachmatch(r":([A-Za-z0-9_]+)", m.captures[2])
-                    ))
-                    for m in matches
-                ]
+        function collect_item(ti)
+            path = manifest_name(ti.filename)
+            entries = get!(declarations, path) do
+                Tuple{String,Set{String}}[]
             end
+            push!(entries, (ti.name, Set(String.(ti.tags))))
+            return false
         end
+        TestItemRunner.run_tests(root; filter=collect_item)
     end
 
     discovery = joinpath(@__DIR__, "parallel_group_tests.py")
     for (path, items) in declarations
+        @test allunique(first.(items))
         for (name, tags) in items
             @testset "$path::$name has a maintained group" begin
-                @test !isempty(intersect(tags, groups))
+                @test length(intersect(tags, groups)) == 1
             end
         end
     end
@@ -69,7 +108,12 @@ using TestItems
         output = read(`python3 $discovery --group $group --list-items`, String)
         scheduled = output_lines(output)
         @testset "$group discovery parity" begin
-            @test scheduled == expected
+            @test !isempty(scheduled)
+            @test allunique(scheduled)
+            @test Set(scheduled) == expected
+            if group == "rust"
+                @test "amalthea/tests/test_gpu_cuda.jl" in scheduled
+            end
         end
 
         timings_path = joinpath(@__DIR__, "$(group)_test_timings.txt")
@@ -95,9 +139,4 @@ using TestItems
         for m in eachmatch(r"(?m)^\s+group:\s*([A-Za-z0-9_-]+)\s*$", workflow)
     )
     @test groups ⊆ workflow_groups
-
-    rust_items = output_lines(
-        read(`python3 $discovery --group rust --list-items`, String)
-    )
-    @test "amalthea/tests/test_gpu_cuda.jl" in rust_items
 end

@@ -1,8 +1,7 @@
 import Logging: @info
-using TestItemRunner
+include("run_test_roots.jl")
 
-testdir = dirname(@__FILE__)
-
+include(joinpath(@__DIR__, "load_package.jl"))
 import Amalthea: set_fftw_mode, set_fftw_threads
 set_fftw_mode(:estimate)
 
@@ -24,27 +23,12 @@ if Sys.iswindows()
     ENV["HDF5_USE_FILE_LOCKING"] = "FALSE"
 end
 
-# `@run_package_tests` walks the package root recursively. Filter that walk
-# through the same explicit roots used by the Python bucket runner so serial
-# and parallel execution discover exactly the same maintained test surface,
-# while nested agent worktrees remain excluded.
-const _package_root = normpath(joinpath(testdir, ".."))
-const _test_roots_file = joinpath(testdir, "test_roots.txt")
-const _test_roots = [
-    normpath(joinpath(_package_root, line))
-    for line in strip.(readlines(_test_roots_file))
-    if !isempty(line) && !startswith(line, "#")
-]
-function _under_test_root(filename, root)
-    parts = splitpath(relpath(abspath(String(filename)), root))
-    !isempty(parts) && first(parts) != ".."
+const _matched = Ref(false)
+const _tag = Symbol(replace(group, "-" => "_"))
+function _selected(ti)
+    group == "All" || _tag in ti.tags || return false
+    _matched[] = true
+    return true
 end
-_in_test_manifest(filename) = any(root -> _under_test_root(filename, root), _test_roots)
-
-if group == "All"
-    @run_package_tests filter=ti->_in_test_manifest(ti.filename)
-else
-    # Run only tests matching the specified group tag
-    tag_sym = Symbol(replace(group, "-" => "_"))
-    @run_package_tests filter=ti->(tag_sym in ti.tags) && _in_test_manifest(ti.filename)
-end
+run_test_roots(_selected)
+_matched[] || error("No test items matched group $group")

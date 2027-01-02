@@ -1,14 +1,36 @@
 # β1(z) as an exact closed form (Phase 7)
 
-This note documents a specific numerical case: the z-dependent linop for a
-graded-core (pressure-gradient) capillary needs `β1(z)`, the group-velocity
-term, at every resident propagation step. Julia computes it with an
-**adaptive finite difference**, which turns out to have a small, real,
-repeatable error against the true derivative. Rust computes the true
-derivative directly. This is why Rust and Julia now disagree by a tiny but
-non-zero amount, why that is not a bug, and how the closed form is derived.
+The graded-core capillary needs the group-velocity term `β1(z)` at
+each propagation step. For the two-point and multipoint pressure
+profiles, both `Capillary._gradient_beta1` and the native solver use
+the chain rule below. The material and waveguide derivatives come
+from high-precision setup. This avoids cancellation in an adaptive
+Float64 finite difference of the full propagation constant.
 
-## 1. What Julia computes, and why it isn't exact
+The comparisons in this note record the original Phase 7 implementation.
+Generic Julia dispersion, including custom profile closures, still uses
+finite differences. For the current comparison against a 1024-bit
+derivative see [numerical admission](PLANS.md#69-numerical-admission-of-cpu-workloads)
+and `test/native_gradient.jl`.
+
+**Cladding correction.** The old full-β check and the separated
+derivative both evaluated the silica spline through Float64 basis
+buffers. Tiny displacements could produce identical values in both
+calculations. `Maths.RealBSpline` now uses BigFloat buffers for
+BigFloat arguments. This changes the derivative of the existing
+fit without changing ordinary Float64 queries. Earlier convergence
+results below predate this correction. Check the slope against
+the derivative of the fitted spline as well as varying precision.
+
+The [standalone Python calculation](PLANS.md#independent-python-pressure-frame)
+uses a complex step in the gas fit and differentiates the two
+silica splines independently. Writing D for ω d/dω, b for 1/(ka)
+and v for the wall parameter, D(−ivb) = −ib(Dv − v). In the full
+model W = (ub)²(1 − ivb)². In the reduced model the last factor
+is 1/2 − ivb with loss and 1/2 without it. The real part of
+(n + Dn)/c gives the frame, with n and Dn from the same model.
+
+## 1. Generic Julia dispersion
 
 `β1(z) = Modes.dispersion(mode, 1, ω0; z=z)`, defined in `src/Modes.jl`:
 

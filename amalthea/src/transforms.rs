@@ -50,8 +50,8 @@ impl PortableComplex {
     pub fn prepare(&self, scratch: &mut FftScratch) {
         scratch.reserve(
             self.forward
-                .get_inplace_scratch_len()
-                .max(self.inverse.get_inplace_scratch_len()),
+                .get_immutable_scratch_len()
+                .max(self.inverse.get_immutable_scratch_len()),
             0,
             0,
         );
@@ -65,9 +65,8 @@ impl PortableComplex {
     fn process(plan: &Arc<dyn Fft<f64>>, input: &[C], output: &mut [C], scratch: &mut FftScratch) {
         assert_eq!(input.len(), plan.len());
         assert_eq!(output.len(), plan.len());
-        scratch.reserve(plan.get_inplace_scratch_len(), 0, 0);
-        output.copy_from_slice(input);
-        plan.process_with_scratch(output, &mut scratch.work);
+        scratch.reserve(plan.get_immutable_scratch_len(), 0, 0);
+        plan.process_immutable_with_scratch(input, output, &mut scratch.work);
     }
 }
 impl ComplexFft1d {
@@ -189,9 +188,9 @@ impl RealFft1d {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    fn dft(x: &[C], inverse: bool) -> Vec<C> {
+    pub(crate) fn dft(x: &[C], inverse: bool) -> Vec<C> {
         (0..x.len())
             .map(|k| {
                 x.iter()
@@ -209,7 +208,8 @@ mod tests {
             })
             .collect()
     }
-    fn close(x: &[C], y: &[C]) {
+    pub(crate) fn close(x: &[C], y: &[C]) {
+        assert_eq!(x.len(), y.len());
         let error = x
             .iter()
             .zip(y)
@@ -225,27 +225,42 @@ mod tests {
     }
     #[test]
     fn portable_direct_dft_and_input_preservation() {
-        for n in [1, 2, 3, 7, 8, 15, 16, 31, 32, 63] {
+        for n in [1, 2, 3, 7, 8, 15, 16, 31, 32, 63, 256] {
             let x: Vec<C> = (0..n)
                 .map(|j| C::new((j as f64 * 0.7).sin(), (j as f64 * 0.3).cos()))
                 .collect();
-            let plan = PortableComplex::new(n);
+            let plan = ComplexFft1d::portable(n);
             let mut work = FftScratch::default();
             plan.prepare(&mut work);
             let ptr = work.work.as_ptr();
+            let mut input = x.clone();
             let mut y = vec![C::default(); n];
             let mut z = y.clone();
+            let poison = C::new(f64::NAN, f64::NAN);
+            let spectrum = dft(&x, false);
+            let scaled: Vec<_> = x.iter().map(|v| *v * n as f64).collect();
             for _ in 0..3 {
-                plan.forward(&x, &mut y, &mut work);
-                close(&y, &dft(&x, false));
-                plan.inverse(&y, &mut z, &mut work);
-                close(&z, &x.iter().map(|v| *v * n as f64).collect::<Vec<_>>());
+                y.fill(poison);
+                z.fill(poison);
+                plan.forward(&mut input, &mut y, &mut work);
+                assert_eq!(input, x);
+                close(&y, &spectrum);
+                let preserved = y.clone();
+                plan.inverse(&mut y, &mut z, &mut work);
+                assert_eq!(y, preserved);
+                close(&z, &scaled);
                 assert_eq!(ptr, work.work.as_ptr());
             }
             let plan = RealFft1d::portable(n);
             let mut real: Vec<_> = x.iter().map(|v| v.re + 0.5).collect();
             let original = real.clone();
-            let mut spec = vec![C::default(); n / 2 + 1];
+            assert_eq!(plan.nspec(), n / 2 + 1);
+            let mut spec = vec![C::default(); plan.nspec()];
+            let real_dft = dft(
+                &real.iter().copied().map(C::from).collect::<Vec<_>>(),
+                false,
+            );
+            let scaled: Vec<_> = original.iter().map(|v| C::from(*v * n as f64)).collect();
             let mut out = vec![0.0; n];
             plan.prepare(&mut work);
             let ptrs = (
@@ -254,15 +269,15 @@ mod tests {
                 work.spectrum.as_ptr(),
             );
             for _ in 0..3 {
+                spec.fill(poison);
+                out.fill(f64::NAN);
                 plan.forward(&mut real, &mut spec, &mut work);
                 assert_eq!(real, original);
-                close(
-                    &spec,
-                    &dft(
-                        &original.iter().map(|v| C::new(*v, 0.0)).collect::<Vec<_>>(),
-                        false,
-                    )[..n / 2 + 1],
-                );
+                assert_eq!(spec[0].im, 0.);
+                if n % 2 == 0 {
+                    assert_eq!(spec[n / 2].im, 0.);
+                }
+                close(&spec, &real_dft[..plan.nspec()]);
                 spec[0].im = 4.0;
                 if n % 2 == 0 {
                     spec[n / 2].im = -7.0;
@@ -271,11 +286,8 @@ mod tests {
                 plan.inverse(&mut spec, &mut out, &mut work);
                 assert_eq!(spec, preserved);
                 close(
-                    &out.iter().map(|v| C::new(*v, 0.0)).collect::<Vec<_>>(),
-                    &original
-                        .iter()
-                        .map(|v| C::new(*v * n as f64, 0.0))
-                        .collect::<Vec<_>>(),
+                    &out.iter().copied().map(C::from).collect::<Vec<_>>(),
+                    &scaled,
                 );
                 assert_eq!(
                     ptrs,
@@ -290,12 +302,17 @@ mod tests {
     }
     #[test]
     fn shared_portable_plan_distinct_worker_scratch() {
-        use rayon::prelude::*;
+        // A global Rayon pool may have only one thread. Broadcast assigns
+        // one invocation to each worker, each with its own reusable scratch.
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
         let plan = ComplexFft1d::portable(128);
         let inputs: Vec<Vec<C>> = (0..8)
             .map(|i| {
                 (0..128)
-                    .map(|j| C::new(((i + j) as f64 * 0.17).sin(), 0.0))
+                    .map(|j| C::new(((i + j) as f64 * 0.17).sin(), (j as f64 * 0.31).cos()))
                     .collect()
             })
             .collect();
@@ -304,21 +321,25 @@ mod tests {
         for (input, output) in inputs.iter().zip(&mut expected) {
             plan.forward(&mut input.clone(), output, &mut scratch);
         }
-        let mut work: Vec<_> = (0..8)
-            .map(|_| {
-                let mut s = FftScratch::default();
-                plan.prepare(&mut s);
-                s
-            })
-            .collect();
-        let mut actual = vec![vec![C::default(); 128]; 8];
-        for _ in 0..5 {
-            actual
-                .par_iter_mut()
-                .zip(inputs.par_iter())
-                .zip(work.par_iter_mut())
-                .for_each(|((out, input), s)| plan.forward(&mut input.clone(), out, s));
-            assert_eq!(actual, expected);
-        }
+        let workers = pool.broadcast(|worker| {
+            let mut scratch = FftScratch::default();
+            plan.prepare(&mut scratch);
+            let mut output = vec![C::default(); 128];
+            for round in 0..5 {
+                for offset in 0..inputs.len() {
+                    let i = (offset + round + worker.index()) % inputs.len();
+                    output.fill(C::new(f64::NAN, f64::NAN));
+                    plan.forward(&mut inputs[i].clone(), &mut output, &mut scratch);
+                    assert_eq!(
+                        output,
+                        expected[i],
+                        "worker {}, round {round}, input {i}",
+                        worker.index()
+                    );
+                }
+            }
+            worker.index()
+        });
+        assert_eq!(workers, [0, 1]);
     }
 }

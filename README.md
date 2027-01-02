@@ -20,7 +20,7 @@ Amalthea.jl is a flexible platform for the simulation of nonlinear optical dynam
     - Modal dispersion and loss in waveguides
     - Optical Kerr effect (third-order nonlinearity)
     - Raman scattering in molecular gases or glasses
-    - Strong-field photoionisation and plasma dynamics
+    - Strong-field photoionisation and plasma dynamics for carrier-resolved fields
 - A built-in interface for the running and processing of multi-dimensional [parameter scans](#running-parameter-scans) in serial or parallel
 - A standard library of [plotting](#plotting-results) and [processing](#output-processing) functions, including calculation of spectrograms and beam properties
 - **Rust-resident propagation backend** with LLVM auto-vectorized CPU kernels
@@ -44,6 +44,11 @@ Amalthea.jl v1.1.1 includes the separate `amalthea-native` 0.1.1 Python beta.
 It provides CPU GNLSE and scalar/modal capillary simulations without a Julia
 runtime, with NumPy results and optional HDF5 output. See the
 [Python guide](docs/src/python_native.md) and [release downloads](https://github.com/vdiego28/Amalthea.jl/releases/tag/v1.1.1).
+
+For a source checkout, see the [unreleased changes](CHANGELOG.md#unreleased)
+and [standalone Python execution paths](docs/dev/native-port/PYTHON_SUPPORT_MATRIX.md#execution-paths).
+Rebuild the Julia native library and standalone wheel separately when
+testing changes to their respective Rust bindings.
 
 ## Relationship to Luna.jl
 
@@ -98,15 +103,15 @@ The Rust backend is called transparently via Julia's `ccall` interface; no Rust 
 
 ## Performance and reproducible comparison
 
-The native backend is a performance-engineering project, not a guarantee that
-every workload is faster on every machine. The public comparison uses the
-same Amalthea checkout twice: once through the retained Luna-compatible Julia
-oracle and once through the resident native CPU backend. This isolates backend
-cost without conflating it with dependency or API differences from a separate
-upstream Luna.jl installation.
+The public benchmark runs the same workload through Julia and the
+resident native CPU backend in one Amalthea checkout. This keeps the
+package version and dependencies fixed. Check the
+[numerical comparisons](docs/dev/TEST_AUDIT_LOG.md#2027-01-02--final-workload-comparisons)
+for the configurations tested and the [support matrix](docs/dev/native-port/NATIVE_SUPPORT_MATRIX.md)
+for cases that use Julia.
 
-For the README quickstart workload on 2026-08-10, the native path was slightly
-slower on the measured host:
+In the 2026-08-10 helium benchmark, Julia finished slightly sooner
+on the measured host.
 
 | Version and host | Julia oracle | Native CPU | Julia/native ratio | Final-field relative error |
 |---|---:|---:|---:|---:|
@@ -114,9 +119,8 @@ slower on the measured host:
 
 These are medians of five warmed complete solves for a 125 μm × 3 m helium
 capillary at 1 bar, 800 nm, 10 fs, and 120 μJ, with Kerr and PPT plasma on and
-Raman/shot noise off. The result is reported precisely because it does not
-support a blanket speedup claim. Hardware and simulation shape matter; run the
-comparison for your own target:
+Raman and shot noise off. Run the comparison on your target machine
+to measure how the two paths perform there.
 
 ```bash
 JULIA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
@@ -126,16 +130,22 @@ julia --startup-file=no --project test/benchmark_julia_vs_native.jl
 
 The script prints every sample and refuses to report a ratio unless the two
 final fields agree within the repository's `1e-6` full-solve tier. The
-[GitHub Pages root](https://vdiego28.github.io/Amalthea.jl/) is a separate
-native-step regression dashboard; it tracks changes over commits and is not a
-Luna-versus-Amalthea comparison.
+[native-step dashboard](https://vdiego28.github.io/Amalthea.jl/) tracks
+the performance of the native backend across commits.
+
+For standalone Python, [paired local runs](docs/dev/native-port/PORT_LOG.md#2027-01-02--envelope-transforms-and-modal-timings--codex)
+measured 13–16% shorter median solve times for two modal envelope
+workloads compared with the earlier wheel rebuilt on the same host.
+The saved arrays matched exactly. See the
+[comparison procedure](docs/dev/native-port/TESTING.md#local-modal-comparisons)
+for the inputs, controls and timing method.
 
 The focused 2026-08-24 optimization audit on the same Linux Zen 3 host found
 30–48% lower native fixed-step medians and 31–50% lower adaptive-solve medians
 across five affected radial/rotational-Raman/shot-noise fixtures. Per-step
 Julia-visible allocations fell from 16 KB–787 KB to 96 bytes. These are
-pinned-core, ten-sample component results—not a replacement for the complete
-workload benchmark above. Exact commands and JSON interpretation are in
+pinned-core, ten-sample measurements of individual components. For
+commands and guidance on interpreting the JSON reports, see
 [`test/performance_audit/README.md`](test/performance_audit/README.md).
 
 ## Installation
@@ -160,8 +170,7 @@ curl -fsSL https://raw.githubusercontent.com/vdiego28/Amalthea.jl/main/install.s
 
 The normal installation is CPU-only and requires neither CUDA nor an NVIDIA
 GPU. The installer downloads a checksum-verified native library when the
-release contains one, otherwise it compiles from source with Rust 1.85 or
-newer:
+release contains one.
 
 | Platform | Release binary |
 |---|---|
@@ -171,9 +180,10 @@ newer:
 | Windows `x86_64` | Yes |
 | Intel macOS, Windows ARM64, ARM32, musl Linux, other systems | Source build; not release-tested |
 
-Platforms without a release binary build from source and therefore require
-[rustup](https://rustup.rs/). A git checkout or the `main` development branch
-also always builds from source:
+For a source build, install the current stable Rust toolchain using
+[rustup](https://rustup.rs/). The code uses Rust 2024 let chains, which
+require at least Rust 1.88. A git checkout and the `main` development
+branch build from source even on platforms with a release binary.
 
 ```julia
 using Pkg
@@ -215,76 +225,102 @@ fails. Thin LTO is not enabled in production by this runner.
 
 ## Quickstart
 
-To run a simple simulation of ultrafast pulse propagation in a gas-filled hollow capillary fibre, you can use `prop_capillary`. As an example, take a 3-metre length of HCF with 125 μm core radius, filled with 1 bar of helium gas, and driving pulses centred at 800 nm wavelength with 120 μJ of energy and 10 fs duration. We consider a frequency grid which spans from 120 nm to 4 μm and a time window of 1 ps.
+Use `prop_capillary` to simulate a pulse in a gas-filled hollow capillary
+fibre. This example uses a 3 m fibre with a 125 μm core radius and helium
+at 1 bar. The input pulse has 120 μJ of energy and a duration of 10 fs
+at 800 nm. The grid covers 150 nm to 4 μm and a time window of 1 ps.
+
+For this helium example, the default model resolves the carrier and
+uses PPT ionisation. Set `plasma=:ADK` to select ADK. To propagate
+the complex envelope, set `envelope=true` and leave plasma off.
+Both ionisation models require the carrier-resolved field.
+
 ```julia
-julia> using Amalthea
-julia> output = prop_capillary(125e-6, 3, :He, 1; λ0=800e-9, energy=120e-6, τfwhm=10e-15, λlims=(150e-9, 4e-6), trange=1e-12)
+using Amalthea
+
+output = prop_capillary(125e-6, 3, :He, 1;
+    λ0=800e-9, energy=120e-6, τfwhm=10e-15,
+    λlims=(150e-9, 4e-6), trange=1e-12)
+
+size(output["Eω"])  # (4097, 201)
 ```
-The first time you run this code, you will see the precompilation message:
-```julia
-julia> using Amalthea
-[ Info: Precompiling Amalthea [2a0a82e6-4dc7-4219-a2c1-d2369ab6895d]
-```
-This will take some time to complete (and you may see additional precompilation messages for the packages Amalthea depends on), but is only necessary once, unless you update Amalthea.jl or edit the package source code. Since this is using the default options including FFT planning and caching of the PPT ionisation rate, you will also have to wait for those processes to finish. After the simulation finally runs (which for this example should take between 10 seconds and one minute), you will have the results stored in `output`:
-```julia
-julia> output = prop_capillary(125e-6, 3, :He, 1; λ0=800e-9, energy=120e-6, τfwhm=10e-15, λlims=(150e-9, 4e-6), trange=1e-12)
-[...]
-MemoryOutput["simulation_type", "dumps", "meta", "Eω", "grid", "stats", "z"]
-```
-You can access the results by indexing into `output` like a `Dict`, for example for the frequency-domain field `Eω`:
-```julia
-julia> output["Eω"]
-8193×201 Array{Complex{Float64},2}:
-[...]
-```
-The shape of this array is `(Nω x Nz)` where `Nω` is the number of frequency samples and `Nz` is the number of steps that were saved during the propagation. By default, `prop_capillary` will solve the full-field (carrier-resolved) UPPE. In this case, the numerical Fourier transforms are done using `rfft`, so the number of frequency samples is `(Nt/2 + 1)` with `Nt` the number of samples in the time domain.
+
+Allow extra time on the first run for compilation, FFT planning and
+caching the PPT rates. The result stays in memory. Each column of
+`output["Eω"]` holds the complex spectrum at one of the 201 positions
+in `output["z"]`, from 0 to 3 m. The solver chooses its internal steps
+independently. For a carrier-resolved field the real FFT stores
+`Nt ÷ 2 + 1` frequencies, where `Nt = length(output["grid"]["t"])`.
+
+Input shot noise is on by default, so the plotted spectra can vary
+between runs. To repeat the same realisation, load `Random` and pass
+a fresh `rng=MersenneTwister(42)` to each identical call.
 
 ### Multi-mode propagation
-`prop_capillary` accepts many keyword arguments (for a full list see the [documentation](https://vdiego28.github.io/Amalthea.jl/stable/interface.html)) to customise the simulation parameters and input pulse. One of the most important is `modes`, which defines whether mode-averaged or multi-mode propagation is used, and which modes are included. By default, `prop_capillary` considers mode-averaged propagation in the fundamental (HE₁₁) mode of the capillary, which is fast and simple but less accurate, especially at high intensity when self-focusing and photoionisation play important roles in the propagation dynamics.
 
-Mode-averaged propagation is activated using `modes=:HE11` (the default) or replacing the `:HE11` with a different mode designation (for mode-averaged propagation in a different mode). To run the same simulation as above with the first four modes (HE₁₁ to HE₁₄) of the capillary, set `modes` to `4` (this example also uses smaller time and frequency windows to make the simulation run a little faster):
+The default `modes=:HE11` averages the nonlinear response over the
+fundamental mode. For a spatially resolved calculation, use an integer
+mode count. Here `modes=4` includes HE₁₁ through HE₁₄. The shorter
+400 fs time window reduces the cost while keeping the same wavelength
+limits.
+
 ```julia
-julia> prop_capillary(125e-6, 3, :He, 1; λ0=800e-9, modes=4, energy=120e-6, τfwhm=10e-15, trange=400e-15, λlims=(150e-9, 4e-6))
+output_multimode = prop_capillary(125e-6, 3, :He, 1;
+    λ0=800e-9, modes=4, energy=120e-6, τfwhm=10e-15,
+    trange=400e-15, λlims=(150e-9, 4e-6))
+
+size(output_multimode["Eω"])  # (2049, 4, 201)
 ```
-The propagation will take much longer, and the output field `Eω` now has shape `(Nω x Nm x Nz)` with `Nm` the number of modes:
-```julia
-julia> output_multimode["Eω"]
-2049×4×201 Array{Complex{Float64},3}:
-[...]
-```
-**NOTE:** Setting `modes=:HE11` and `modes=1` are **not** equivalent, except if only the Kerr effect is included in the simulation. The former uses mode-averaged propagation (treating all spatial dependence of the nonlinear polarisation the same as the Kerr effect) whereas the latter projects the spatially dependent nonlinear polarisation onto a single mode. This difference is especially important when photoionisation plays a major role.
+
+The dimensions are frequency, mode and saved position. Even `modes=1`
+computes the spatially varying nonlinear polarisation and projects it
+onto HE₁₁. This can give a different result from `modes=:HE11` when
+photoionisation matters. See the [interface guide](https://vdiego28.github.io/Amalthea.jl/stable/interface.html)
+for other mode choices.
 
 ### Plotting results
-More usefully, you can directly plot the propagation results using `Plotting.prop_2D()` (`Plotting` is imported at the same time as `prop_capillary` by the `using Amalthea` statement):
-```julia
-julia> Plotting.prop_2D(output)
-PyPlot.Figure(PyObject <Figure size 2400x800 with 4 Axes>)
-```
-This should show a plot like this:
-![Propagation example 1](assets/readme_modeAvgProp.png)
-You can also display the power spectrum at the input and output (and anywhere in between):
-```julia
-julia> Plotting.spec_1D(output, [0, 1.5, 3]; log10=true)
-PyPlot.Figure(PyObject <Figure size 1700x1000 with 1 Axes>)
-```
-which will show this:
-![Propagation example 2](assets/readme_modeAvgSpec.png)
-`Plotting` functions accept many additional keyword arguments to quickly display relevant information. For example, you can show the bandpass-filtered UV pulse from the simulation using the `bandpass` argument:
-```julia
-julia> Plotting.time_1D(output, [2, 2.5, 3]; trange=(-10e-15, 30e-15), bandpass=(180e-9, 220e-9))
-PyPlot.Figure(PyObject <Figure size 1700x1000 with 1 Axes>)
-```
-![Propagation example 3](assets/readme_modeAvgTime.png)
 
-For multi-mode simulations, the plotting functions will display all modes individually by default. You can display the sum over modes instead using `modes=:sum`:
-```julia
-julia> Plotting.spec_1D(output_multimode; log10=true, modes=:sum)
-PyPlot.Figure(PyObject <Figure size 1700x1000 with 1 Axes>)
-```
-![Propagation example 4](assets/readme_multiModeSpec.png)
-(Compare this to the mode-averaged case above and note the important differences, e.g. the appearance of additional ultraviolet dispersive waves in higher-order modes.)
+Install the optional `PyPlot` package once with `pkg> add PyPlot` in
+your Julia environment. Load it in each plotting session to enable
+Amalthea's plotting methods. Start with the evolution of the spectrum
+and pulse along the fibre.
 
-More plotting functions are available in the [`Plotting`](https://vdiego28.github.io/Amalthea.jl/stable/modules/Plotting.html) module, including for propagation statistics (`Plotting.stats(output)`) and spectrograms (`Plotting.spectrogram()`)
+```julia
+using PyPlot
+Plotting.prop_2D(output)
+```
+
+![Spectrum and pulse along the capillary](assets/readme_modeAvgProp.png)
+
+Compare the spectrum at the input, midpoint and output. The positions
+are in metres.
+
+```julia
+Plotting.spec_1D(output, [0, 1.5, 3]; log10=true)
+```
+
+![Spectra at three positions](assets/readme_modeAvgSpec.png)
+
+To see the ultraviolet pulse in time, select the 180–220 nm band.
+
+```julia
+Plotting.time_1D(output, [2, 2.5, 3];
+    trange=(-10e-15, 30e-15), bandpass=(180e-9, 220e-9))
+```
+
+![Bandpass-filtered ultraviolet pulse](assets/readme_modeAvgTime.png)
+
+For the four-mode result, `modes=:sum` adds the spectral energy
+densities at the output. Omit it to inspect the modes separately.
+
+```julia
+Plotting.spec_1D(output_multimode; log10=true, modes=:sum)
+```
+
+![Output spectrum summed over four modes](assets/readme_multiModeSpec.png)
+
+The [Plotting module](https://vdiego28.github.io/Amalthea.jl/stable/modules/Plotting.html)
+also provides `Plotting.stats` and `Plotting.spectrogram`.
 
 ### Output processing
 The `Processing` module contains many useful functions for more detailed processing and manual plotting, including:
@@ -295,28 +331,62 @@ The `Processing` module contains many useful functions for more detailed process
 - g₁₂ coherence between multiple fields (`Processing.coherence`)
 
 ## GNLSE propagation
-To run a simple simulation of nonlinear pulse propagation in an optical fibre using the generalised nonlinear Schrödinger equation (GNLSE), you can use `prop_gnlse`. As an example, we can model supercontinuum generation in a solid-core photonic crystal fibre for parameters corresponding to the simulations in Fig. 3 of Dudley et. al, RMP 78 1135 (2006).
+
+Use `prop_gnlse` to solve the generalised nonlinear Schrödinger
+equation in an optical fibre. This supercontinuum example uses
+parameters from Fig. 3 of Dudley et al., *Rev. Mod. Phys.* **78**,
+1135 (2006).
+
 ```julia
-julia> using Amalthea
-julia> γ = 0.11
-julia> flength = 15e-2
-julia> βs = [0.0, 0.0, -1.1830e-26, 8.1038e-41, -9.5205e-56,  2.0737e-70, -5.3943e-85,  1.3486e-99, -2.5495e-114,  3.0524e-129, -1.7140e-144]
-julia> output = prop_gnlse(γ, flength, βs; λ0=835e-9, τfwhm=50e-15, power=10e3, pulseshape=:sech, λlims=(400e-9, 2400e-9), trange=12.5e-12)
+using Amalthea
+
+γ = 0.11
+flength = 15e-2
+βs = [0.0, 0.0, -1.1830e-26, 8.1038e-41, -9.5205e-56, 2.0737e-70,
+      -5.3943e-85, 1.3486e-99, -2.5495e-114, 3.0524e-129, -1.7140e-144]
+output = prop_gnlse(γ, flength, βs;
+    λ0=835e-9, τfwhm=50e-15, power=10e3, pulseshape=:sech,
+    λlims=(400e-9, 2400e-9), trange=12.5e-12)
 ```
-After this has run, you can visualise the output, with e.g.
+
+With [PyPlot installed](#plotting-results), display the spectrum
+against wavelength alongside the pulse in time.
+
 ```julia
-julia> Plotting.prop_2D(output, :λ, dBmin=-40.0,  λrange=(400e-9, 1300e-9), trange=(-1e-12, 5e-12))
-PyPlot.Figure(PyObject <Figure size 2400x800 with 4 Axes>)
+using PyPlot
+Plotting.prop_2D(output, :λ; dBmin=-40.0,
+    λrange=(400e-9, 1300e-9), trange=(-1e-12, 5e-12))
 ```
-This should show a plot like this:
+
 ![GNLSE propagation example](assets/readme_gnlse_scg.png)
 
-
 ## Examples
-The [examples folder](examples/) contains complete simulation examples for a variety of scenarios, both for the [simple interface](examples/simple_interface/) and the [low-level interface](examples/low_level_interface). Some of the simple interface examples require the `PyPlot` package to be present, and many of the low-level examples require other packages as well—you can install these by simply typing `] add PyPlot` at the Julia REPL or the equivalent for other packages.
+
+The [simple interface](examples/simple_interface/) and
+[low-level interface](examples/low_level_interface/) directories contain
+complete simulations. Start with a single script. Plotting examples use
+`PyPlot`. The PPT comparison also requires `GSL`. Install the optional
+packages in your Julia environment before running those examples.
+
+To run the full collection from the project root, use
+`julia --project examples/low_level_interface/run_all.jl`. Each example
+runs in a fresh process with temporary data and output paths. The runner
+draws any open figures before reporting success and lists failures at
+the end. Set `MPLBACKEND=Agg` for headless plotting. Full simulations can
+require substantial time, memory and disk space. Run an individual script
+directly to keep its output files.
 
 ## The low-level interface
-At its core, Amalthea.jl is extremely flexible, and the simple interface using `prop_capillary` only exposes part of what it can do. There are lots of examples in the [low-level interface examples folder](examples/low_level_interface). A representative subset of these (covering mode-averaged, modal, GNLSE, Raman, mixture, and step-index propagation) is smoke-tested in CI at a shrunk fibre length — see `test/test_examples_smoke.jl` — but most of the folder is not actively maintained and not guaranteed to run. As a side effect of its flexibility, it is quite easy to make mistakes when using the low-level interface. If you have trouble with this interface, [open an issue](https://github.com/vdiego28/Amalthea.jl/issues/new) with as much detail as possible.
+
+The low-level API lets you construct fields, transforms and operators
+directly. The [automated examples](test/test_examples_smoke.jl) parse each
+script and run ten shortened simulations through the solver. They cover
+mode averages, modal projection, GNLSE, Raman, mixtures and step-index
+fibres. Plot rendering and full-length trajectories are separate checks.
+See the [testing guide](docs/dev/native-port/TESTING.md) and
+[review register](docs/dev/TEST_AUDIT_LOG.md#review-register) for details.
+If an example fails, [open an issue](https://github.com/vdiego28/Amalthea.jl/issues/new)
+with the script, versions, settings and error.
 
 ## Running parameter scans
 Amalthea.jl comes with a built-in interface which allows for the running of single- and multi-dimensional parameter scans with very little additional code. An example can be found in the [examples folder](examples/simple_interface/scan.jl) and more information is available in the [documentation](https://vdiego28.github.io/Amalthea.jl/stable/scans.html).

@@ -64,8 +64,9 @@ def recorded_environment(env):
 
 def preflight_code():
     return r'''
-using Amalthea, Libdl
+using Libdl
 root = realpath(ARGS[1])
+include(joinpath(root, "test", "load_package.jl"))
 @assert realpath(pathof(Amalthea)) == realpath(joinpath(root, "src", "Amalthea.jl")) "Wrong package checkout"
 name = Sys.iswindows() ? "amalthea.dll" : Sys.isapple() ? "libamalthea.dylib" : "libamalthea.so"
 expected = realpath(joinpath(root, "amalthea", "target", "release", name))

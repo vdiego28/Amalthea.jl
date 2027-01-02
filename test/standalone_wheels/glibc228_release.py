@@ -4,6 +4,7 @@ import argparse
 import copy
 import email
 import hashlib
+from importlib.util import find_spec
 import json
 import os
 from pathlib import Path
@@ -23,11 +24,23 @@ import release
 import collect
 from _validation import digest, save_json, verify_oracles
 from wheel_validation import extract_source, source_files
-from pip._vendor.packaging.markers import default_environment
-from pip._vendor.packaging.requirements import Requirement
-from pip._vendor.packaging.specifiers import SpecifierSet
-from pip._vendor.packaging.tags import compatible_tags, cpython_tags
-from pip._vendor.packaging.utils import canonicalize_name, parse_wheel_filename
+# Some minimal build interpreters have only pip's bundled copy. A
+# separately installed packaging takes precedence, including on hosts
+# that can inspect the artifacts without installing pip.
+if find_spec('packaging') is not None:
+    from packaging.markers import default_environment
+    from packaging.requirements import Requirement
+    from packaging.specifiers import SpecifierSet
+    from packaging.tags import compatible_tags, cpython_tags
+    from packaging.utils import canonicalize_name, parse_wheel_filename
+    from packaging.version import Version
+else:
+    from pip._vendor.packaging.markers import default_environment
+    from pip._vendor.packaging.requirements import Requirement
+    from pip._vendor.packaging.specifiers import SpecifierSet
+    from pip._vendor.packaging.tags import compatible_tags, cpython_tags
+    from pip._vendor.packaging.utils import canonicalize_name, parse_wheel_filename
+    from pip._vendor.packaging.version import Version
 
 REVISION = '41227f43c920af50bfa4324766d4f9636340a7b9'
 RUN_ID = 37235178219
@@ -287,13 +300,21 @@ def dependencies(repository, python, output, build_manifest=None):
         published = next(item for item in data['urls'] if item['filename'] == wheel.name)
         require(digest(wheel) == published['digests']['sha256'] and wheel.stat().st_size == published['size'],
                 'dependency differs from PyPI: '+wheel.name)
-        selected[canonicalize_name(name)] = str(pkg_version)
+        name = canonicalize_name(name)
+        require(name not in selected, 'duplicate dependency: '+name)
+        selected[name] = str(pkg_version)
         record = {'filename': wheel.name, 'sha256': digest(wheel), 'pypi_json_url': url,
                   'python': version, 'accepted_tags': sorted(map(str, tags & accepted)), 'elf_objects': []}
         with zipfile.ZipFile(wheel) as archive:
             names = [n for n in archive.namelist() if n.endswith('.dist-info/METADATA')]
             require(len(names) == 1, 'ambiguous dependency metadata')
             metadata = email.message_from_bytes(archive.read(names[0]))
+            dist_names = metadata.get_all('Name', [])
+            versions = metadata.get_all('Version', [])
+            require(len(dist_names) == 1 and canonicalize_name(dist_names[0]) == name,
+                    'dependency name differs from filename: '+wheel.name)
+            require(len(versions) == 1 and Version(versions[0]) == pkg_version,
+                    'dependency version differs from filename: '+wheel.name)
             require(version in SpecifierSet(metadata.get('Requires-Python', '')), 'dependency Python mismatch')
             closure.extend(metadata.get_all('Requires-Dist', []))
             for member in archive.infolist():

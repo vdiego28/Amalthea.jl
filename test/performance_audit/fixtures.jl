@@ -6,6 +6,10 @@ import Random: MersenneTwister
 
 const AUDIT_SIZES = (:small, :medium, :large)
 
+# The native stepper requires a Rust PPT handle. A pure Julia control
+# explicitly disables it before constructing its independent table.
+_ionisation_setting() = "AMALTHEA_USE_RUST_IONISATION" => get(ENV, "AMALTHEA_USE_RUST_IONISATION", "1")
+
 function apply_audit_overrides!(fixture)
     if fixture.geometry === :modal
         if haskey(ENV, "AMALTHEA_AUDIT_MODAL_RTOL")
@@ -76,7 +80,8 @@ function _modeavg_response_fixture(A, id::AbstractString, size::Symbol;
         plasma = feature_enabled && occursin("ppt", id) ? :PPT :
                  feature_enabled && occursin("adk", id) ? :ADK : false
         raman = feature_enabled && id == "modeavg_real_raman_sdo_thg"
-        shotnoise = feature_enabled && occursin("shotnoise", id)
+        # The pinned upstream maps true to the retired modified model.
+        shotnoise = feature_enabled && occursin("shotnoise", id) ? :input : false
         kw = (; λ0, λlims=(150e-9, 4e-6), trange, envelope,
               raman, rotation=false, vibration=raman, plasma, kerr=true,
               shotnoise, energy, τfwhm=30e-15, saveN=2)
@@ -84,7 +89,7 @@ function _modeavg_response_fixture(A, id::AbstractString, size::Symbol;
             radius, flength, gas, pressure; kw..., rng=MersenneTwister(20260811))
         Eω, grid, linop, transform, FT, output = with_logger(NullLogger()) do
             (occursin("ppt", id) || occursin("adk", id)) ?
-                withenv(setup_call, "AMALTHEA_USE_RUST_IONISATION" => "1") : setup_call()
+                withenv(setup_call, _ionisation_setting()) : setup_call()
         end
         return (; id, Eω, grid, linop, transform, FT, output, flength,
                  dt=occursin("adk", id) ? 0.005 : 0.01,
@@ -108,7 +113,7 @@ function _modeavg_response_fixture(A, id::AbstractString, size::Symbol;
     responses = if feature_enabled && (occursin("ppt", id) || occursin("adk", id))
         ionrate = occursin("adk", id) ?
             A.Ionisation.IonRateADK(gas; threshold=true, cycle_average=false) :
-            withenv("AMALTHEA_USE_RUST_IONISATION" => "1") do
+            withenv(_ionisation_setting()) do
                 A.Ionisation.IonRatePPTCached(gas, λ0)
             end
         plasma = A.Nonlinear.PlasmaCumtrapz(
@@ -224,7 +229,7 @@ function _radial_response_fixture(A, id::AbstractString, size::Symbol;
                      grid.to, rr; thg=!occursin("nothg", id))
         (kerr, raman)
     elseif feature_enabled && is_plasma
-        ionrate = withenv("AMALTHEA_USE_RUST_IONISATION" => "1") do
+        ionrate = withenv(_ionisation_setting()) do
             occursin("adk", id) ?
                 A.Ionisation.IonRateADK(gas; threshold=true, cycle_average=false) :
                 A.Ionisation.IonRatePPTCached(gas, λ0)
@@ -240,12 +245,13 @@ function _radial_response_fixture(A, id::AbstractString, size::Symbol;
     normfun = A.NonlinearRHS.const_norm_radial(grid, q, refidx)
     input = A.Fields.GaussGaussField(
         λ0=λ0, τfwhm=τ, energy=energy, w0=w0, propz=-0.1)
-    noise_field = feature_enabled && is_noise ?
-        A.Fields.generate_noise_field(grid; rng=MersenneTwister(20260811), nmodes=nr) : nothing
     Eω, transform, FT = with_logger(NullLogger()) do
-        isnothing(noise_field) ?
-            A.setup(grid, q, densityfun, normfun, responses, input) :
-            A.setup(grid, q, densityfun, normfun, responses, input; noise_field)
+        A.setup(grid, q, densityfun, normfun, responses, input)
+    end
+    if feature_enabled && is_noise
+        noise = A.Fields.generate_noise_field(grid; rng=MersenneTwister(20260811), nmodes=nr)
+        Base.size(noise) == Base.size(Eω) || error("radial input noise shape mismatch")
+        Eω .+= noise
     end
     feature = is_raman ? :raman : is_plasma ? :plasma : is_noise ? :shotnoise : :kerr
     (; id, Eω, grid, linop, transform, FT, output=nothing, flength, dt=0.0005,
@@ -309,13 +315,14 @@ function _modal_response_fixture(A, id::AbstractString, size::Symbol;
     else
         Tuple(A.Capillary.MarcatiliMode(
             radius, gas, pressure;
-            m=i, ϕ=is_vector && feature_enabled ? π / 4 : 0.0)
+            m=i, ϕ=is_vector ? π / 4 : 0.0)
               for i in 1:nmodes)
     end
     density = A.PhysData.density(gas, pressure)
     densityfun(z) = density
-    structural_feature = is_tapered || is_wrapper || is_vector || is_full ||
-                         occursin("general", id)
+    # Rotating a symmetric mode and changing quadrature representation
+    # preserve its physics. Hold them fixed and switch Kerr off as control.
+    structural_feature = is_tapered || is_wrapper || occursin("general", id)
     γ3 = feature_enabled || is_raman || structural_feature ?
           A.PhysData.γ3_gas(gas) : 0.0
     kerr = envelope ? A.Nonlinear.Kerr_env(γ3) : A.Nonlinear.Kerr_field(γ3)
@@ -334,7 +341,7 @@ function _modal_response_fixture(A, id::AbstractString, size::Symbol;
     components = is_vector ? :xy : :y
     mfcn = _spatial_size(size, (500, 2000, 8000))
     Eω, transform, FT = with_logger(NullLogger()) do
-        is_full && feature_enabled ?
+        is_full ?
             A.setup(grid, densityfun, responses, input, modes, components;
                     full=true, mfcn) :
             A.setup(grid, densityfun, responses, input, modes, components;
@@ -408,7 +415,7 @@ function _free_response_fixture(A, id::AbstractString, size::Symbol;
         (kerr, A.Nonlinear.RamanPolarField(
             grid.to, rr; thg=!occursin("nothg", id)))
     elseif feature_enabled && is_plasma
-        ionrate = withenv("AMALTHEA_USE_RUST_IONISATION" => "1") do
+        ionrate = withenv(_ionisation_setting()) do
             occursin("adk", id) ?
                 A.Ionisation.IonRateADK(gas; threshold=true, cycle_average=false) :
                 A.Ionisation.IonRatePPTCached(gas, λ0)

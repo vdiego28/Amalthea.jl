@@ -4,6 +4,7 @@ import CoolProp
 import PhysicalConstants: CODATA2014
 import Unitful: ustrip
 import CSV
+import TOML
 import DelimitedFiles: readdlm
 import Polynomials
 import Amalthea: Maths, Utils
@@ -97,8 +98,10 @@ function register_material!(name::Symbol; B, C, model=:Sellmeier, type=:gas,
     @info "Registered material :$name"
 end
 
+register_material!(name::Symbol, params::NamedTuple) = register_material!(name; params...)
+
 function register_material!(filepath::AbstractString)
-    data = Base.TOML.parsefile(filepath)
+    data = TOML.parsefile(filepath)
     for (name, params) in data
         sym = Symbol(name)
         B   = Float64.(params["B"])
@@ -628,8 +631,10 @@ expansion is used for the refractive index (default is material dependent).
 
 # Examples
 ```jldoctest
-julia> dispersion(2, :BK7, 400e-9) * 1e30 * 1e-3 # convert to fs^2/mm
-122.03632107303108
+julia> using Amalthea
+
+julia> round(PhysData.dispersion(2, :BK7, 400e-9) * 1e27; digits=6) # fs²/mm
+122.036321
 ```
 """
 function dispersion(order, material::Symbol, λ, P=1.0, T=roomtemp; lookup=nothing)

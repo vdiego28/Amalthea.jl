@@ -3,9 +3,9 @@ using TestItems
 @testitem "Capillary" tags=[:physics] begin
 import Test: @test, @testset
 import Amalthea.Modes: hcubature
-import LinearAlgebra: dot
-import Amalthea: Modes, Capillary
-import Amalthea.PhysData: ref_index_fun, ε_0, μ_0
+import Amalthea: Capillary
+include("mode_normalisation.jl")
+import Amalthea.PhysData: ref_index_fun
 import Amalthea.PhysData: wlfreq
 
 @testset "loss" begin
@@ -19,85 +19,31 @@ import Amalthea.PhysData: wlfreq
 end
 
 @testset "normalisation" begin
-    # Copied definitions from Modes.jl to force manual calculation of Aeff and N
-    # these also return the integration error to make comparisons easier
-    function Aeff(m; z=0)
-        em = Modes.absE(m, z=z)
-        dl = Modes.dimlimits(m, z=z)
-        # Numerator
-        function Aeff_num(xs)
-            e = em(xs)
-            dl[1] == :polar ? xs[1]*e^2 : e^2
-        end
-        val, err = hcubature(Aeff_num, dl[2], dl[3])
-        num = val^2
-        numerr = abs(2num*err/val)
-        # Denominator
-        function Aeff_den(xs)
-            e = em(xs)
-            dl[1] == :polar ? xs[1]*e^4 : e^4
-        end
-        den, denerr = hcubature(Aeff_den, dl[2], dl[3])
-        return num / den, num/den*sqrt((numerr/num)^2 + (denerr/den)^2)
-    end
-    function N(m; z=0)
-        f = Modes.field(m, z=z)
-        dl = Modes.dimlimits(m, z=z)
-        function Nfunc(xs)
-            E = f(xs)
-            ret = sqrt(ε_0/μ_0)*dot(E, E)
-            dl[1] == :polar ? xs[1]*ret : ret
-        end
-        val, err = hcubature(Nfunc, dl[2], dl[3])
-        0.5*abs(val), 0.5*err
-    end
-
     a = 125e-6
-    @testset "n = $n" for n = 1:8
-        @testset "m = $m" for m = 1:8
-            # With the exception of HE65 specifically, all of these also pass with rtol=1e-20
-            mode = Capillary.MarcatiliMode(a, :HeB, 1.0, n=n, m=m)
-            Ni, Nerr = N(mode)
-            @test isapprox(Modes.N(mode), Ni, atol=Nerr, rtol=1e-7)
-            aeff, aefferr = Aeff(mode)
-            @test isapprox(Modes.Aeff(mode), aeff, rtol=1e-7, atol=aefferr)
-        end
+    @testset "HE$n$m" for n in 1:8, m in 1:8
+        check_normalisation(Capillary.MarcatiliMode(a, :HeB, 1.0; n, m); rtol=1e-7)
     end
-    m = Capillary.MarcatiliMode(a, :HeB, 1.0, n=0, kind=:TE)
-    @test Modes.N(m) ≈ N(m)[1]
-    @test Modes.Aeff(m) ≈ Aeff(m)[1]
-    m = Capillary.MarcatiliMode(a, :HeB, 1.0, n=0, kind=:TM)
-    @test Modes.N(m) ≈ N(m)[1]
-    @test Modes.Aeff(m) ≈ Aeff(m)[1]
-
-    a0 = a
-    aL = a/2
-    L = 1
-    afun = let a0=a0, aL=aL, L=L
-        afun(z) = a0 + (aL-a0)*z/L
+    @testset "$kind" for kind in (:TE, :TM)
+        check_normalisation(Capillary.MarcatiliMode(a, :HeB, 1.0; n=0, kind))
     end
-    m = Capillary.MarcatiliMode(afun, :HeB, 1, loss=false, model=:full)
-    @test Modes.N(m) ≈ N(m)[1]
-    @test Modes.N(m, z=L/2) ≈ N(m, z=L/2)[1]
-    @test Modes.N(m, z=L) ≈ N(m, z=L)[1]
-    @test Modes.Aeff(m) ≈ Aeff(m)[1]
-    @test Modes.Aeff(m, z=L/2) ≈ Aeff(m, z=L/2)[1]
-    @test Modes.Aeff(m, z=L) ≈ Aeff(m, z=L)[1]
+    radius(z) = a*(1-z/2)
+    taper = Capillary.MarcatiliMode(radius, :HeB, 1; loss=false, model=:full)
+    @testset "taper at $z" for z in (0.0, 0.5, 1.0)
+        check_normalisation(taper; z)
+        @test Modes.N(taper; z) ≈ Modes.N(taper)*(radius(z)/a)^2
+        @test Modes.Aeff(taper; z) ≈ Modes.Aeff(taper)*(radius(z)/a)^2
+    end
 end
 
-
 @testset "β, α" begin
-    a = 125e-6
-    m = Capillary.MarcatiliMode(a, :HeB, 1.0, model=:reduced)
-    λ = 1e-9 .* collect(range(70, stop=7300, length=128))
-    ω = wlfreq.(λ)
-    @test all(isfinite.(Capillary.β.(m, ω)))
-    @test all(isreal.(Capillary.β.(m, ω)))
-    @test all(isreal.(Capillary.β.(Capillary.MarcatiliMode(a, :HeB, 1.0, model=:reduced), ω)))
-    @test all(isreal.(Capillary.β.(Capillary.MarcatiliMode(a, :HeB, 10.0, model=:reduced), ω)))
-    @test all(isreal.(Capillary.β.(Capillary.MarcatiliMode(a, :HeB, 50.0, model=:reduced), ω)))
-    @test all(isfinite.(Capillary.α.(m, ω)))
-    @test all(isreal.(Capillary.α.(m, ω)))
+    ω = wlfreq.(range(70e-9, 7300e-9; length=128))
+    @testset "$pressure bar" for pressure in (1.0, 10.0, 50.0)
+        mode = Capillary.MarcatiliMode(125e-6, :HeB, pressure; model=:reduced)
+        for values in (Capillary.β.(mode, ω), Capillary.α.(mode, ω))
+            @test all(isfinite, values) && all(isreal, values)
+            @test any(!iszero, values)
+        end
+    end
 end
 
 @testset "ZDW/Aeff" begin
@@ -154,14 +100,25 @@ end
     components = :xy
     xs = (10e-6, π/7)
     ts = Modes.ToSpace(ms, components=components)
-    Emω = Array{ComplexF64,2}(undef, 8192, 2)
-    fill!(Emω, 0.3+0.5im)
-    Erω1 = Modes.to_space(Emω, xs, ts)
-    Erω! = copy(Erω1)
-    Modes.to_space!(Erω!, Emω, xs, ts)
-    Erω2 = Modes.to_space(Emω, xs, ms, components=components)
-    @test all(Erω2 .== Erω!)
-    @test all(Erω1 .== Erω!)
+    # Distinct modal amplitudes and a sentinel catch swapped columns or a
+    # no-op in-place implementation. The reference is the explicit mode sum.
+    Emω = [complex(i/8192, -j) for i in 1:8192, j in 1:2]
+    expected = [sum(Emω[i,j]*Modes.field(ms[j], xs)[pol]/sqrt(Modes.N(ms[j]))
+                    for j in 1:2) for i in axes(Emω, 1), pol in 1:2]
+    Erω = fill(complex(NaN, NaN), size(expected))
+    Modes.to_space!(Erω, Emω, xs, ts)
+    @test Erω ≈ expected rtol=1e-14
+    @test Modes.to_space(Emω, xs, ts) == Erω
+    @test Modes.to_space(Emω, xs, ms; components) == Erω
+    for (i, component) in enumerate((:x, :y))
+        @test Modes.to_space(Emω, xs, ms; components=component) ≈ expected[:, i:i] rtol=1e-14
+    end
+    Modes.to_space!(Erω, Emω, (125e-6, 0), ts)
+    @test all(iszero, Erω)
+    @test_throws "polar coordinate r" Modes.to_space!(Erω, Emω, (-1e-6, 0), ts)
+    @test_throws "number of modes" Modes.to_space!(Erω, Emω[:, 1:1], xs, ts)
+    @test_throws "number of output fields" Modes.to_space!(Erω[:, 1:1], Emω, xs, ts)
+    @test_throws "not recognised" Modes.ToSpace(ms; components=:unknown)
 end
 
 @testset "negative numbers" begin

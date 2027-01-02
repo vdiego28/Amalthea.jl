@@ -2,7 +2,7 @@
 
 These tests boot real Julia via juliacall, load the actual Amalthea
 package, and call into the real Rust-accelerated backend -- unlike the
-rest of python/tests/, which mock get_julia() entirely (see conftest.py).
+unit tests, which replace the Julia boundary (see conftest.py).
 
 They are skip-guarded, not hard failures, when the prerequisites aren't
 available: `cargo build --release` in amalthea/ has not been run, or
@@ -26,15 +26,14 @@ pytestmark = pytest.mark.integration
 _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 
-def _rust_lib_missing():
+def _rust_lib_path():
     if sys.platform == "darwin":
         name = "libamalthea.dylib"
     elif os.name == "nt":
         name = "amalthea.dll"
     else:
         name = "libamalthea.so"
-    lib = os.path.join(_REPO_ROOT, "amalthea", "target", "release", name)
-    return not os.path.isfile(lib)
+    return os.path.join(_REPO_ROOT, "amalthea", "target", "release", name)
 
 
 def _unavailable(reason):
@@ -66,47 +65,69 @@ def _unavailable(reason):
 
 @pytest.fixture(scope="module")
 def real_amalthea():
-    if _rust_lib_missing():
+    if not os.path.isfile(_rust_lib_path()):
         _unavailable(
             "Rust shared library not built; run `cargo build --release` "
             "in amalthea/ first."
         )
     try:
         import amalthea
-        amalthea.get_julia()
+        jl, _ = amalthea.get_julia()
     except Exception as e:
         _unavailable(
             f"Could not boot Julia/Amalthea: {e!r}. See python/README.md's "
             "Install section."
         )
-    import amalthea
+    assert os.path.samefile(jl.seval("pathof(Amalthea)"), os.path.join(_REPO_ROOT, "src", "Amalthea.jl"))
+    assert os.path.samefile(jl.seval("Amalthea.RK45._LIBAMALTHEA_RK45"), _rust_lib_path())
     return amalthea
 
 
-def test_prop_capillary_real(real_amalthea):
-    out = real_amalthea.prop_capillary(
+@pytest.fixture(autouse=True)
+def native_backend(real_amalthea, monkeypatch):
+    monkeypatch.setenv("AMALTHEA_USE_RUST_NATIVE", "1")
+    monkeypatch.setenv("AMALTHEA_NATIVE_GPU", "off")
+    jl, _ = real_amalthea.get_julia()
+    jl.seval("Amalthea.RK45._LAST_STEPPER_TYPE[] = nothing")
+
+
+def assert_trajectory(api, out):
+    jl, _ = api.get_julia()
+    assert jl.seval("Amalthea.RK45._LAST_STEPPER_TYPE[] <: Amalthea.RK45.RustNativeStepper")
+    assert "Eω" in out
+    field = out["Eω"]
+    assert isinstance(field, np.ndarray)
+    assert field.ndim == 2 and field.shape[1] == 5
+    assert field.dtype == np.complex128
+    assert np.isfinite(field).all()
+    initial = np.linalg.norm(field[:, 0])
+    assert initial > 0
+    assert np.linalg.norm(field[:, -1] - field[:, 0]) > 1e-8 * initial
+    np.testing.assert_allclose(out["z"], np.linspace(0, 0.001, 5), rtol=0, atol=1e-12)
+    return field
+
+
+def capillary(api, **kwargs):
+    return api.prop_capillary(
         75e-6, 0.001, "Ne", 1.5,
         trange=1e-12, lambda_lims=(150e-9, 4e-6),
         lambda0=800e-9, tfwhm=6e-15, energy=100e-6,
-        saveN=5,
+        shotnoise=False, saveN=5, **kwargs,
     )
 
+
+def test_prop_capillary_real(real_amalthea):
+    out = capillary(real_amalthea)
     expected_keys = {
         "simulation_type", "meta", "Eω", "prop_capillary_args", "grid",
         "stats", "z",
     }
     assert expected_keys <= set(out.keys())
 
-    Eω = out["Eω"]
-    assert Eω.shape == (4097, 5)
-    assert Eω.dtype == np.complex128
-
-    z = out["z"]
-    np.testing.assert_allclose(z, np.linspace(0, 0.001, 5), atol=1e-12)
-
+    field = assert_trajectory(real_amalthea, out)
+    assert field.shape == (4097, 5)
     meta = out["meta"]
     assert "git_commit" in meta.keys()
-    assert "Eω" in out
 
 
 def test_prop_gnlse_real(real_amalthea):
@@ -119,32 +140,30 @@ def test_prop_gnlse_real(real_amalthea):
         lambda_lims=(450e-9, 2000e-9), trange=4e-12,
         raman=True, shock=True, shotnoise=False, saveN=5,
     )
-    assert "Eω" in out
-    Eω = out["Eω"]
-    assert Eω.ndim == 2
-    assert Eω.shape[1] == 5
+    assert_trajectory(real_amalthea, out)
 
 
 def test_prop_capillary_invalid_gas_raises(real_amalthea):
     from juliacall import JuliaError
-    with pytest.raises(JuliaError):
+    with pytest.raises(JuliaError, match=r"Unknown (?:gas|material) NotARealGas"):
         real_amalthea.prop_capillary(
             75e-6, 0.001, "NotARealGas", 1.5,
+            trange=1e-12, lambda_lims=(150e-9, 4e-6),
             lambda0=800e-9, tfwhm=6e-15, energy=100e-6,
         )
 
 
 def test_prop_capillary_hdf5_output(real_amalthea, tmp_path):
     fpath = str(tmp_path / "out.h5")
-    out = real_amalthea.prop_capillary(
-        75e-6, 0.001, "Ne", 1.5,
-        trange=1e-12, lambda_lims=(150e-9, 4e-6),
-        lambda0=800e-9, tfwhm=6e-15, energy=100e-6,
-        saveN=5, filepath=fpath,
-    )
+    out = capillary(real_amalthea, filepath=fpath)
     assert os.path.isfile(fpath)
-    assert "Eω" in out
-    assert out["Eω"].shape[1] == 5
+    field = assert_trajectory(real_amalthea, out)
+    assert field.shape == (4097, 5)
+    from juliacall import Main as jl
+    reopened = real_amalthea.LunaOutput(jl.Amalthea.Output.HDF5Output(fpath))
+    np.testing.assert_array_equal(reopened["Eω"], field)
+    reference = capillary(real_amalthea)["Eω"]
+    assert np.linalg.norm(field - reference) < 1e-6 * np.linalg.norm(reference)
     # Exercises LunaOutput.keys()'s HDF5Output branch, which re-opens the
     # file read-only -- otherwise uncovered anywhere in the test suite.
     assert "Eω" in out.keys()

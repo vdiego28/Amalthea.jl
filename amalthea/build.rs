@@ -169,98 +169,161 @@ fn write_dummy_ptx(dest_path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_directory::TestDirectory;
 
-    fn test_ptx_path(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "amalthea-build-rs-{name}-{}-{}.ptx",
-            std::process::id(),
-            line!()
-        ))
+    const REAL: &str =
+        ".version 8.0\n.target sm_80\n.address_size 64\n.visible .entry kernel() {}\n";
+    const DUMMY: &str = "// DUMMY PTX\n";
+
+    // A concurrent spawn can inherit a writable descriptor for a script
+    // until exec, causing ETXTBSY even with separate directories. Hold
+    // this across script creation and every spawn in this test binary.
+    fn lock_compiler_fixture() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|err| err.into_inner())
+    }
+
+    // A missing executable cannot distinguish "never invoked" from
+    // "tried, failed, then fell back". Record an observable invocation.
+    fn compiler(directory: &Path) -> PathBuf {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = directory.join("nvcc");
+            fs::write(
+                &path,
+                r#"#!/bin/sh
+set -eu
+test "$1" = "--ptx"
+test "$2" = "-I"
+test "$4" = "src/kernels.cu"
+test "$5" = "-o"
+echo invoked > "$3/invoked"
+if test -f "$3/source"; then cp "$3/source" "$6"; fi
+"#,
+            )
+            .unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            path
+        }
+        #[cfg(windows)]
+        {
+            let path = directory.join("nvcc.cmd");
+            fs::write(
+                &path,
+                "@echo off\r\necho invoked > \"%~3\\invoked\"\r\nif exist \"%~3\\source\" copy /y \"%~3\\source\" \"%~6\" >nul\r\nexit /b 0\r\n",
+            )
+            .unwrap();
+            path
+        }
     }
 
     #[test]
     fn cpu_only_build_writes_dummy_ptx_without_nvcc() {
-        let dest_path = test_ptx_path("cpu-fallback");
-        let _ = std::fs::remove_file(&dest_path);
-
-        compile_or_fallback(None, &dest_path, false).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(&dest_path).unwrap(),
-            "// DUMMY PTX\n"
-        );
-        assert!(!is_real_ptx(&dest_path));
-
-        std::fs::remove_file(dest_path).unwrap();
+        let directory = TestDirectory::new();
+        let dest = directory.0.join("kernels.ptx");
+        fs::write(&dest, REAL).unwrap();
+        configure_cuda(CudaBuildMode::Auto, None, &dest).unwrap();
+        assert_eq!(fs::read_to_string(&dest).unwrap(), DUMMY);
+        assert!(!is_real_ptx(&dest));
     }
 
     #[test]
     fn explicit_off_never_invokes_configured_nvcc() {
-        let dest_path = test_ptx_path("explicit-off");
-        let _ = std::fs::remove_file(&dest_path);
+        let _guard = lock_compiler_fixture();
+        let directory = TestDirectory::new();
+        let dest = directory.0.join("kernels.ptx");
+        let marker = directory.0.join("invoked");
+        let nvcc = compiler(&directory.0);
+        fs::write(directory.0.join("source"), REAL).unwrap();
+        configure_cuda(CudaBuildMode::Required, Some(&nvcc), &dest).unwrap();
+        assert!(marker.is_file());
+        assert_eq!(fs::read_to_string(&dest).unwrap(), REAL);
+        fs::remove_file(&marker).unwrap();
+        configure_cuda(CudaBuildMode::Off, Some(&nvcc), &dest).unwrap();
+        assert!(!marker.exists());
+        assert_eq!(fs::read_to_string(dest).unwrap(), DUMMY);
+    }
 
-        configure_cuda(
-            CudaBuildMode::Off,
-            Some(Path::new("/definitely/not/a/real/nvcc")),
-            &dest_path,
-        )
-        .unwrap();
-        assert_eq!(
-            std::fs::read_to_string(&dest_path).unwrap(),
-            "// DUMMY PTX\n"
-        );
-
-        std::fs::remove_file(dest_path).unwrap();
+    #[test]
+    fn compiler_success_without_output_cannot_reuse_stale_ptx() {
+        let _guard = lock_compiler_fixture();
+        let directory = TestDirectory::new();
+        let dest = directory.0.join("kernels.ptx");
+        let nvcc = compiler(&directory.0);
+        fs::write(&dest, REAL).unwrap();
+        let error = configure_cuda(CudaBuildMode::Required, Some(&nvcc), &dest).unwrap_err();
+        assert!(error.contains("nvcc reported success"), "{error}");
+        assert!(!dest.exists());
+        let marker = directory.0.join("invoked");
+        fs::remove_file(&marker).unwrap();
+        fs::write(&dest, REAL).unwrap();
+        configure_cuda(CudaBuildMode::Auto, Some(&nvcc), &dest).unwrap();
+        assert!(marker.is_file());
+        assert_eq!(fs::read_to_string(dest).unwrap(), DUMMY);
     }
 
     #[test]
     fn cuda_build_mode_has_explicit_policy_and_strict_test_precedence() {
-        assert_eq!(cuda_build_mode(None, false).unwrap(), CudaBuildMode::Auto);
-        assert_eq!(
-            cuda_build_mode(Some("off"), false).unwrap(),
-            CudaBuildMode::Off
-        );
-        assert_eq!(
-            cuda_build_mode(Some("AUTO"), false).unwrap(),
-            CudaBuildMode::Auto
-        );
-        assert_eq!(
-            cuda_build_mode(Some(" required "), false).unwrap(),
-            CudaBuildMode::Required
-        );
-        assert_eq!(
-            cuda_build_mode(Some("off"), true).unwrap(),
-            CudaBuildMode::Required
-        );
-        assert!(
-            cuda_build_mode(Some("maybe"), false)
-                .unwrap_err()
-                .contains("expected off, auto, or required")
-        );
+        for (value, expected) in [
+            (None, CudaBuildMode::Auto),
+            (Some("off"), CudaBuildMode::Off),
+            (Some("AUTO"), CudaBuildMode::Auto),
+            (Some(" required "), CudaBuildMode::Required),
+        ] {
+            assert_eq!(cuda_build_mode(value, false).unwrap(), expected);
+            assert_eq!(
+                cuda_build_mode(value, true).unwrap(),
+                CudaBuildMode::Required
+            );
+        }
+        for value in ["", "maybe"] {
+            let error = cuda_build_mode(Some(value), false).unwrap_err();
+            assert!(error.contains("expected off, auto, or required"), "{error}");
+        }
     }
 
     #[test]
     fn strict_cuda_build_rejects_missing_nvcc() {
-        let dest_path = test_ptx_path("strict-missing-nvcc");
-        let _ = std::fs::remove_file(&dest_path);
-
-        let error = compile_or_fallback(None, &dest_path, true).unwrap_err();
-        assert!(error.contains("CUDA support is required"));
-        assert!(!dest_path.exists());
+        let _guard = lock_compiler_fixture();
+        let directory = TestDirectory::new();
+        let dest = directory.0.join("kernels.ptx");
+        let absent = directory.0.join("missing-nvcc");
+        for (compiler, expected) in [
+            (None, "compiler not found"),
+            (Some(absent.as_path()), "failed to invoke nvcc"),
+        ] {
+            let error = configure_cuda(CudaBuildMode::Required, compiler, &dest).unwrap_err();
+            assert!(error.contains("CUDA support is required"), "{error}");
+            assert!(error.contains(expected), "{error}");
+            assert!(!dest.exists());
+        }
     }
 
     #[test]
     fn real_ptx_requires_nvcc_output_markers() {
-        let dest_path = test_ptx_path("ptx-markers");
-        std::fs::write(
-            &dest_path,
-            ".version 8.0\n.target sm_80\n.address_size 64\n.visible .entry kernel() {}\n",
-        )
-        .unwrap();
-        assert!(is_real_ptx(&dest_path));
+        let directory = TestDirectory::new();
+        let dest = directory.0.join("kernels.ptx");
+        fs::write(&dest, REAL).unwrap();
+        assert!(is_real_ptx(&dest));
+        for marker in [".version", ".target", ".address_size", ".visible .entry"] {
+            fs::write(&dest, REAL.replace(marker, "")).unwrap();
+            assert!(!is_real_ptx(&dest), "accepted PTX without {marker}");
+        }
+    }
 
-        std::fs::write(&dest_path, "// DUMMY PTX\n").unwrap();
-        assert!(!is_real_ptx(&dest_path));
-
-        std::fs::remove_file(dest_path).unwrap();
+    #[test]
+    fn generated_raman_limits_agree_in_both_languages() {
+        let directory = TestDirectory::new();
+        write_cuda_raman_limits(&directory.0).unwrap();
+        let read = |name: &str| fs::read_to_string(directory.0.join(name)).unwrap();
+        assert_eq!(
+            read("cuda_raman_limits.h"),
+            "#define AMALTHEA_CUDA_RAMAN_MAX_OSCILLATORS 64\n"
+        );
+        assert_eq!(
+            read("cuda_raman_limits.rs"),
+            "pub const CUDA_RAMAN_MAX_OSCILLATORS: usize = 64;\n"
+        );
     }
 }

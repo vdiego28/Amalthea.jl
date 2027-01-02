@@ -14,30 +14,70 @@ sys.path.insert(0,str(ROOT/'python-native/tools'))
 from _validation import cpu_environment,digest,run,save_json,utcnow
 
 
+def finite_number(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def validate_topology(topology):
+    if topology.get("correct") is not True:
+        raise ValueError("modal/scan topology failed")
+    modal = topology.get("modal_by_threads", {})
+    if set(modal) != {"modal_t1", "modal_t2", "modal_t4"}:
+        raise ValueError("missing or unexpected modal run")
+    for threads in (1, 2, 4):
+        record = modal[f"modal_t{threads}"]
+        elapsed = record.get("elapsed_seconds")
+        if (record.get("kind") != "modal" or record.get("exact") is not True
+                or type(record.get("threads")) is not int or record["threads"] != threads
+                or record.get("threaded_enabled") is not (threads > 1)
+                or type(record.get("points")) is not int or record["points"] != 65
+                or not finite_number(elapsed) or elapsed <= 0):
+            raise ValueError(f"invalid {threads}-thread modal run")
+    scan = topology.get("scan", {})
+    if (scan.get("kind") != "scan"
+            or any(scan.get(key) is not True for key in ("exact_once", "worker_threads_ok", "cleanup_ok"))
+            or not finite_number(scan.get("elapsed_seconds")) or scan["elapsed_seconds"] <= 0):
+        raise ValueError("scan dispatch or cleanup failed")
+    for key, record in (("modal_seconds", modal["modal_t4"]), ("scan_seconds", scan)):
+        if not finite_number(topology.get(key)) or topology[key] != record["elapsed_seconds"]:
+            raise ValueError(f"{key} disagrees with the measured duration")
+
+
 def validate(data):
-    if data.get('dry_run') is not False or data.get('host',{}).get('system')!='Darwin' or data['host'].get('machine')!='arm64':
-        raise ValueError('actual native Apple Silicon results are required')
-    levers=data.get('levers',{})
-    for name in ('neon_raman','configured_blas_qdht'):
-        lever=levers.get(name,{})
-        if lever.get('correct') is not True:raise ValueError(f'{name} correctness failed or missing')
-        for key in ('relative_error','max_thread_relative_error','max_cross_build_relative_error'):
-            error=lever[key]
-            if not math.isfinite(error) or not 0<=error<=1e-6:raise ValueError(f'{name} invalid {key}')
-        for build in ('portable','native'):
-            rows=lever[build+'_threads']
-            if sorted(row['threads'] for row in rows)!=[1,2,4]:raise ValueError('incomplete thread series')
+    host = data.get("host", {})
+    if (data.get("dry_run") is not False or host.get("system") != "Darwin"
+            or host.get("machine") != "arm64"):
+        raise ValueError("actual native Apple Silicon results are required")
+    levers = data.get("levers", {})
+    for name in ("neon_raman", "configured_blas_qdht"):
+        lever = levers.get(name, {})
+        if lever.get("correct") is not True:
+            raise ValueError(f"{name} correctness failed or missing")
+        paired = {}
+        thread_errors = []
+        for build in ("portable", "native"):
+            rows = lever.get(build + "_threads", [])
+            threads = [row.get("threads") for row in rows]
+            if any(type(t) is not int for t in threads) or sorted(threads) != [1, 2, 4]:
+                raise ValueError("incomplete thread series")
             for row in rows:
-                if not math.isfinite(row['seconds']) or row['seconds']<=0:raise ValueError('invalid timing')
-                for key in ('thread_relative_error','cross_build_relative_error'):
-                    if not math.isfinite(row[key]) or not 0<=row[key]<=1e-6:raise ValueError('thread/build field check failed')
-    topology=levers.get('process_thread_topology',{})
-    if topology.get('correct') is not True:raise ValueError('modal/scan topology failed')
-    for threads in (1,2,4):
-        if topology['modal_by_threads'][f'modal_t{threads}'].get('exact') is not True:
-            raise ValueError('modal thread identity failed')
-    return {'status':'passed','scope':'native Apple diagnostic; no LTO promotion',
-            'levers':list(levers),'lto_recommendation':data['lto_recommendation']}
+                if not finite_number(row.get("seconds")) or row["seconds"] <= 0:
+                    raise ValueError("invalid timing")
+                for key in ("thread_relative_error", "cross_build_relative_error"):
+                    if not finite_number(row.get(key)) or not 0 <= row[key] <= 1e-6:
+                        raise ValueError("thread/build field check failed")
+                thread_errors.append(row["thread_relative_error"])
+                cross = row["cross_build_relative_error"]
+                if paired.setdefault(row["threads"], cross) != cross:
+                    raise ValueError("mismatched cross-build comparison")
+        expected = {"relative_error": paired[4], "max_thread_relative_error": max(thread_errors),
+                    "max_cross_build_relative_error": max(paired.values())}
+        for key, value in expected.items():
+            if not finite_number(lever.get(key)) or lever[key] != value:
+                raise ValueError(f"{name} invalid {key}")
+    validate_topology(levers.get("process_thread_topology", {}))
+    return {"status": "passed", "scope": "native Apple diagnostic; no LTO promotion",
+            "levers": list(levers), "lto_recommendation": data["lto_recommendation"]}
 
 
 def main():

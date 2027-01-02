@@ -4,7 +4,7 @@ using TestItems
 import Test: @test, @testset, @test_throws
 import Amalthea: Maths, Grid, Fields
 import Amalthea.Modes: hquadrature
-import Random: seed!
+import Random: MersenneTwister, shuffle
 import FFTW
 
 @testset "Spline query history" begin
@@ -19,11 +19,19 @@ import FFTW
         # The independent Dierckx evaluator has no FastFinder history.
         @test isapprox(spline.(history), spline.rspl.(history), rtol=1e-13)
     end
+    # A failed dispersion search can query NaN before the next valid
+    # wavelength. Cover both a fresh lookup and a populated cache.
+    finder = Maths.FastFinder(knots)
+    for q in (NaN, .1, NaN, .11, prevfloat(BigFloat(knots[4])), knots[4])
+        @test finder(q) == clamp(searchsortedlast(knots, q) + 1, 2, length(knots))
+    end
     # Capillary construction probes the cladding at 2.5e15 before the first query.
     import Amalthea: Capillary, PhysData
     mode = Capillary.MarcatiliMode(80e-6, :He, 2.1)
     ω = PhysData.wlfreq(300e-9)
     @test isapprox(mode.cladn(ω; z=0), PhysData.ref_index(:SiO2, 300e-9), rtol=1e-13)
+    @test isnan(mode.cladn(NaN; z=0))
+    @test mode.cladn(PhysData.wlfreq(800e-9); z=0) ≈ PhysData.ref_index(:SiO2, 800e-9) rtol=1e-13
 end
 
 @testset "Derivatives" begin
@@ -43,13 +51,14 @@ end
     @test isapprox(Maths.derivative(x -> exp.(2x), 1, 2), 4*exp(2))
     @test isapprox(Maths.derivative(x -> exp.(-x.^2), 0, 1), 0, atol=1e-14)
 
+end
+
 @testset "level_xings error paths" begin
     x = collect(range(-1, stop=1, length=100))
     y = Maths.gauss.(x, fwhm=0.2)
 
-    @test_throws ErrorException Maths.level_xings(x, y; minmax=:invalid)
-    @test_throws ErrorException Maths.level_xings(x, y; method=:invalid)
-end
+    @test_throws "minmax has to be :min or :max" Maths.level_xings(x, y; minmax=:invalid)
+    @test_throws "Unknown FWHM method invalid" Maths.level_xings(x, y; method=:invalid)
 end
 
 @testset "Moments" begin
@@ -92,6 +101,7 @@ end
     @test all(out .≈ EtA)
 
     # DC and (for even lengths) Nyquist are neither doubled nor discarded.
+    @test Maths.hilbert(fill(2.0, 8)) ≈ fill(2.0, 8)
     Et_nyquist = (-1.0).^(0:7)
     EtA_nyquist = Maths.hilbert(Et_nyquist)
     @test real(EtA_nyquist) ≈ Et_nyquist
@@ -120,8 +130,9 @@ end
     @test all(isapprox.(Etco[1:4:end], Etc, rtol=1e-6))
 
     t_nyquist = collect(0.0:7.0)
-    Et_nyquist = (-1.0).^(0:7)
-    _, Eto_nyquist = Maths.oversample(t_nyquist, Et_nyquist, factor=4)
+    to, Eto_nyquist = Maths.oversample(t_nyquist, Et_nyquist, factor=4)
+    @test to ≈ 0:0.25:7.75
+    @test Eto_nyquist ≈ cospi.(to) atol=1e-14
     @test Eto_nyquist[1:4:end] ≈ Et_nyquist atol=1e-14
 end
 
@@ -167,6 +178,10 @@ end
     @test all(pl[x .< -5] .== 0)
     @test all(pl[-4 .< x .< 7] .== 1)
     @test all(pl[8 .< x] .== 0)
+    @test issorted(pl[-5 .<= x .<= -4])
+    @test issorted(pl[7 .<= x .<= 8]; rev=true)
+    edges = [-5., -4.5, -4., 7., 7.5, 8.]
+    @test Maths.planck_taper(edges, -5, -4, 7, 8) ≈ [0, 0.5, 1, 1, 0.5, 0]
 end
 
 @testset "fwhm" begin
@@ -196,8 +211,8 @@ end
     for (idx, fwi) in enumerate(fw)
         y[:, idx] .= Maths.gauss.(x; fwhm=fwi)
     end
-    @test all([isapprox(f, fwi; rtol=1e-4) for (f, fwi) in zip(Maths.fwhm(x, y; dim=1), fw)])
-    @test all([isapprox(f, fwi; rtol=1e-4) for (f, fwi) in zip(Maths.fwhm(x, y'; dim=2), fw)])
+    @test all(isapprox.(vec(Maths.fwhm(x, y; dim=1)), fw; rtol=1e-4))
+    @test all(isapprox.(vec(Maths.fwhm(x, y'; dim=2)), fw; rtol=1e-4))
 
     hw = 1
     f(x) = Maths.gauss.(x, fwhm=2*hw)
@@ -207,9 +222,9 @@ end
     # Test that FWHM max still works with noise-burst pulses
     x = collect(range(-0.5, stop=1.5, length=2^14))
     y = zero(x)
-    seed!(123)
+    rng = MersenneTwister(123)
     for i = 1:10000
-        y .+= rand()*Maths.gauss.(x, x0=rand(), fwhm=rand()/1000)
+        y .+= rand(rng)*Maths.gauss.(x, x0=rand(rng), fwhm=rand(rng)/1000)
     end
     m = 1.1*maximum(y)
     y .+= m*Maths.gauss.(x, x0=-0.05, fwhm=0.05)
@@ -219,7 +234,7 @@ end
 end
 
 @testset "CSpline" begin
-    import Random: shuffle
+    rng = MersenneTwister(791)
     x = range(0.0, 2π, length=100)
     y = sin.(x)
     spl = Maths.CSpline(x, y);
@@ -228,7 +243,7 @@ end
                 findfirst(x -> x>x0, spl.x)
     ff = Maths.FastFinder(x)
     @test_throws "Input array for FastFinder must be sorted in ascending order." Maths.FastFinder(x[end:-1:1])
-    @test_throws "Input array for FastFinder must be sorted in ascending order." Maths.FastFinder(shuffle(x))
+    @test_throws "Input array for FastFinder must be sorted in ascending order." Maths.FastFinder(shuffle(rng, x))
     @test_throws "Entries in input array for FastFinder must be unique." Maths.FastFinder(vcat(x[1], x))
     @test all(abs.(spl.(x) .- y) .< 5e-18)
     x2 = range(0.0, 2π, length=300)
@@ -240,16 +255,16 @@ end
     @test idcs_ff == idcs_slow
     @test idcs_ff_bw == idcs_slow[end:-1:1]
     for i = 1:10
-        x2r = shuffle(x2)
+        x2r = shuffle(rng, x2)
         @test ff.(x2r) == fslow.(x2r)
     end
     # Create new FastFinder, immediately index backwards - does this still work?
     ff = Maths.FastFinder(x)
     @test ff.(x2[end:-1:1]) == idcs_slow[end:-1:1]
     # Accuracy
-    @test maximum(spl.(x2) - sin.(x2)) < 5e-8
+    @test maximum(abs, spl.(x2) - sin.(x2)) < 5e-8
     @test abs(Maths.derivative(spl, 1.3, 1) - cos(1.3)) < 1.7e-7
-    @test maximum(cos.(x2) - Maths.derivative.(spl, x2, 1)) < 2.1e-6
+    @test maximum(abs, cos.(x2) - Maths.derivative.(spl, x2, 1)) < 2.1e-6
     # Extrapolation
     ff = Maths.FastFinder(x)
     x3 = range(-0.5, 2π+0.5, length=200)
@@ -266,15 +281,23 @@ end
     spl = Maths.BSpline(x, y)
     @test all(abs.(spl.(x) .- y) .< 3.5e-16)
     x2 = range(0.0, 2π, length=300)
-    @test maximum(spl.(x2) - sin.(x2)) < 5e-8
+    @test maximum(abs, spl.(x2) - sin.(x2)) < 5e-8
+    # The cubic B-spline overshoots the slope at the two endpoints.
+    # Retain the positive signed limit and bound both tails.
+    function check_slope(values)
+        errors = cos.(x2) .- values
+        @test maximum(errors) < 2.1e-6
+        @test minimum(errors) > -3e-6
+        @test maximum(abs, errors[2:end-1]) < 2.1e-6
+    end
     # these use the actual spline derivative
     @test abs(Maths.derivative(spl, 1.3, 1) - cos(1.3)) < 1.7e-7
-    @test maximum(cos.(x2) - Maths.derivative.(spl, x2, 1)) < 2.1e-6
+    check_slope(Maths.derivative.(spl, x2, 1))
     # test second derivative
-    @test maximum(-sin.(x2) - Maths.derivative.(spl, x2, 2)) < 2.0e-4
+    @test maximum(abs, -sin.(x2) - Maths.derivative.(spl, x2, 2)) < 2.0e-4
     # test direct finite differences
     @test abs(invoke(Maths.derivative, Tuple{Any,Any,Integer}, spl, 1.3, 1) - cos(1.3)) < 1.7e-7
-    @test maximum(cos.(x2) .- invoke.(Maths.derivative, Tuple{Any,Any,Integer}, spl, x2, 1)) < 2.1e-6
+    check_slope(invoke.(Maths.derivative, Tuple{Any,Any,Integer}, spl, x2, 1))
     # test roots
     yr = x.^2 .- 1.0
     splr = Maths.BSpline(x, yr)
@@ -287,6 +310,18 @@ end
     @test maximum(abs.(splc.(x2) .- complex.(sin.(x2), sin.(x2 .+ π/6)))) < 2.6e-7
     @test abs(Maths.derivative(splc, 1.3, 1) - complex(cos(1.3), cos(1.3 + π/6))) < 2.5e-7
     @test abs(Maths.derivative(splc, 1.3, 2) - complex(-sin(1.3), -sin(1.3 + π/6))) < 2.5e-3
+    # A Float64 workspace can erase this difference even though the
+    # analytic derivative of the fitted spline is nonzero.
+    setprecision(BigFloat, 256) do
+        q = BigFloat(1.3)
+        h = big"1e-40"
+        @test Float64(q+h) == Float64(q-h)
+        for s in (spl, splc)
+            reference = Maths.derivative(s, 1.3, 1)
+            @test abs(reference) > 0.1
+            @test (s(q+h) - s(q-h))/(2h) ≈ reference rtol=1e-13
+        end
+    end
     # test Julia evaluation vs original Dierckx
     @test all(spl.(x2) .≈ spl.rspl.(x2))
     # test full spline Derivatives
@@ -299,16 +334,16 @@ end
     # test other orders
     spl_k1 = Maths.BSpline(x, y, order=1)
     @test all(abs.(spl_k1.(x) .- y) .< 3e-16)
-    @test maximum(spl_k1.(x2) - sin.(x2)) < 6e-4
+    @test maximum(abs, spl_k1.(x2) - sin.(x2)) < 6e-4
     spl_k2 = Maths.BSpline(x, y, order=2)
     @test all(abs.(spl_k2.(x) .- y) .< 3.4e-16)
-    @test maximum(spl_k2.(x2) - sin.(x2)) < 2e-5
+    @test maximum(abs, spl_k2.(x2) - sin.(x2)) < 2e-5
     spl_k4 = Maths.BSpline(x, y, order=4)
     @test all(abs.(spl_k4.(x) .- y) .< 4.5e-16)
-    @test maximum(spl_k4.(x2) - sin.(x2)) < 2e-8
+    @test maximum(abs, spl_k4.(x2) - sin.(x2)) < 2e-8
     spl_k5 = Maths.BSpline(x, y, order=5)
     @test all(abs.(spl_k5.(x) .- y) .< 4.5e-16)
-    @test maximum(spl_k5.(x2) - sin.(x2)) < 1.1e-10
+    @test maximum(abs, spl_k5.(x2) - sin.(x2)) < 1.1e-10
     # check 5th order spline derivatives
     @test abs(Maths.derivative(spl_k5, 1.3, 1) - cos(1.3)) < 2e-11
     @test abs(Maths.derivative(spl_k5, 1.3, 2) + sin(1.3)) < 1.9e-8
@@ -319,22 +354,18 @@ end
 
 @testset "randgauss" begin
     import Statistics: std, mean
-    seed!(1234)
-    x = Maths.randgauss(1, 0.5, 10000000)
-    @test isapprox(std(x), 0.5, rtol=1e-3)
-    @test isapprox(mean(x), 1, rtol=1e-3)
-    seed!(1234)
-    x = Maths.randgauss(10, 0.1, 10000000)
-    @test isapprox(std(x), 0.1, rtol=1e-3)
-    @test isapprox(mean(x), 10, rtol=1e-3)
-    seed!(1234)
-    x = Maths.randgauss(-1, 0.5, 10000000)
-    @test isapprox(std(x), 0.5, rtol=1e-3)
-    @test isapprox(mean(x), -1, rtol=1e-3)
-    seed!(1234)
-    x = Maths.randgauss(1, 0.5, (10000, 10000))
-    @test isapprox(std(x), 0.5, rtol=1e-3)
-    @test isapprox(mean(x), 1, rtol=1e-3)
+    # Match seeded draws independently and check moments with a six
+    # standard-error bound. Tuple dimensions should be preserved exactly.
+    cases = ((1, 0.5, 100_000), (10, 0.1, 100_000), (-1, 0.5, 100_000),
+             (1, 0.5, (250, 400)))
+    @testset "$μ $σ $dims" for (μ, σ, dims) in cases
+        x = Maths.randgauss(MersenneTwister(1234), μ, σ, dims)
+        @test size(x) == (dims isa Tuple ? dims : (dims,))
+        @test x ≈ μ .+ σ .* randn(MersenneTwister(1234), dims) rtol=1e-15
+        @test abs(mean(x) - μ) < 6σ/sqrt(length(x))
+        @test abs(std(x) - σ) < 6σ/sqrt(2(length(x)-1))
+    end
+    @test Maths.randgauss(-2, 0, 2, 3) == fill(-2, 2, 3)
 end
 
 @testset "linterp" begin
@@ -361,10 +392,9 @@ end
 @testset "findpeaks" begin
     grid = Grid.RealGrid(1.0, 800e-9, (160e-9, 3000e-9), 10e-12)
     dt = grid.t[2] - grid.t[1]
-    x = Array{Float64}(undef, length(grid.t))
+    x = zeros(length(grid.t))
     FT = FFTW.plan_rfft(x, 1)
     Eω = FT * x
-    fill!(Eω, 0.0)
     positions = (-367e-15, -10e-15, 100e-15, 589e-15)
     widths = (30e-15, 3e-15, 100e-15, 200e-15)
     powers = (1e3, 1e4, 1e2, 2e3)
@@ -376,7 +406,8 @@ end
     Et = FT \ Eω
     It = Fields.It(Et, grid)
     pks = Maths.findpeaks(grid.t, It, threshold=10.0, filterfw=false)
-    for i in 1:length(positions)
+    @test length(pks) == length(positions)
+    for i in eachindex(positions)
         @test isapprox(pks[i].position, positions[i], atol=dt*1.2)
         @test isapprox(pks[i].fw, widths[i], rtol=1e-7, atol=dt*1.2)
         @test isapprox(pks[i].peak, powers[i], rtol=1e-2)
@@ -401,26 +432,48 @@ end
     # Error path (adjacent duplicate)
     x_dup = [1.0, 2.0, 2.0, 3.0]
     y_dup = [10.0, 20.0, 20.0, 30.0]
-    @test_throws ErrorException Maths.check_spline_args(x_dup, y_dup)
+    @test_throws "entries in x must be unique" Maths.check_spline_args(x_dup, y_dup)
 
     # Error path (non-adjacent duplicate)
     x_dup2 = [1.0, 2.0, 1.0]
     y_dup2 = [10.0, 20.0, 10.0]
-    @test_throws ErrorException Maths.check_spline_args(x_dup2, y_dup2)
+    @test_throws "entries in x must be unique" Maths.check_spline_args(x_dup2, y_dup2)
 end
 
 @testset "fftfreq and rfftfreq" begin
-    # Happy paths
-    x1 = collect(range(0.0, stop=10.0, length=11))
-    k1 = Maths.fftfreq(x1)
-    k1r = Maths.rfftfreq(x1)
-    @test length(k1) == 11
-    @test length(k1r) == 6
-
-    # Error paths: non-uniformly spaced
+    @testset "samples = $n" for n in (10, 11, 100, 101)
+        x = collect(0.0:0.25:0.25(n-1))
+        k = Maths.fftfreq(x)
+        dk = 2π/(n*0.25)
+        @test length(k) == n
+        @test all(diff(k) .≈ dk)
+        @test Maths.rfftfreq(x) ≈ (0:n÷2) .* dk
+        @test k ≈ 2π .* FFTW.fftshift(FFTW.fftfreq(n, 4))
+        @test iszero(k[n÷2+1]) && count(iszero, k) == 1
+    end
     x_err = [0.0, 1.0, 2.0, 4.0, 5.0]
-    @test_throws ErrorException Maths.fftfreq(x_err)
-    @test_throws ErrorException Maths.rfftfreq(x_err)
+    @test_throws "x must be spaced uniformly" Maths.fftfreq(x_err)
+    @test_throws "x must be spaced uniformly" Maths.rfftfreq(x_err)
+end
+
+@testset "Wigner time and frequency axes" begin
+    for n in (10, 11)
+        t = 3.0 .+ (0:n-1) .* 0.25
+        a = cis.(2π .* 2 .* (0:n-1) ./ n) .* range(0.8, 1.2; length=n)
+        times, ω, W = Maths.wigner(t, a)
+        @test times == t
+        @test ω == Maths.fftfreq(t)
+        @test size(W) == (n, n)
+        @test ω[argmax(W[:, n÷2+1])] ≈ 4π/(n*0.25)
+        @test vec(sum(W; dims=1)) ./ n ≈ abs2.(a) rtol=1e-13
+        @test last(Maths.wigner(t .- 3, a)) ≈ W rtol=1e-13
+    end
+    t = collect(1.:20.)
+    times, _, W = Maths.wigner(t, complex.(t); crop=2, downsample=2)
+    @test times == t[6:2:15]
+    @test vec(sum(W; dims=1)) ./ length(times) ≈ abs2.(times) rtol=1e-13
+    @test_throws DimensionMismatch Maths.wigner(t, complex.(t[1:end-1]))
+    @test_throws ArgumentError Maths.wigner(t, complex.(t); crop=16)
 end
 
 end

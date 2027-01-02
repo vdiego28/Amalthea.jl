@@ -145,12 +145,18 @@ impl ScanQueue {
     }
 
     pub fn mark_completed(&self, idx: usize, success: bool) -> Result<(), String> {
+        if idx >= self.total_points {
+            return Err(format!(
+                "Scan index {idx} outside queue of length {}",
+                self.total_points
+            ));
+        }
         let lock = FlockLock::new(&self.lock_path)?;
         lock.lock()?;
 
         let result = (|| -> Result<(), String> {
             if !std::path::Path::new(&self.qfile).exists() {
-                return Ok(());
+                return Err(format!("Queue file does not exist: {}", self.qfile));
             }
 
             // Allow multiple retry attempts to open in case it's temporarily locked
@@ -173,12 +179,8 @@ impl ScanQueue {
                 |writer, dset_id, qdata| {
                     writer.read_dataset_int(dset_id, qdata)?;
 
-                    if idx < qdata.len() {
-                        qdata[idx] = if success { 2 } else { 3 };
-                        writer.write_dataset_int(dset_id, qdata)?;
-                    }
-
-                    Ok(())
+                    qdata[idx] = if success { 2 } else { 3 };
+                    writer.write_dataset_int(dset_id, qdata)
                 },
             )?;
 
@@ -286,14 +288,13 @@ pub unsafe extern "C" fn checkout_next_index(queue: *mut ScanQueue) -> isize {
 }
 
 /// Record scan point `idx` as completed (`success != 0`) or failed in the
-/// queue's `qdata` dataset. Returns 0 on success, `-1` if `queue` is null,
-/// `-2` on I/O error.
+/// queue's `qdata` dataset. Returns 0 after a successful write, `-1` for a
+/// null handle or out-of-range index, `-2` for I/O errors including a missing
+/// queue. A removed queue cannot confirm even a previously completed point.
 ///
 /// # Safety
 /// `queue` must be null or a valid pointer previously returned by
-/// [`init_scan_queue`] and not yet freed. `idx` should be `< total_points`
-/// (out-of-range writes are rejected by the underlying HDF5 dataset bounds,
-/// not by this function). Safe to call concurrently — see
+/// [`init_scan_queue`] and not yet freed. Safe to call concurrently — see
 /// [`checkout_next_index`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mark_completed(queue: *mut ScanQueue, idx: usize, success: i32) -> i32 {
@@ -301,6 +302,9 @@ pub unsafe extern "C" fn mark_completed(queue: *mut ScanQueue, idx: usize, succe
         return -1;
     }
     let queue_ref = unsafe { &*queue };
+    if idx >= queue_ref.total_points {
+        return -1;
+    }
     match queue_ref.mark_completed(idx, success != 0) {
         Ok(()) => 0,
         Err(err) => {
@@ -314,54 +318,36 @@ pub unsafe extern "C" fn mark_completed(queue: *mut ScanQueue, idx: usize, succe
 mod tests {
     use super::*;
 
+    use crate::test_directory::TestDirectory;
+
     #[test]
     fn test_flock_lock_new() {
-        let mut temp_path = std::env::temp_dir();
-        temp_path.push(format!("luna_test_flock_lock_new_{}", std::process::id()));
-        let lock_path = temp_path.to_str().unwrap();
-
-        // Ensure the file does not exist before we start
-        if temp_path.exists() {
-            let _ = std::fs::remove_file(&temp_path);
-        }
-
-        // Test creating the lock file
-        let lock = FlockLock::new(lock_path);
-        assert!(lock.is_ok(), "FlockLock::new should succeed");
-
-        assert!(temp_path.exists(), "FlockLock::new should create the file");
-
-        // Test opening an existing lock file
-        let lock2 = FlockLock::new(lock_path);
-        assert!(
-            lock2.is_ok(),
-            "FlockLock::new should succeed even if file already exists"
-        );
-
-        // Clean up
-        if temp_path.exists() {
-            let _ = std::fs::remove_file(&temp_path);
+        let directory = TestDirectory::new();
+        let path = directory.0.join("queue.lock");
+        let name = path.to_str().unwrap();
+        assert!(!path.exists());
+        let first = FlockLock::new(name).unwrap();
+        assert!(path.is_file());
+        std::fs::write(&path, b"keep").unwrap();
+        let second = FlockLock::new(name).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"keep");
+        for lock in [first, second] {
+            lock.lock().unwrap();
+            lock.unlock().unwrap();
         }
     }
 
     #[test]
     fn test_flock_lock_new_error() {
-        let mut temp_path = std::env::temp_dir();
-        temp_path.push(format!("luna_test_nonexistent_dir_{}", std::process::id()));
-        temp_path.push("lock_file");
-        let lock_path = temp_path.to_str().unwrap();
-
-        let lock = FlockLock::new(lock_path);
+        let directory = TestDirectory::new();
+        let path = directory.0.join("absent").join("queue.lock");
+        let Err(message) = FlockLock::new(path.to_str().unwrap()) else {
+            panic!("lock created without a parent directory");
+        };
         assert!(
-            lock.is_err(),
-            "FlockLock::new should fail when directory does not exist"
+            message.starts_with("Failed to open lock file:"),
+            "{message}"
         );
-        if let Err(msg) = lock {
-            assert!(
-                msg.starts_with("Failed to open lock file:"),
-                "Unexpected error message: {}",
-                msg
-            );
-        }
+        assert!(!path.exists());
     }
 }

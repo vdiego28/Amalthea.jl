@@ -605,13 +605,19 @@ The temporal fields are initialised using `fieldfunc` (e.g. one of `GaussField`,
 `SechField` etc.) with the same keyword arguments.
 
 ```jldoctest
-julia> a = 125e-6;
-julia> energy = 1e-3;
-julia> λ0 = 800e-9;
-julia> modes = (Capillary.MarcatiliMode(a, :He, 1.0, m=1), Capillary.MarcatiliMode(a, :He, 1.0, m=2));
-julia> fields = Fields.gauss_beam_init(modes, 2*pi/λ0, a*0.64, Fields.GaussField; λ0=λ0, τfwhm=30e-15, energy=energy);
+julia> using Amalthea
+
+julia> a, energy, λ0 = 125e-6, 1e-3, 800e-9;
+
+julia> modes = (Capillary.MarcatiliMode(a, :He, 1.0, m=1),
+                Capillary.MarcatiliMode(a, :He, 1.0, m=2));
+
+julia> fields = Fields.gauss_beam_init(modes, 2π/λ0, a*0.64, Fields.GaussField;
+                                      λ0=λ0, τfwhm=30e-15, energy=energy);
+
 julia> fields[1].fields[1].energy/energy ≈ 0.98071312
 true
+
 julia> fields[2].fields[1].energy/energy ≈ 0.0061826217
 true
 ```
@@ -837,7 +843,7 @@ Additional keyword arguments are passed to `PhysData.process_mirror_data`:
 """
 function prop_mirror!(Eω, ω::AbstractArray, reflections::Integer, λR, R, λGDD, GDD, λ0, λmin, λmax; kwargs...)
     transferfunction = PhysData.process_mirror_data(λR, R, λGDD, GDD, λ0, λmin, λmax; kwargs...)
-    prop_mirror!(Eω, ω, transferfunction, reflections)
+    prop_mirror!(Eω, ω, reflections, transferfunction)
 end
 
 """

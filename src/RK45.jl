@@ -45,7 +45,7 @@ paying disk I/O + FFTW's planner-lock on every `RustNativeStepper`
 construction (relevant for parameter scans that build many short-lived
 steppers), and (b) importing wisdom before planning make plan selection —
 and therefore the adaptive step-size path, via the RK45 controller's
-near-cancellation sensitivity (see the Phase 2 gotcha in CLAUDE.md) — vary
+near-cancellation sensitivity (see docs/dev/native-port/TESTING.md §3) — vary
 with whatever the on-disk file happens to contain from a prior run. Set
 `AMALTHEA_NATIVE_FFTW_WISDOM=1` to restore persistence (import + export) for
 workloads where the accumulated wisdom is worth the tradeoff. See
@@ -102,7 +102,7 @@ function solve_precon(f!, linop, y0, t, dt, tmax;
             end
         end
     end
-    if isnothing(stepper) && use_rust && rust_norm_ok &&
+    if isnothing(stepper) && use_rust && rust_norm_ok && _callbacks_ready() &&
        isfile(_LIBAMALTHEA_RK45) && eltype(y0) == ComplexF64
         stepper = RustPreconStepper(f!, linop, y0, t, dt,
                       rtol=rtol, atol=atol, safety=safety, max_dt=max_dt, min_dt=min_dt, locextrap=locextrap, norm=norm)
@@ -661,6 +661,26 @@ function _is_plain_kerr_resp(r)
     length(flds) == 1 && occursin("γ3", string(flds[1]))
 end
 
+function _mixture_kerr_factor(density, responses, geometry)
+    length(responses) == length(density) ||
+        throw(NativeIneligible("$geometry mixture shape mismatch, $(length(density)) " *
+                               "species and $(length(responses)) response groups."))
+    factor = 0.0
+    for (i, (ρ, group)) in enumerate(zip(density, responses))
+        if length(group) != 1 || !_is_plain_kerr_resp(only(group))
+            # A plasma response owns large scratch arrays. Never format its value.
+            names = join((first(string(nameof(typeof(r))), 48)
+                          for r in Iterators.take(group, 3)), ", ")
+            suffix = length(group) > 3 ? ", …" : ""
+            throw(NativeIneligible("$geometry mixture species $i requires a single plain Kerr " *
+                                   "response. Received $(length(group)) ($names$suffix). " *
+                                   "Use the Julia stepper for plasma or Raman mixtures."))
+        end
+        factor += ρ * Amalthea.PhysData.ε_0 * Amalthea.Nonlinear.kerr_γ3((only(group),))
+    end
+    return factor
+end
+
 # ── Rust interaction-picture PreconStepper FFI (AMALTHEA_USE_RUST_STEPPER=1) ───────
 
 function _libamalthea_path_rk45()
@@ -731,6 +751,9 @@ end
 const _FBAR_CPTR = Ref{Ptr{Cvoid}}(C_NULL)
 const _PROP_CPTR = Ref{Ptr{Cvoid}}(C_NULL)
 
+# Warm-up solves run during precompilation, before runtime pointers exist.
+_callbacks_ready() = _FBAR_CPTR[] != C_NULL && _PROP_CPTR[] != C_NULL
+
 function __init__()
     _FBAR_CPTR[] = @cfunction(_fbar_cfun, Cvoid,
         (Float64, Float64, Ptr{ComplexF64}, Ptr{ComplexF64}, Csize_t, Ptr{Cvoid}))
@@ -791,6 +814,7 @@ function RustPreconStepper(f!, linop, y0, t, dt;
 end
 
 function step!(s::RustPreconStepper)
+    _callbacks_ready() || error("RustPreconStepper requires initialized RK45 callbacks")
     result_ref = Ref(PreconStepResult(0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
     callbacks = s._callbacks
     GC.@preserve s callbacks begin
@@ -1642,19 +1666,7 @@ function RustNativeStepper(f!, linop, y0, t, dt;
             # are rejected below rather than silently ignored.
             is_zdep_mode_avg && throw(NativeIneligible("gas mixtures are not supported " *
                   "together with a z-dependent (pressure-gradient) linop."))
-            length(f!.resp) == length(density) ||
-                throw(NativeIneligible("mixture densityfun(z) returned $(length(density)) " *
-                      "species but f!.resp has $(length(f!.resp)) entries — shape mismatch."))
-            kerr_fac = 0.0
-            for (ρi, respi) in zip(density, f!.resp)
-                length(respi) == 1 && _is_plain_kerr_resp(respi[1]) ||
-                    throw(NativeIneligible("mixture species response $(respi) is not a " *
-                          "single plain Kerr response — only Kerr is wired for the native " *
-                          "mixture path (Phase F item 4); plasma/Raman mixtures are out of " *
-                          "scope."))
-                γ3i = Amalthea.Nonlinear.kerr_γ3((respi[1],))
-                kerr_fac += ρi * Amalthea.PhysData.ε_0 * γ3i
-            end
+            kerr_fac = _mixture_kerr_factor(density, f!.resp, "mode-averaged")
         else
             γ3 = Amalthea.Nonlinear.kerr_γ3(f!.resp)
             kerr_fac = density * Amalthea.PhysData.ε_0 * γ3
@@ -1743,27 +1755,12 @@ function RustNativeStepper(f!, linop, y0, t, dt;
             end
         end
 
-        # Wire Raman if present and eligible for the resident ADE path. The
-        # resident path needs the raw oscillator arrays (not just a handle
-        # pointer), so eligibility is re-checked here. Since Phase F.2:
-        # `Raman.flatten_sdo_oscillators` expands any `RamanRespRotationalNonRigid`
-        # into its per-J SDOs (all sharing one τ2ρ), so a rotational (or
-        # rotational+vibrational) response reaches the solver too — the FFI
-        # already accepted n_osc>1, only the Julia-side extraction was
-        # SDO-only. `gammas` is evaluated at the sim's actual constant
-        # density (already computed below as `raman_density` for the FFI
-        # call), not a density=1.0 placeholder, so a density-dependent-τ2
-        # gas (e.g. H2's vibrational line) is now eligible too — correct as
-        # long as density is constant. The gradient guard above rejects
-        # varying-density Raman before the native handle is allocated.
-        # `RamanPolarEnv` (mode-averaged EnvGrid — `rhs_mode_avg_env`'s new
-        # Raman step) is accepted alongside `RamanPolarField`; envelope
-        # Raman's intensity (`sqr!(R::RamanPolarEnv,E) = 1/2·|E|²`,
-        # Nonlinear.jl:351-354) has no `thg` concept, so `thg` is passed as
-        # always-true (native.rs never builds the unused Hilbert plan for
-        # it). Both `thg=true`/`thg=false` `RamanPolarField` (Phase F.1) are
-        # still supported. An ineligible Raman response must fail the whole
-        # construction (NativeIneligible), not silently continue without it.
+        # Build the resident response at the actual constant density.
+        # Variable-density Raman is excluded before handle allocation.
+        # Both backends convolve sampled envelope vibrations and silica
+        # on the oversampled grid. Carrier and rotational responses use
+        # the oscillator bank, with per-J lines for rotation. Only the
+        # carrier response needs the optional Hilbert transform.
         # Mixtures are Kerr-only by construction (validated above).
         for r in (is_mixture ? () : f!.resp)
             if r isa Amalthea.Nonlinear.RamanPolarField || r isa Amalthea.Nonlinear.RamanPolarEnv
@@ -1782,6 +1779,22 @@ function RustNativeStepper(f!, linop, y0, t, dt;
                         rr.scale, r.dt, Csize_t(length(rr.t)), raman_density)
                     check_ffi(rc, "native_set_raman_fft_params"; ineligible=true)
                     break  # only one Raman response expected
+                end
+                # A resolved ADE and a sampled convolution can differ on
+                # coarse envelope grids. Use Julia's tapered samples for a
+                # single vibration as well as explicitly sampled GNLSE data.
+                if r isa Amalthea.Nonlinear.RamanPolarEnv &&
+                        rr isa Amalthea.Raman.CombinedRamanResponse &&
+                        (rr.sampled_fft || (length(rr.Rs) == 1 &&
+                            only(rr.Rs) isa Amalthea.Raman.RamanRespSingleDampedOscillator))
+                    ρ = f!.densityfun(0.0)
+                    h = zeros(length(rr.t))
+                    rr(h, ρ)
+                    rc = ccall((:native_set_raman_fft_samples, _LIBAMALTHEA_RK45), Cint,
+                        (Ptr{Cvoid}, Ptr{Float64}, Csize_t, Float64, Float64),
+                        handle.ptr, h, length(h), r.dt, ρ)
+                    check_ffi(rc, "native_set_raman_fft_samples"; ineligible=true)
+                    break
                 end
                 Rs = rr isa Amalthea.Raman.CombinedRamanResponse ?
                     Amalthea.Raman.flatten_sdo_oscillators(rr) : nothing
@@ -1907,20 +1920,7 @@ function RustNativeStepper(f!, linop, y0, t, dt;
             # plasma/Raman mixtures are not a simple sum, so they're
             # rejected here rather than silently ignored (radial's plasma/
             # Raman wiring below assumes a single scalar density).
-            length(f!.resp) == length(density) ||
-                throw(NativeIneligible("radial mixture: densityfun(z) returned " *
-                      "$(length(density)) species but f!.resp has $(length(f!.resp)) " *
-                      "entries — shape mismatch."))
-            kerr_fac = 0.0
-            for (ρi, respi) in zip(density, f!.resp)
-                length(respi) == 1 && _is_plain_kerr_resp(respi[1]) ||
-                    throw(NativeIneligible("radial mixture species response $(respi) is " *
-                          "not a single plain Kerr response — only Kerr is wired for the " *
-                          "native radial mixture path (Phase I item 4); plasma/Raman " *
-                          "mixtures are out of scope."))
-                γ3i = Amalthea.Nonlinear.kerr_γ3((respi[1],))
-                kerr_fac += ρi * Amalthea.PhysData.ε_0 * γ3i
-            end
+            kerr_fac = _mixture_kerr_factor(density, f!.resp, "radial")
         else
             γ3 = Amalthea.Nonlinear.kerr_γ3(f!.resp)
             # Phase D.2 allows Kerr + a plasma response; Phase D.4 (docs/dev/BACKLOG.md)
@@ -2163,6 +2163,8 @@ function RustNativeStepper(f!, linop, y0, t, dt;
                   "ZDepLinopModalTaper wrapper (Phase E.2)"))
 
         if is_zdep_modal_taper
+            all(m -> m.model == linop.model && (m.loss isa Val{true}) == linop.loss, inner) ||
+                throw(NativeIneligible("tapered modes must share the model and loss setting"))
             isfinite(flength) || throw(NativeIneligible("z-dependent modal linop " *
                       "requires a finite `flength` to build the resident z-LUT — " *
                       "got flength=$flength."))
@@ -2213,20 +2215,7 @@ function RustNativeStepper(f!, linop, y0, t, dt;
             # Kerr-only, mirroring the mode-averaged/radial mixture branches
             # exactly: plasma/Raman mixtures are not a simple linear sum, so
             # they are rejected rather than silently ignored.
-            length(f!.resp) == length(density) ||
-                throw(NativeIneligible("modal mixture: densityfun(z) returned " *
-                      "$(length(density)) species but f!.resp has $(length(f!.resp)) " *
-                      "entries — shape mismatch."))
-            kerr_fac = 0.0
-            for (ρi, respi) in zip(density, f!.resp)
-                length(respi) == 1 && _is_plain_kerr_resp(respi[1]) ||
-                    throw(NativeIneligible("modal mixture species response $(respi) is " *
-                          "not a single plain Kerr response — only Kerr is wired for the " *
-                          "native modal mixture path (Phase I item 4); plasma/Raman " *
-                          "mixtures are out of scope."))
-                γ3i = Amalthea.Nonlinear.kerr_γ3((respi[1],))
-                kerr_fac += ρi * Amalthea.PhysData.ε_0 * γ3i
-            end
+            kerr_fac = _mixture_kerr_factor(density, f!.resp, "modal")
         else
             γ3 = Amalthea.Nonlinear.kerr_γ3(f!.resp)
             # Plans 14-15 cover scalar Kerr on RealGrid/EnvGrid. Plan 16 adds
@@ -2403,20 +2392,7 @@ function RustNativeStepper(f!, linop, y0, t, dt;
             # reasoning as mode-averaged's z-dependent-linop rejection.
             is_zdep_free && throw(NativeIneligible("free-space: gas mixtures are not " *
                   "supported together with a z-dependent (pressure-gradient) normfun."))
-            length(f!.resp) == length(density) ||
-                throw(NativeIneligible("free-space mixture: densityfun(z) returned " *
-                      "$(length(density)) species but f!.resp has $(length(f!.resp)) " *
-                      "entries — shape mismatch."))
-            kerr_fac = 0.0
-            for (ρi, respi) in zip(density, f!.resp)
-                length(respi) == 1 && _is_plain_kerr_resp(respi[1]) ||
-                    throw(NativeIneligible("free-space mixture species response $(respi) " *
-                          "is not a single plain Kerr response — only Kerr is wired for " *
-                          "the native free-space mixture path (Phase I item 4); " *
-                          "plasma/Raman mixtures are out of scope."))
-                γ3i = Amalthea.Nonlinear.kerr_γ3((respi[1],))
-                kerr_fac += ρi * Amalthea.PhysData.ε_0 * γ3i
-            end
+            kerr_fac = _mixture_kerr_factor(density, f!.resp, "free-space")
         else
             γ3 = Amalthea.Nonlinear.kerr_γ3(f!.resp)
 

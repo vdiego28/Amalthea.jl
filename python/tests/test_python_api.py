@@ -1,72 +1,59 @@
+"""Verify the call crossing the Julia boundary for both keyword spellings."""
+from unittest.mock import sentinel
+
 import pytest
-import numpy as np
 
 import amalthea
 
-def test_prop_capillary_ascii_kwargs():
 
-    o = amalthea.prop_capillary(
-        100e-6, 0.1, "He", 1.0,
-        lambda0=800e-9, tau_fwhm=10e-15, energy=1e-12,
-        lambda_lims=(200e-9, 4e-6), trange=400e-15, shotnoise=False
+@pytest.mark.parametrize("entry", ["capillary", "gnlse"])
+@pytest.mark.parametrize("spelling", ["ascii", "unicode"])
+def test_forwarding(backend, entry, spelling):
+    jl, engine = backend
+    canonical = dict(λ0=800e-9, τfwhm=10e-15, λlims=(200e-9, 4e-6))
+    kwargs = canonical if spelling == "unicode" else dict(
+        lambda0=800e-9, tau_fwhm=10e-15, lambda_lims=(200e-9, 4e-6),
     )
-    assert "Eω" in o
-    assert o["Eω"].ndim == 2
-    assert o["Eω"].shape[1] > 0
+    options = dict(energy=1e-12, trange=400e-15, shotnoise=False)
+    if entry == "capillary":
+        args = (100e-6, 0.1, "He", [0.0, 1.0])
+        expected = (100e-6, 0.1, ("Symbol", "He"), (0.0, 1.0))
+        simulate, called = amalthea.prop_capillary, engine.prop_capillary
+    else:
+        args = (0.1, 0.001, [0.0, 0.0, -1e-26])
+        expected = (0.1, 0.001, (0.0, 0.0, -1e-26))
+        options.update(raman=True, shock=True, saveN=11)
+        simulate, called = amalthea.prop_gnlse, engine.prop_gnlse
 
-def test_prop_capillary_unicode_kwargs():
+    result = simulate(*args, **kwargs, **options)
+    called.assert_called_once_with(*expected, **canonical, **options)
+    assert isinstance(result, amalthea.LunaOutput)
+    assert result._jl_output is called.return_value
+    if entry == "capillary":
+        jl.Symbol.assert_called_once_with("He")
+    else:
+        jl.Symbol.assert_not_called()
 
-    o = amalthea.prop_capillary(
-        100e-6, 0.1, "He", 1.0,
-        λ0=800e-9, τfwhm=10e-15, energy=1e-12,
-        λlims=(200e-9, 4e-6), trange=400e-15, shotnoise=False
-    )
-    assert "Eω" in o
-    assert o["Eω"].ndim == 2
 
-def test_duplicate_kwargs():
-    with pytest.raises(ValueError):
-        amalthea.prop_capillary(
-            100e-6, 0.1, "He", 1.0,
-            lambda0=800e-9, λ0=800e-9, tau_fwhm=10e-15, energy=1e-12,
-            lambda_lims=(200e-9, 4e-6), trange=400e-15, shotnoise=False
-        )
+@pytest.mark.parametrize("entry,args", [
+    ("prop_capillary", (100e-6, 0.1, sentinel.gas, 1.0)),
+    ("prop_gnlse", (0.1, 0.001, sentinel.betas)),
+])
+def test_no_conversion(backend, entry, args):
+    jl, engine = backend
+    result = getattr(amalthea, entry)(*args)
+    jl.Symbol.assert_not_called()
+    called = getattr(engine, entry)
+    called.assert_called_once_with(*args)
+    assert result._jl_output is called.return_value
 
-def test_gnlse_ascii():
 
-    gamma = 0.1
-    flength = 0.001
-    betas = (0.0, 0.0, -1e-26)
-    o = amalthea.prop_gnlse(
-        gamma, flength, betas,
-        lambda0=835e-9, tau_fwhm=100e-15, energy=1e-12,
-        lambda_lims=(450e-9, 2000e-9), trange=4e-12,
-        raman=True, shock=True, shotnoise=False, saveN=11
-    )
-    assert "Eω" in o
-    assert o["Eω"].shape[1] > 0
-
-def test_gnlse_unicode():
-    gamma = 0.1
-    flength = 0.001
-    betas = (0.0, 0.0, -1e-26)
-    o = amalthea.prop_gnlse(
-        gamma, flength, betas,
-        λ0=835e-9, τfwhm=100e-15, energy=1e-12,
-        λlims=(450e-9, 2000e-9), trange=4e-12,
-        raman=True, shock=True, shotnoise=False, saveN=11
-    )
-    assert "Eω" in o
-    assert o["Eω"].shape[1] > 0
-
-def test_gnlse_duplicate_kwargs():
-    gamma = 0.1
-    flength = 0.001
-    betas = (0.0, 0.0, -1e-26)
-    with pytest.raises(ValueError):
-        amalthea.prop_gnlse(
-            gamma, flength, betas,
-            lambda0=835e-9, λ0=835e-9, tau_fwhm=100e-15, energy=1e-12,
-            lambda_lims=(450e-9, 2000e-9), trange=4e-12,
-            raman=True, shock=True, shotnoise=False, saveN=11
-        )
+@pytest.mark.parametrize("entry,args", [
+    ("prop_capillary", (100e-6, 0.1, "He", 1.0)),
+    ("prop_gnlse", (0.1, 0.001, (0.0, 0.0, -1e-26))),
+])
+def test_duplicate_kwargs(backend, entry, args):
+    _, engine = backend
+    with pytest.raises(ValueError, match="Duplicate kwarg"):
+        getattr(amalthea, entry)(*args, lambda0=800e-9, λ0=800e-9)
+    getattr(engine, entry).assert_not_called()

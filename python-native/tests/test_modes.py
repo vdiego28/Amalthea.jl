@@ -1,8 +1,6 @@
 import itertools
 import math
-import os
 from importlib.resources import files
-from pathlib import Path
 import tomllib
 from decimal import Decimal, localcontext
 from fractions import Fraction
@@ -11,6 +9,7 @@ import numpy as np
 import pytest
 from scipy.integrate import quad
 
+from _checks import oracle_root, relative
 from amalthea_native import MarcatiliMode
 from amalthea_native import materials
 from amalthea_native.differentiation import derivative, _stencil, _estimate, _step, _coefficients
@@ -20,14 +19,7 @@ from amalthea_native.grid import C
 
 @pytest.fixture
 def oracle():
-    root = os.environ.get('AMALTHEA_MODE_ORACLE')
-    if root is None:
-        pytest.skip('set AMALTHEA_MODE_ORACLE for independent mode setup acceptance')
-    return Path(root)
-
-
-def relative(a,b):
-    return np.linalg.norm(np.asarray(a)-b)/max(np.linalg.norm(b),1e-300)
+    return oracle_root("MODE")
 
 
 def test_silica_table_and_interpolation(oracle):
@@ -35,6 +27,7 @@ def test_silica_table_and_interpolation(oracle):
     np.testing.assert_array_equal(data,np.loadtxt(oracle/'silica-data.txt'))
     meta=tomllib.loads((oracle/'metadata.toml').read_text())
     assert _HBAR==meta['hbar'] and _ELECTRON==meta['electron']
+    assert abs(materials.EPS0 / meta['epsilon0'] - 1) < 1e-15
     optical=np.loadtxt(oracle/'silica.txt'); ref=optical[:,1]+1j*optical[:,2]
     assert relative(silica_index(optical[:,0]),ref)<1e-13
     assert np.max(ref.imag)>.1  # Absorbing UV points are actually exercised.
@@ -45,13 +38,18 @@ CASES=list(itertools.product([('HE',1,1),('HE',2,3),('HE',8,8),('TE',0,1),('TM',
 
 
 def test_julia_other_cores_and_cutoff(oracle):
-    for gi,loss,omega,re,im in np.loadtxt(oracle/'extra-cores.txt'):
+    cores = np.loadtxt(oracle / 'extra-cores.txt')
+    np.testing.assert_array_equal(cores[:, :2], [(i, loss) for i in (1, 2, 3)
+                                                for loss in (0, 1) for _ in range(3)])
+    for gi,loss,omega,re,im in cores:
         gas=['He','N2',None][int(gi)-1]
         mode=MarcatiliMode(80e-6,gas,2.1,loss=bool(loss))
         assert abs(mode.neff(omega)/(re+1j*im)-1)<1e-13
-    for loss,omega,re,im in np.loadtxt(oracle/'cutoff.txt'):
+    cutoff = np.loadtxt(oracle / 'cutoff.txt')
+    np.testing.assert_array_equal(cutoff[:, 0], [0, 0, 0, 1, 1, 1])
+    for loss,omega,re,im in cutoff:
         mode=MarcatiliMode(100e-9,cladding_index=lambda w,z:20j,loss=bool(loss))
-        assert re==1e-3 and im>=0
+        assert re == 1e-3 and (im > 0 if loss else im == 0)
         assert abs(mode.neff(omega)/(re+1j*im)-1)<1e-13
 
 
@@ -67,14 +65,23 @@ def test_julia_mode_setup(oracle,indices,model,loss,profile):
                       **({'cladding_index':lambda w,z:1.45+.01*z+(.002+.003*z)*1j} if profile else {}))
     setup=np.loadtxt(root/'setup.txt'); optics=np.loadtxt(root/'optics.txt')
     fields=np.loadtxt(root/'fields.txt'); errors={}
+    np.testing.assert_array_equal(setup[:, 0], [0., .137, .71])
+    np.testing.assert_array_equal(optics[:, 0], np.repeat(setup[:, 0], 10))
+    np.testing.assert_array_equal(fields[:, 0], np.repeat(setup[:, 0], 20))
     for z,a,unm,norm,area,refined,error_bound in setup:
         assert mode.radius(z)==a
-        errors['root']=abs(mode.unm/unm-1)
-        errors['normalization']=abs(mode.N(z=z)/norm-1)
-        errors['area']=abs(mode.Aeff(z=z)/refined-1)
-        # The default Julia quadrature is retained, not substituted as exact truth.
-        assert abs(area/refined-1)<1e-8 and error_bound<=5e-14
+        for key, value, expected in [('root', mode.unm, unm), ('normalization', mode.N(z=z), norm),
+                                     ('area', mode.Aeff(z=z), refined)]:
+            error = abs(value / expected - 1)
+            assert error < 1e-13, (key, z, error)
+            errors[key] = max(errors.get(key, 0.), error)
+        assert abs(area/refined-1)<1e-8 and 0 <= error_bound <= 5e-14
         ix=optics[:,0]==z; om=optics[ix,1]
+        assert np.unique(om).size == 10
+        if loss:
+            assert np.all(optics[ix, 5] > 0)
+        else:
+            np.testing.assert_array_equal(optics[ix, 5], np.zeros(10))
         for key,actual,expected in [
             ('neff',mode.neff(om,z=z),optics[ix,2]+1j*optics[ix,3]),
             ('beta',mode.beta(om,z=z),optics[ix,4]),
@@ -90,10 +97,13 @@ def test_julia_mode_setup(oracle,indices,model,loss,profile):
     # Higher derivatives are separately investigated; this asserts the moving frame.
     assert abs(mode.dispersion(1,omega,z=.137)/disp[1]-1)<1e-13
     assert mode.dispersion(0,omega,z=.137)==mode.beta(omega,z=.137)
+    assert abs(mode.beta(omega, z=.137) / disp[0] - 1) < 1e-13
     for q in range(1,8):
         samples=np.loadtxt(root/f'derivative{q}-samples.txt')
         step,_,scale=np.loadtxt(root/f'derivative{q}-step.txt')
-        coefficients=_stencil(min(q+6,11),q)[1]
+        nodes, coefficients, _, _ = _stencil(min(q+6, 11), q)
+        assert step > 0 and abs(scale / omega - 1) < 1e-15
+        np.testing.assert_allclose(samples[:, 0], 1 + step * np.asarray(nodes), rtol=1e-15, atol=0)
         same_samples=_estimate(samples[:,1],coefficients,step,q)/scale**q
         assert abs(same_samples/disp[q]-1)<1e-13
 
@@ -105,13 +115,18 @@ def test_julia_derivative_same_samples(oracle,order):
     samples=np.loadtxt(root/'samples.txt'); grid,coefficients,_,_=_stencil(min(order+6,11),order)
     np.testing.assert_array_equal(grid,stencil[:,0])
     np.testing.assert_array_equal(coefficients,stencil[:,1])
+    np.testing.assert_allclose(samples[:, 0], 1 + estimate[0] * np.asarray(grid), rtol=1e-15, atol=0)
+    np.testing.assert_allclose(samples[:, 1], np.exp(samples[:, 0]), rtol=1e-15, atol=0)
     value=_estimate(samples[:,1],coefficients,estimate[0],order)
     assert abs(value/estimate[2]-1)<1e-13
     p=min(order+6,11)
-    bound=np.loadtxt(root/'bound.txt'); fs=np.loadtxt(root/'bound-samples.txt')[:,1]
+    bound = np.loadtxt(root / 'bound.txt')
+    positions, fs = np.loadtxt(root / 'bound-samples.txt').T
     bound_grid,_,mult,emult=_stencil(p+2,p)
     assert abs(_step(p+2,p,10.,np.finfo(float).eps)/bound[0]-1)<1e-13
-    np.testing.assert_allclose([mult,emult],bound[1:],rtol=1e-13)
+    np.testing.assert_allclose([mult,emult],bound[1:],rtol=1e-13,atol=0)
+    np.testing.assert_allclose(positions, 1 + bound[0] * np.asarray(bound_grid), rtol=1e-15, atol=0)
+    np.testing.assert_allclose(fs, np.exp(positions), rtol=1e-15, atol=0)
     magnitude=max(abs(_estimate(fs,_coefficients(tuple(g+off for g in bound_grid),p),bound[0],p))
                   for off in (-1,0,1))
     assert abs(_step(p,order,magnitude,math.ulp(max(abs(fs))))/estimate[0]-1)<1e-13
@@ -190,7 +205,11 @@ def test_mode_profiles_callbacks_and_sensitivity():
     omega=2*math.pi*C/np.array([400e-9,800e-9]); before=omega.copy()
     v=mode.neff(omega,z=.137)
     assert calls==[('radius',.137),('pressure',.137)]
-    assert relative(v,mode.neff(omega,z=.71))>1e-5
+    at_end = mode.neff(omega, z=.71)
+    assert relative(v, at_end) > 1e-5
+    for control in (MarcatiliMode(radius(.137), 'Ar', pressure),
+                    MarcatiliMode(radius, 'Ar', pressure(.137))):
+        assert relative(control.neff(omega, z=.71), at_end) > 1e-7
     assert np.all(mode.alpha(omega)>.01)
     assert np.all(MarcatiliMode(100e-6,loss=False).alpha(omega)==0)
     custom=MarcatiliMode(radius,core_index=lambda w,z:materials.refractive_index('Ar',2*math.pi*C/w,1+z*z))
@@ -200,6 +219,9 @@ def test_mode_profiles_callbacks_and_sensitivity():
     changed=MarcatiliMode(100e-6,cladding_index=mutate).neff(omega)
     np.testing.assert_array_equal(omega,before)
     assert changed.shape==omega.shape and changed.flags.owndata
+    constant = MarcatiliMode(100e-6, cladding_index=lambda w, z: 1.45 + .01j)
+    np.testing.assert_array_equal(changed, constant.neff(omega))
+    assert relative(changed, MarcatiliMode(100e-6).neff(omega)) > 1e-13
     calls.clear(); mode.field((0.,0.),z=.31,normalized=True)
     assert calls==[('radius',.31)]
     assert mode.dimlimits(z=.2)==('polar',(0.,0.),(radius(.2),2*math.pi))
@@ -207,7 +229,8 @@ def test_mode_profiles_callbacks_and_sensitivity():
     # Analytic lossless reduced vacuum beta = omega/c - K/omega.
     reduced=MarcatiliMode(100e-6,model='reduced',loss=False)
     expected=1/C+C*reduced.unm**2/(2*100e-6**2*omega**2)
-    np.testing.assert_allclose(reduced.dispersion(1,omega),expected,rtol=1e-13)
+    assert relative(np.full_like(omega, 1/C), expected) > 1e-7
+    np.testing.assert_allclose(reduced.dispersion(1,omega),expected,rtol=1e-13,atol=0)
 
 
 def test_mode_invalid_outputs_and_exception_identity():
@@ -227,9 +250,14 @@ def test_mode_invalid_outputs_and_exception_identity():
         with pytest.raises(ValueError): MarcatiliMode(bad).neff(omega)
     for kwargs in [dict(n=0),dict(m=0),dict(n=1,kind='TE'),dict(model='other'),
                    dict(kind='EH'),dict(T=0),dict(phi=0,ϕ=1),dict(loss=1)]:
-        with pytest.raises((ValueError,TypeError)): MarcatiliMode(1e-4,**kwargs)
+        error = TypeError if 'phi' in kwargs or 'loss' in kwargs else ValueError
+        with pytest.raises(error):
+            MarcatiliMode(1e-4,**kwargs)
     for order in [-1,8]:
         with pytest.raises(ValueError): derivative(math.exp,1.,order)
-    with pytest.raises(ValueError): derivative(lambda x:np.nan,1.)
+    with pytest.raises(ValueError, match='nonfinite'):
+        derivative(lambda x: np.nan, 1.)
+    with pytest.raises(ValueError, match='scalar'):
+        derivative(lambda x: [x], 1.)
     with pytest.raises(RuntimeError) as exc: derivative(fail,1.)
     assert exc.value is boom

@@ -396,6 +396,7 @@ impl ResidentModeAverage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transforms::tests::{close, dft};
 
     fn adk() -> IonizationConfig {
         IonizationConfig::Adk(AdkIonizationRate {
@@ -445,29 +446,45 @@ mod tests {
             input[0] = C::new(32., 0.);
             sim.initialize(&input).unwrap();
             let reference = sim.stages()[0].clone();
-            let pointer = if sim.sim.plasma_is_adk {
-                sim.sim.plasma_adk_ptr.cast::<()>()
-            } else {
-                sim.sim.plasma_ion_ptr.cast::<()>()
+            let mut control = config(adk());
+            control.plasma = None;
+            let mut kerr = ResidentModeAverage::new(control).unwrap();
+            kerr.initialize(&input).unwrap();
+            let effect = reference
+                .iter()
+                .zip(&kerr.stages()[0])
+                .map(|(a, b)| (a - b).norm_sqr())
+                .sum::<f64>()
+                .sqrt();
+            assert!(effect > 1e-3, "plasma effect {effect}");
+            let check_owner = |s: &ResidentModeAverage| {
+                assert!(s.sim.has_plasma);
+                match s._plasma_rate.as_ref().unwrap() {
+                    OwnedIonization::Adk(adk) => {
+                        assert!(s.sim.plasma_is_adk);
+                        assert!(std::ptr::eq(&**adk, s.sim.plasma_adk_ptr));
+                        s.sim.plasma_adk_ptr.cast::<()>()
+                    }
+                    OwnedIonization::Ppt(ppt) => {
+                        assert!(!s.sim.plasma_is_adk);
+                        assert!(std::ptr::eq(&**ppt, s.sim.plasma_ion_ptr));
+                        s.sim.plasma_ion_ptr.cast::<()>()
+                    }
+                }
             };
+            let pointer = check_owner(&sim);
             let mut moved = vec![sim];
             for _ in 0..32 {
                 moved.push(ResidentModeAverage::new(config(ppt())).unwrap());
             }
             let mut sim = moved.swap_remove(0);
             drop(moved);
-            let after = if sim.sim.plasma_is_adk {
-                sim.sim.plasma_adk_ptr.cast::<()>()
-            } else {
-                sim.sim.plasma_ion_ptr.cast::<()>()
-            };
-            assert_eq!(pointer, after);
+            assert_eq!(pointer, check_owner(&sim));
             sim.initialize(&input).unwrap();
             assert_eq!(sim.stages()[0], reference);
-            assert!(reference.iter().any(|z| z.norm() > 0.));
             let mut output = input.clone();
-            assert_eq!(
-                sim.attempt(
+            let result = sim
+                .attempt(
                     &mut output,
                     0.,
                     0.,
@@ -478,14 +495,98 @@ mod tests {
                     0.001,
                     0.001,
                     0.,
-                    true
+                    true,
                 )
-                .unwrap()
-                .ok,
-                1
+                .unwrap();
+            assert_eq!(result.ok, 1);
+            assert_eq!(
+                (result.t, result.tn, result.dt, result.dtn),
+                (0., 0.001, 0.001, 0.001)
             );
+            assert!(result.err.is_finite() && result.err >= 0.);
             assert!(finite_c(&output));
+            assert_eq!(sim.field(), output);
+            assert!((output[0] - input[0]).norm() > 1e-4);
             sim.filter().unwrap();
+            close(sim.field(), &output);
+        }
+    }
+
+    #[test]
+    fn resident_windows_and_rejected_controls_preserve_field_contract() {
+        for real in [false, true] {
+            let n = 16;
+            let ns = if real { n / 2 + 1 } else { n };
+            let mut c = config(adk());
+            c.plasma = None;
+            c.is_real = real;
+            c.linop.resize(ns, C::default());
+            c.prefactor.resize(ns, C::from(1.));
+            c.filter_frequency = (0..ns).map(|i| 0.2 + 0.03 * i as f64).collect();
+            c.filter_time = (0..n).map(|i| 0.9 - 0.02 * i as f64).collect();
+            let time: Vec<_> = (0..n)
+                .map(|i| {
+                    let x = i as f64;
+                    C::new((0.7 * x).cos(), if real { 0. } else { (0.3 * x).sin() })
+                })
+                .collect();
+            let spec = dft(&time, false);
+            let input = &spec[..ns];
+            let filtered: Vec<_> = spec
+                .iter()
+                .enumerate()
+                .map(|(i, z)| {
+                    let bin = if real { i.min(n - i) } else { i };
+                    z * c.filter_frequency[bin]
+                })
+                .collect();
+            let windowed: Vec<_> = dft(&filtered, true)
+                .iter()
+                .zip(&c.filter_time)
+                .map(|(v, w)| v * w / n as f64)
+                .collect();
+            let expected = dft(&windowed, false);
+            let mut sim = ResidentModeAverage::new(c).unwrap();
+            sim.initialize(input).unwrap();
+            let mut output = vec![C::new(-3., 2.); ns];
+            let untouched = output.clone();
+            for (tn, dt, min, safety) in [
+                (0., 0., 0.01, 0.9),
+                (0., 0.1, 2., 0.9),
+                (0., 0.1, 0.01, 1.1),
+                (f64::MAX, 0.1, 0.01, 0.9),
+                (0., f64::NAN, 0.01, 0.9),
+            ] {
+                let err = sim
+                    .attempt(
+                        &mut output,
+                        0.,
+                        tn,
+                        dt,
+                        1e-6,
+                        1e-10,
+                        safety,
+                        1.,
+                        min,
+                        0.,
+                        true,
+                    )
+                    .err();
+                assert_eq!(err, Some("invalid resident attempt controls"));
+                assert_eq!(output, untouched);
+                assert_eq!(sim.field(), input);
+            }
+            assert_eq!(
+                sim.initialize(&input[1..]),
+                Err("invalid resident initial field")
+            );
+            assert_eq!(
+                sim.extra_stages(input, 0., -1.),
+                Err("invalid resident dense interval")
+            );
+            assert_eq!(sim.field(), input);
+            sim.filter().unwrap();
+            close(sim.field(), &expected[..ns]);
         }
     }
 
@@ -501,20 +602,36 @@ mod tests {
             assert_eq!(rate.rate(x).unwrap(), f64::exp(y));
             assert_eq!(rate.spline_lut.segments[i].x, x);
         }
-        let t = 0.3;
-        let delta = 1.;
-        let d0 = 2.;
-        let d1 = 3.;
-        let log =
-            1. + d0 * t + (3. * delta - 2. * d0 - d1) * t * t + (-2. * delta + d0 + d1) * t * t * t;
-        assert!((rate.rate(2. + 2. * t).unwrap() / f64::exp(log) - 1.).abs() < 1e-13);
-        assert_eq!(rate.rate(0.).unwrap(), 0.);
-        assert_eq!(rate.rate(-10.).unwrap(), rate.rate(5.).unwrap());
+        // Independent Hermite basis on normalized, nonuniform intervals.
+        let knots = [1., 2., 4., 5.];
+        for (i, pair) in knots.windows(2).enumerate() {
+            for t in [0.1_f64, 0.3, 0.8] {
+                let y = i as f64;
+                let x = pair[0] + t * (pair[1] - pair[0]);
+                let log = (1. + 2. * t) * (1. - t).powi(2) * y
+                    + (3. - 2. * t) * t.powi(2) * (y + 1.)
+                    + t * (1. - t).powi(2) * (y + 1.)
+                    + t.powi(2) * (t - 1.) * (y + 2.);
+                for signed in [x, -x] {
+                    assert!(
+                        (rate.rate(signed).unwrap() / log.exp() - 1.).abs() < 1e-13,
+                        "interval {i}, field {signed}"
+                    );
+                }
+            }
+        }
+        for x in [0., 1_f64.next_down(), -1_f64.next_down()] {
+            assert_eq!(rate.rate(x).unwrap(), 0.);
+        }
+        for x in [5_f64.next_up(), -10.] {
+            assert_eq!(rate.rate(x).unwrap(), 3_f64.exp());
+        }
     }
 
     #[test]
     fn invalid_owned_plasma_is_rejected_before_engine_setup() {
-        for index in 0..5 {
+        assert!(ResidentModeAverage::new(config(adk())).is_ok());
+        for index in 0..8 {
             let mut c = config(adk());
             let p = c.plasma.as_mut().unwrap();
             match index {
@@ -522,47 +639,97 @@ mod tests {
                 1 => p.e_ratio = f64::NAN,
                 2 => p.preionfrac = 1.1,
                 3 => p.dt = 0.,
-                _ => p.density = -1.,
+                4 => p.density = -1.,
+                5 => p.preionfrac = -0.1,
+                6 => p.preionfrac = f64::NAN,
+                _ => p.density = f64::INFINITY,
             };
-            assert!(ResidentModeAverage::new(c).is_err());
-        }
-        let IonizationConfig::Adk(mut rate) = adk() else {
-            panic!()
-        };
-        rate.thr = 0.;
-        assert!(IonizationConfig::Adk(rate).into_owned().is_err());
-        for fields in [
-            vec![1., 2., 3.],
-            vec![1., 2., 2., 4.],
-            vec![1., 2., 3., f64::NAN],
-        ] {
-            assert!(
-                IonizationConfig::Ppt {
-                    field: fields,
-                    log_rate: vec![0.; 4],
-                    derivative: vec![1.; 4]
-                }
-                .into_owned()
-                .is_err()
+            assert_eq!(
+                ResidentModeAverage::new(c).err(),
+                Some("invalid resident plasma configuration"),
+                "case {index}"
             );
         }
-        assert!(
-            IonizationConfig::Ppt {
-                field: vec![1e-200, 2e-200, 3e-200, 4e-200],
-                log_rate: vec![0., 1., 3., 6.],
-                derivative: vec![1.; 4]
+        for fraction in [0., 1.] {
+            let mut c = config(adk());
+            let p = c.plasma.as_mut().unwrap();
+            p.preionfrac = fraction;
+            p.density = 0.;
+            assert!(ResidentModeAverage::new(c).is_ok());
+        }
+        for i in 0..7 {
+            for bad in [0., -0.1, f64::NAN, f64::INFINITY] {
+                let IonizationConfig::Adk(mut rate) = adk() else {
+                    unreachable!()
+                };
+                *[
+                    &mut rate.occupancy,
+                    &mut rate.omega_p,
+                    &mut rate.cn_sq,
+                    &mut rate.nstar,
+                    &mut rate.omega_t_prefac,
+                    &mut rate.thr,
+                    &mut rate.avfac,
+                ][i] = bad;
+                assert_eq!(
+                    IonizationConfig::Adk(rate).into_owned().err(),
+                    Some("invalid resident ADK coefficients or nonpositive threshold"),
+                    "ADK {i}, {bad}"
+                );
             }
-            .into_owned()
-            .is_err()
-        );
-        assert!(
-            IonizationConfig::Ppt {
-                field: vec![1e200, 2e200, 3e200, 4e200],
-                log_rate: vec![0., 1., 3., 6.],
-                derivative: vec![1.; 4]
+        }
+        for i in 0..9 {
+            let IonizationConfig::Ppt {
+                mut field,
+                mut log_rate,
+                mut derivative,
+            } = ppt()
+            else {
+                unreachable!()
+            };
+            match i {
+                0 => {
+                    field.pop();
+                    log_rate.pop();
+                    derivative.pop();
+                }
+                1 => field[2] = field[1],
+                2 => field[3] = f64::NAN,
+                3 => field[0] = 0.,
+                4 => {
+                    log_rate.pop();
+                }
+                5 => {
+                    derivative.pop();
+                }
+                6 => log_rate[1] = f64::INFINITY,
+                7 => derivative[2] = f64::NAN,
+                _ => {
+                    field.pop();
+                }
             }
-            .into_owned()
-            .is_err()
-        );
+            assert_eq!(
+                IonizationConfig::Ppt {
+                    field,
+                    log_rate,
+                    derivative
+                }
+                .into_owned()
+                .err(),
+                Some("invalid resident PPT samples"),
+                "PPT {i}"
+            );
+        }
+        for scale in [1e-200, 1e200] {
+            let invalid = IonizationConfig::Ppt {
+                field: vec![scale, 2. * scale, 3. * scale, 4. * scale],
+                log_rate: vec![0., 1., 3., 6.],
+                derivative: vec![1.; 4],
+            };
+            assert_eq!(
+                invalid.into_owned().err(),
+                Some("resident PPT polynomial coefficients exceed finite range")
+            );
+        }
     }
 }

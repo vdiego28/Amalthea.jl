@@ -326,8 +326,8 @@ In this case, all keyword arguments except for `λ0` are ignored.
 - `plasma`: Can be one of
     - `:ADK` -- include plasma using the ADK ionisation rate.
     - `:PPT` -- include plasma using the PPT ionisation rate.
-    - `true` (default) -- same as `:PPT`.
-    - `false` -- ignore plasma.
+    - `true` (full-field default) -- same as `:PPT`.
+    - `false` (envelope default) -- ignore plasma.
     Note that plasma is only available for full-field simulations.
 - `PPT_options::Dict{Symbol, Any}`: when using the PPT ionisation rate for the
     plasma nonlinearity, this allows for fine-tuning of the options in calculating
@@ -715,7 +715,8 @@ end
 
 function makeresponse(grid::Grid.EnvGrid, gas, raman, kerr, plasma, thg, pol,
                       rotation, vibration, PPT_options, preionfrac, temperature)
-    plasma && error("Plasma response for envelope fields has not been implemented yet.")
+    plasma === false || error("Plasma response for envelope fields has not been implemented yet. " *
+                              "Use envelope=false for plasma or disable it with plasma=false.")
     isnothing(thg) && (thg = false)
     out = Any[]
     if kerr
@@ -863,9 +864,6 @@ function makeinputs(mode_s, λ0, pulses::AbstractVector)
     return i
 end
 
-ellphase(ϕ, pol::Symbol) = ellphase(ϕ, 1.0)
-ellphase(ϕ, ε) = addphase(ϕ, π/2 * sign(ε))
-
 ellfac(pol::Symbol) = (1/2, 1/2) # circular
 function ellfac(ε::Number)
     (-1 <= ε <= 1) || throw(DomainError(ε, "Ellipticity must be between -1 and 1."))
@@ -876,33 +874,14 @@ end
 nmult(x::Nothing, fac) = x
 nmult(x, fac) = x*fac
 
-function ellfields(pulse::Union{Pulses.CustomPulse, Pulses.GaussPulse, Pulses.SechPulse})
-    f = pulse.field
-    py, px = ellfac(pulse.polarisation)
-    f1 = Fields.PulseField(f.λ0, nmult(f.energy, py), nmult(f.power, py), f.ϕ, f.Itshape)
-    f2 = Fields.PulseField(f.λ0, nmult(f.energy, px), nmult(f.power, px),
-                           ellphase(f.ϕ, pulse.polarisation), f.Itshape)
-    f1, f2
-end
-
-ellfields(pulse::Pulses.DataPulse) = ellfields(pulse, pulse.field)
-
-function ellfields(pulse::Pulses.DataPulse, pf::Fields.PropagatedField)
-    f = pf.field
-    py, px = ellfac(pulse.polarisation)
-    f1 = Fields.DataField(f.ω, f.Iω, f.ϕω, nmult(f.energy, py), f.ϕ, f.λ0)
-    f2 = Fields.DataField(f.ω, f.Iω, f.ϕω, nmult(f.energy, px),
-                          ellphase(f.ϕ, pulse.polarisation), f.λ0)
-    Fields.PropagatedField(pf.propagator!, f1), Fields.PropagatedField(pf.propagator!, f2)
-end
-
-function ellfields(pulse::Pulses.DataPulse, pf)
-    f = pf
-    py, px = ellfac(pulse.polarisation)
-    f1 = Fields.DataField(f.ω, f.Iω, f.ϕω, nmult(f.energy, py), f.ϕ, f.λ0)
-    f2 = Fields.DataField(f.ω, f.Iω, f.ϕω, nmult(f.energy, px),
-                          ellphase(f.ϕ, pulse.polarisation), f.λ0)
-    f1, f2
+function ellfields(pulse::Union{Pulses.CustomPulse, Pulses.GaussPulse, Pulses.SechPulse,
+                                Pulses.DataPulse})
+    pol = pulse.polarisation
+    py, px = ellfac(pol)
+    phase = pol isa Symbol ? π/2 : π/2 * sign(pol)
+    # scalefield descends through PropagatedField, so both axes keep the
+    # propagator and each receives its own phase and energy (or power).
+    return scalefield(pulse.field, py, 0.0), scalefield(pulse.field, px, phase)
 end
 
 function makenoise(grid, mode_s, inputs, shotnoise::Bool, rng)
@@ -1121,7 +1100,8 @@ function _prop_gnlse_args(γ, flength, βs; λ0, λlims, trange,
             end
             push!(resp, Nonlinear.RamanPolarEnv(grid.to,
                 Raman.CombinedRamanResponse(grid.to,
-                    [Raman.RamanRespNormedSingleDampedOscillator(χ3R * PhysData.ε_0, 1/τ1, τ2)])))
+                    [Raman.RamanRespNormedSingleDampedOscillator(χ3R * PhysData.ε_0, 1/τ1, τ2)];
+                    sampled_fft=true)))
         else
             error("unrecognised value for ramanmodel")
         end

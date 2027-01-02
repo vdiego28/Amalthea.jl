@@ -1,8 +1,6 @@
 import gc
 import json
 import math
-import os
-from pathlib import Path
 import threading
 import tomllib
 import weakref
@@ -10,8 +8,12 @@ import weakref
 import numpy as np
 import pytest
 
-from amalthea_native import prop_capillary, solve_precon
+from _checks import check_scalar_backend, complex_field, oracle_root, relative
+from _profiles import check_interval, check_setup
+from amalthea_native import prop_capillary
 from amalthea_native.capillary import _Capillary
+from amalthea_native.grid import C
+from amalthea_native.modes import MarcatiliMode, _gradient_frame
 from amalthea_native.profiles import _GasProfile
 from amalthea_native._spline import _NormalizedCubic
 from amalthea_native import materials
@@ -39,21 +41,9 @@ def profiles(radius, pressure):
     return radii[radius], pressures[pressure]
 
 
-def relative(a,b):
-    return np.linalg.norm(a-b)/max(np.linalg.norm(b),1e-300)
-
-
-def field(path):
-    data=np.loadtxt(path);n=data.shape[1]//2
-    return data[:,:n]+1j*data[:,n:]
-
-
 @pytest.fixture
 def oracle():
-    root=os.environ.get('AMALTHEA_PROFILE_CAPILLARY_ORACLE')
-    if root is None:
-        pytest.skip('set AMALTHEA_PROFILE_CAPILLARY_ORACLE for profile acceptance')
-    return Path(root)
+    return oracle_root("PROFILE_CAPILLARY")
 
 
 @pytest.mark.parametrize('name',NAMES)
@@ -64,62 +54,76 @@ def test_independent_profile_capillary(oracle,name,monkeypatch,ppt_cache):
     radius,pressure=profiles(kw.pop('radius_profile'),kw.pop('pressure_profile'))
     args=(radius,kw.pop('flength'),kw.pop('gas'),pressure)
     model=_Capillary(*args,**kw,backend='python')
-    initial=field(root/'initial.txt')[:,0]
-    errors={'input':relative(model.initial,initial)}
-    for i in range(1,5):
-        z,rho,area,beta1,beta0=np.loadtxt(root/f'material-{i}.txt')
-        data=np.loadtxt(root/f'setup-{i}.txt');reference=data[:,0]+1j*data[:,1]
-        actual=model.rhs(z,initial)
-        errors[f'rhs-{i}']=relative(actual,reference)
-        errors[f'density-{i}']=relative(model.density,rho)
-        errors[f'area-{i}']=relative(model.area,area)
-        errors[f'beta1-{i}']=relative(model.mode.dispersion(1,model.omega0,z=z),beta1)
-        errors[f'beta0-{i}']=relative(model.mode.beta(model.omega0,z=z),beta0)
-        neff=data[:,4]+1j*data[:,5]
-        errors[f'neff-{i}']=relative(model.mode.neff(model.grid.omega[model.grid.sidx],z=z),neff[model.grid.sidx])
-        if model.h is not None:
-            errors[f'raman-{i}']=relative(model.h,np.loadtxt(root/f'raman-{i}.txt'))
-        if model.variable:
-            with monkeypatch.context() as patch:
-                patch.setattr(model.mode,'neff',lambda omega,**kwargs:neff[model.grid.sidx])
-                patch.setattr(model.mode,'dispersion',lambda *args,**kwargs:beta1)
-                patch.setattr(model.mode,'beta',lambda *args,**kwargs:beta0)
-                errors[f'linear-same-input-{i}']=relative(model.linear_operator(z),data[:,2]+1j*data[:,3])
-    print(name,'setup',errors)
-    assert max(errors.values())<1e-13
-    samples=field(root/'linear-samples.txt');positions=np.loadtxt(root/'linear-positions.txt')
-    transferred=dict(zip(positions,samples.T))
-    short=solve_precon(model.rhs,lambda z:transferred[z],initial,STEP,dt=STEP,min_dt=STEP,max_dt=STEP,
-                      rtol=1e-9,atol=1e-12,saveN=7,locextrap=kw['locextrap'],step_filter=model.window)
-    np.testing.assert_array_equal(short.z,np.loadtxt(root/'interval-z.txt'))
-    error=relative(short.field,field(root/'interval.txt'));print(name,'interval',error)
-    assert error<1e-13
+    gas, grid, *_ = name.split('-')
+    assert args[1] == LENGTH and args[2] == gas and kw['envelope'] == (grid == 'env')
+    assert model.variable == (not name.endswith('-base'))
+    structured = grid == 'real' and isinstance(pressure, tuple) and not callable(radius)
+    assert (model._gradient_beta1 is not None) == structured
+    assert kw['locextrap'] == (not name.endswith('-fourth'))
+    assert (model.plasma is not None) == name.endswith('-plasma')
+    raman = gas != 'Ar' and not name.endswith('-no-raman')
+    initial = check_setup(root, model, monkeypatch, 'python', raman=[raman])
+    check_interval(root, model, initial, STEP, kw['locextrap'])
     for fixed in (True,False):
         result=prop_capillary(*args,**kw,backend='python',init_dz=STEP,min_dz=STEP if fixed else 1e-15,
                               max_dz=STEP,rtol=1e-9,atol=1e-12)
         suffix='fixed' if fixed else 'adaptive'
+        check_scalar_backend(result, 'python')
+        assert result.metadata['linear_operator'] == ('python' if model.variable else 'constant')
+        assert result.metadata['locextrap'] is kw['locextrap']
         np.testing.assert_array_equal(result.z,np.loadtxt(root/f'{suffix}-z.txt'))
-        error=relative(result.field,field(root/f'{suffix}.txt'));print(name,suffix,error)
+        error=relative(result.field,complex_field(root/f'{suffix}.txt'));print(name,suffix,error)
         assert error<1e-6
-    if (root/'entrypoint.txt').is_file():
+    if name in ('Ar-env-rise', 'Ar-real-taper', 'N2-real-plasma', 'N2-env-thg'):
         result=prop_capillary(*args,**kw,backend='auto')
-        error=relative(result.field,field(root/'entrypoint.txt'));print(name,'entrypoint',error)
-        assert error<1e-6 and result.metadata['backend']=='python'
+        error=relative(result.field,complex_field(root/'entrypoint.txt'));print(name,'entrypoint',error)
+        np.testing.assert_array_equal(result.z, np.loadtxt(root / 'entrypoint-z.txt'))
+        check_scalar_backend(result, 'python', requested='auto')
+        assert error < 1e-6
+
+
+def test_pressure_frames_against_full_beta_derivative(oracle):
+    frames = tomllib.loads((oracle/'frames.toml').read_text())['frames']
+    gases = set()
+    ultraviolet = {}
+    for case in frames:
+        gas, kind = case['gas'], case['kind']
+        profile = _GasProfile(gas, (0., 4.), LENGTH, materials.ROOMTEMP)
+        mode = MarcatiliMode(125e-6, core_index=profile.core_index, kind=kind,
+                             n=1 if kind == 'HE' else 0, m=2, model=case['model'], loss=case['loss'])
+        beta1 = _gradient_frame(mode, gas, 2*math.pi*C/case['wavelength'])
+        assert case['positions'] == [0., .37*LENGTH, 1.2*LENGTH]
+        actual = [beta1(profile.density(z)) for z in case['positions']]
+        np.testing.assert_allclose(actual, case['beta1'], rtol=1e-13, atol=0)
+        if case['wavelength'] == 1030e-9:
+            gases.add(gas)
+        else:
+            assert gas == 'Ar' and case['wavelength'] == 128e-9
+            ultraviolet[kind, case['model'], case['loss']] = np.array(case['beta1'])
+    assert gases == set(materials._GASES)
+    assert len(frames) == len(gases) + 12
+    for kind in ('HE', 'TE', 'TM'):
+        # Full-model loss suppression retains the same real part. In the
+        # reduced model the complex wall correction changes it in the UV.
+        np.testing.assert_array_equal(ultraviolet[kind, 'full', True],
+                                      ultraviolet[kind, 'full', False])
+        assert relative(ultraviolet[kind, 'reduced', True],
+                        ultraviolet[kind, 'reduced', False]) > 1e-12
 
 
 def test_profile_oracle_effects(oracle):
     for grid in ('env','real'):
-        base=field(oracle/f'Ar-{grid}-base'/'adaptive.txt')
+        base=complex_field(oracle/f'Ar-{grid}-base'/'adaptive.txt')
         for kind in ('rise','fall','multi','pressure','taper','both'):
-            effect=relative(field(oracle/f'Ar-{grid}-{kind}'/'adaptive.txt'),base)
+            effect=relative(complex_field(oracle/f'Ar-{grid}-{kind}'/'adaptive.txt'),base)
             print('Ar',grid,kind,'effect',effect);assert effect>1e-5
         for kind in ('flat-pressure','flat-radius'):
-            assert relative(field(oracle/f'Ar-{grid}-{kind}'/'adaptive.txt'),base)<1e-6
+            assert relative(complex_field(oracle/f'Ar-{grid}-{kind}'/'adaptive.txt'),base)<1e-6
     for base,control in [('N2-real','N2-real-no-raman'),('N2-real','N2-real-plasma'),
                          ('H2-real','H2-real-plasma'),('N2-real','N2-real-rotation'),
                          ('N2-real','N2-real-hot'),('N2-real','N2-real-no-kerr'),
                          ('N2-real','N2-real-no-thg')]:
-        effect=relative(field(oracle/control/'adaptive.txt'),field(oracle/base/'adaptive.txt'))
+        effect=relative(complex_field(oracle/control/'adaptive.txt'),complex_field(oracle/base/'adaptive.txt'))
         print(base,control,'effect',effect);assert effect>1e-5
 
 
@@ -130,6 +134,8 @@ def test_pressure_gradient_spline_oracle(oracle,name,gas,Z,P):
     profile=_GasProfile(gas,(Z,P),LENGTH,materials.ROOMTEMP)
     reference=np.loadtxt(oracle/f'gradient-{name}'/'spline.txt')
     samples=np.loadtxt(oracle/f'gradient-{name}'/'samples.txt')
+    assert reference.shape == (1024, 3) and samples.shape == (137, 3)
+    assert np.all(np.diff(samples[:, 0]) > 0) and samples[0, 0] < 0 < LENGTH < samples[-1, 0]
     assert relative(profile.spline.x,reference[:,0])<1e-13
     assert relative(profile.spline.y,reference[:,1])<1e-13
     same=_NormalizedCubic(reference[:,0],reference[:,1])
@@ -137,7 +143,11 @@ def test_pressure_gradient_spline_oracle(oracle,name,gas,Z,P):
     pressure=np.array([profile.pressure(z) for z in samples[:,0]])
     density=np.array([profile.density(z) for z in samples[:,0]])
     errors={'pressure':relative(pressure,samples[:,1]),'density':relative(density,samples[:,2])}
-    print(name,'gradient',errors);assert max(errors.values())<1e-13
+    print(name, 'gradient', errors)
+    assert all(error < 1e-13 for error in errors.values())
+    expected = np.sqrt(np.interp(samples[:, 0], Z, np.square(P)))
+    np.testing.assert_allclose(pressure, expected, rtol=1e-13, atol=0)
+    np.testing.assert_array_equal([profile.pressure(z) for z in Z], P)
     if name=='rise':
         assert profile.density(0)==0 and profile.pressure(-1)==0 and profile.pressure(1)==4
 
@@ -151,6 +161,7 @@ def test_density_spline_refinement():
         spline=_NormalizedCubic(nodes,materials.density('Ar',nodes))
         errors.append(relative(spline(pressures),exact))
     print('density spline refinement',errors)
+    assert errors[0] > errors[1] > errors[2]
     assert errors[-1]<1e-6 and errors[-1]<.1*errors[0]
 
 
@@ -163,9 +174,13 @@ def test_profile_callbacks_positions_ownership_and_backend(envelope,tmp_path):
     positions=np.array([0.,.00007,LENGTH]);pressure=np.array([2.,4.,1.])
     options=BASE|dict(envelope=envelope,init_dz=STEP,min_dz=STEP,max_dz=STEP)
     reference=prop_capillary(radius,LENGTH,'N2',(positions,pressure),**options,backend='python')
+    expected_trace = seen.copy()
+    seen.clear()
     actual=prop_capillary(radius,LENGTH,'N2',(positions,pressure),**options)
+    assert seen == expected_trace
+    check_scalar_backend(actual, 'python', requested='auto')
     assert relative(actual.field,reference.field)<1e-13
-    assert actual.metadata['backend']=='python' and 'profiles' in actual.metadata['backend_reason']
+    assert 'profiles' in actual.metadata['backend_reason']
     assert any(0<z<STEP for z,_ in seen) and any(z>LENGTH for z,_ in seen)
     assert all(thread==threading.get_ident() for _,thread in seen)
     count=len(seen)
@@ -176,35 +191,40 @@ def test_profile_callbacks_positions_ownership_and_backend(envelope,tmp_path):
     actual.save_npz(tmp_path/'profile.npz')
     with np.load(tmp_path/'profile.npz',allow_pickle=False) as archive:
         parameters=json.loads(str(archive['parameters']))
-        assert parameters['pressure'][1]==[2.,4.,1.] and 'callable' in parameters['radius']
+        assert parameters['pressure'] == [[0., .00007, LENGTH], [2., 4., 1.]]
+        assert 'callable' in parameters['radius']
         np.testing.assert_array_equal(archive['Eomega'],actual.field)
 
 
 @pytest.mark.parametrize('parameter', ['radius','pressure'])
 def test_profile_stage_exception_identity(parameter):
-    marker=LookupError('original profile exception')
+    calls = []
     def callback(z):
+        calls.append(z)
         if z>0:raise marker
         return 125e-6 if parameter=='radius' else 2.
     radius,pressure=(callback,2.) if parameter=='radius' else (125e-6,callback)
     for _ in range(3):
+        marker = LookupError('original profile exception')
+        calls.clear()
         with pytest.raises(LookupError) as caught:
             prop_capillary(radius,LENGTH,'Ar',pressure,**BASE)
         assert caught.value is marker
+        assert calls[0] == 0 and calls[-1] > 0 and all(z == 0 for z in calls[:-1])
 
 
 @pytest.mark.parametrize('parameter,bad',[(parameter,bad) for parameter in ('radius','pressure')
     for bad in ([1.],complex(1),np.nan,np.inf,-1.)]+[('radius',0.)])
 def test_invalid_profile_callback_results(parameter,bad):
     radius,pressure=(lambda z:bad,2.) if parameter=='radius' else (125e-6,lambda z:bad)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=parameter):
         prop_capillary(radius,LENGTH,'Ar',pressure,**BASE)
 
 
 @pytest.mark.parametrize('pressure',[(0.,0.),(1.,-1.),(1.,np.inf),(1.,2.,3.),
     ([0.,0.],[1.,2.]),([0.,2.,1.],[1.,2.,3.]),([0.,1.],[1.]),([0.,1.],[1.,complex(2)])])
 def test_invalid_gradient(pressure):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match='gradient'):
         prop_capillary(125e-6,LENGTH,'Ar',pressure,**BASE)
 
 
@@ -235,20 +255,24 @@ def test_profile_loss_clamp_and_zero_density(oracle,envelope):
         operator=model.linop(0.) if variable else model.linop
         limit=3000 if variable else 1500
         assert np.count_nonzero(operator.real==-limit)>10
-        reference=field(oracle/'limits'/f'{name}-linop.txt')[:,0]
+        reference=complex_field(oracle/'limits'/f'{name}-linop.txt')[:,0]
         np.testing.assert_allclose(operator.real,reference.real,rtol=1e-13,atol=0)
         result=prop_capillary(radius,LENGTH,'Ar',2.,**options,raman=False)
-        error=relative(result.field,field(oracle/'limits'/f'{name}.txt'))
+        error=relative(result.field,complex_field(oracle/'limits'/f'{name}.txt'))
         print(name,'loss clamp solve',error);assert error<1e-6
         results.append(result.field)
     effect=relative(results[1],results[0]);print(envelope,'clamp effect',effect);assert effect>1e-5
     zero=_Capillary(125e-6,LENGTH,'N2',(0.,2.),**options,raman=True)
     name=f'zero-{"env" if envelope else "real"}'
-    np.testing.assert_array_equal(zero.rhs(0.,zero.initial),field(oracle/'limits'/f'{name}-rhs.txt')[:,0])
+    expected = complex_field(oracle / 'limits' / f'{name}-rhs.txt')[:, 0]
+    assert not np.any(expected)
+    np.testing.assert_array_equal(zero.rhs(0., zero.initial), expected)
+    assert np.any(zero.rhs(LENGTH, zero.initial))
     result=prop_capillary(125e-6,LENGTH,'N2',(0.,2.),**options,raman=True)
-    error=relative(result.field,field(oracle/'limits'/f'{name}.txt'))
+    error=relative(result.field,complex_field(oracle/'limits'/f'{name}.txt'))
     print(name,'solve',error);assert error<1e-6
     vacuum=prop_capillary(125e-6,LENGTH,'N2',lambda z:0.,**options,raman=True)
-    assert np.all(np.isfinite(vacuum.field))
+    off = prop_capillary(125e-6, LENGTH, 'N2', lambda z: 0., **options, raman=False)
+    assert np.any(vacuum.field) and relative(vacuum.field, off.field) < 1e-13
     with pytest.raises(ValueError,match='zero-density'):
         prop_capillary(125e-6,LENGTH,'H2',(0.,2.),**options,raman=True)

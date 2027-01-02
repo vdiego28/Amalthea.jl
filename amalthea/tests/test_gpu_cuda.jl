@@ -1,54 +1,20 @@
 using TestItems
 
 @testitem "Julia-Rust Phase 5 GPU CUDA Dispatch" tags=[:rust] begin
-    require_cuda = get(ENV, "AMALTHEA_REQUIRE_CUDA_TESTS", "0") == "1"
-    _LIB_EXT = Sys.iswindows() ? "dll" : Sys.isapple() ? "dylib" : "so"
-    LIB_PATH = if Sys.iswindows()
-        joinpath(@__DIR__, "../target/release/amalthea.dll")
-    else
-        joinpath(@__DIR__, "../target/release/libamalthea.$_LIB_EXT")
-    end
-
+    include("ffi_helpers.jl")
+    required = get(ENV, "AMALTHEA_REQUIRE_CUDA_TESTS", "0") == "1"
     if !isfile(LIB_PATH)
-        require_cuda && error(
-            "CUDA tests are required, but the Rust shared library was not found at $LIB_PATH")
-        @warn "Skipping Rust GPU dispatch test: shared library not found at $LIB_PATH. " *
-              "Build it with `cargo build --release` in amalthea/ (or run `]build Amalthea`)."
-        return
-    end
-    
-    # Initialize the simulation engine with GpuCuda (5)
-    engine_ptr = ccall(
-        (:init_simulation_engine, LIB_PATH),
-        Ptr{Cvoid},
-        (Cint,),
-        5 # GpuCuda
-    )
-    @test engine_ptr != C_NULL
-    
-    # Retrieve active hardware path
-    active_path = ccall(
-        (:get_active_hardware_path, LIB_PATH),
-        Cint,
-        (Ptr{Cvoid},),
-        engine_ptr
-    )
-    
-    # In CI environments lacking CUDA/Vulkan drivers, tests involving GPU dispatch
-    # should allow fallback active paths instead of strictly expecting the CUDA path (5).
-    if require_cuda
-        @test active_path == 5
+        required && error("CUDA tests require a Rust library at $LIB_PATH")
+        @test_skip isfile(LIB_PATH)
     else
-        @test active_path in (1, 2, 3, 4, 5, 6)
+        path = resolved_path(5)
+        if required || path == 5
+            @test path == 5
+        else
+            # Forced CUDA falls through Vulkan and then the CPU cascade.
+            @test path == resolved_path(6)
+            @test path in (1, 2, 3, 4, 6, 7)
+            @test_skip "CUDA driver/device unavailable"
+        end
     end
-    println("Active hardware path returned from Rust engine: ", active_path)
-    
-    # Free the engine
-    ccall(
-        (:free_simulation_engine, LIB_PATH),
-        Cvoid,
-        (Ptr{Cvoid},),
-        engine_ptr
-    )
-    println("Successfully verified dynamic GPU CUDA dispatch from Julia FFI.")
 end

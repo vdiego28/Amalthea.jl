@@ -1,21 +1,28 @@
 """Independent modal geometry oracle, analytic integrals and callback contracts."""
+import gc
 import json
 import math
-import os
-from pathlib import Path
 import threading
 import tomllib
+import weakref
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
+from _checks import oracle_root, readfield, relative
 from amalthea_native import Mode, MarcatiliMode
 from amalthea_native import quadrature
-from amalthea_native.spatial import _ModeSpace, _POWER_FACTOR, _normalization
+from amalthea_native.spatial import _ModeSpace, _POWER_FACTOR
 
 A = 125e-6
-CASES = ('radial', 'radial-full', 'polarized', 'mixed', 'x-only', 'cartesian', 'cartesian-reduced')
+# Independent expected geometry and modal count for each exported branch.
+CASES = {
+    'radial': ('y', False, 2), 'radial-full': ('y', True, 2),
+    'polarized': ('xy', False, 3), 'mixed': ('xy', True, 4),
+    'x-only': ('x', True, 2), 'cartesian': ('xy', True, 2),
+    'cartesian-reduced': ('xy', False, 2),
+}
 
 
 def radius(z):
@@ -53,60 +60,75 @@ class EquivalentMode(Mode):
         return self.wrapped.field(xy, z=z)
 
 
-def relative(a, b):
-    return np.linalg.norm(np.asarray(a)-b)/np.linalg.norm(b)
-
-
-def readcomplex(path, shape):
-    raw = np.loadtxt(path)
-    return (raw[:, 0] + 1j*raw[:, 1]).reshape(shape, order='F')
-
-
-@pytest.fixture
-def oracle():
-    root = os.environ.get('AMALTHEA_SPATIAL_ORACLE')
-    if root is None:
-        pytest.skip('set AMALTHEA_SPATIAL_ORACLE to the independent Julia fixture')
-    root = Path(root)
-    assert all((root/name/'projection-2-refined.txt').exists() for name in CASES)
-    return root
+def _check_budget(result, rtol):
+    assert 0 < result.evaluations <= 100_000
+    assert np.isfinite(result.error).all() and np.all(result.error >= 0)
+    assert result.error.shape == (*result.value.shape, 2)
+    assert relative(result.error_norm, np.linalg.norm(result.error)) < 1e-13
+    assert relative(result.tolerance, rtol*np.linalg.norm(result.value)) < 1e-13
+    assert 0 <= result.error_norm <= result.tolerance
 
 
 @pytest.mark.parametrize('name', CASES)
-def test_independent_spatial_oracle(oracle, name):
-    root = oracle/name
+def test_independent_spatial_oracle(name):
+    root = oracle_root("SPATIAL") / name
     spec = tomllib.loads((root/'parameters.toml').read_text())
+    components, full, count = CASES[name]
+    assert spec['components'] == components and spec['full'] is full
+    assert spec['tapered'] is (name == 'cartesian-reduced')
+    assert bool(spec['modes']) is (not name.startswith('cartesian'))
+    if name == 'mixed':
+        assert [m['kind'] for m in spec['modes']] == ['HE', 'HE', 'TE', 'TM']
+    if name == 'polarized':
+        assert spec['modes'][1]['phi'] == math.pi/2
     modes = ([MarcatiliMode(radius, 'Ar', 2., **item) for item in spec['modes']]
              if spec['modes'] else [CartesianMode(1, spec['tapered']), CartesianMode(2, spec['tapered'])])
-    space = _ModeSpace(modes, components=spec['components'], full=spec['full'])
-    field = readcomplex(root/'field.txt', (5, len(modes)))
+    assert len(modes) == count
+    space = _ModeSpace(modes, components=components, full=full)
+    field = readfield(root/'field.txt', (5, len(modes)))
     shape = field.shape
+    assert np.all(np.abs(field) > 0)
     records = []
     for zi, z in enumerate((0., .137), 1):
         geometry = space.at(z)
         points = np.loadtxt(root/f'points-{zi}.txt')
-        expected = readcomplex(root/f'synthesis-{zi}.txt', (5, len(space.indices), len(points)))
+        assert points.shape == (5, 2) and np.isfinite(points).all()
+        if geometry.kind == 'cartesian':
+            assert points[-1, 1] == radius(z)/2
+        else:
+            assert points[-1, 0] == radius(z)
+        expected = readfield(root/f'synthesis-{zi}.txt', (5, len(space.indices), len(points)))
         synthesis = geometry.synthesize(field, points)
-        assert relative(synthesis, expected.transpose(2, 0, 1)) < 1e-13
+        assert np.any(synthesis) and not np.any(synthesis[-1])
+        synthesis_error = relative(synthesis, expected.transpose(2, 0, 1))
+        assert synthesis_error < 1e-13
         nodes = (synthesis*np.sum(np.abs(synthesis)**2, axis=2, keepdims=True)) @ geometry.matrix(points).transpose(0,2,1)
-        expected_nodes = readcomplex(root/f'nodes-{zi}.txt', (*field.shape, len(points))).transpose(2,0,1)
+        expected_nodes = readfield(root/f'nodes-{zi}.txt', (*field.shape, len(points))).transpose(2,0,1)
         node_error = relative(nodes, expected_nodes)
         assert node_error < 1e-13
-        assert relative(geometry.scales**2, np.loadtxt(root/f'normalization-{zi}.txt')) < 1e-13
-        wanted = readcomplex(root/f'projection-{zi}-refined.txt', shape)
-        julia_fine = readcomplex(root/f'projection-{zi}-fine.txt', shape)
-        response = lambda physical, points: physical*np.sum(np.abs(physical)**2, axis=2, keepdims=True)
-        coarse = geometry.project(field, response, rtol=1e-4)
-        fine = geometry.project(field, response, rtol=1e-10)
-        refined = geometry.project(field, response, rtol=1e-12)
-        errors = [relative(item.value, wanted) for item in (coarse, fine, refined)]
-        assert errors[1] < 1e-9
-        assert errors[2] < 1e-11
-        assert relative(julia_fine, wanted) < 1e-9
-        for item in (coarse, fine, refined):
-            assert item.error_norm <= item.tolerance
-        records.append(dict(z=z, errors=errors, node_error=node_error, evaluations=refined.evaluations,
-                            julia_refinement=relative(julia_fine, wanted)))
+        norm_error = relative(geometry.scales**2, np.loadtxt(root/f'normalization-{zi}.txt'))
+        assert norm_error < 1e-13
+
+        def response(physical, points):
+            return physical*np.sum(np.abs(physical)**2, axis=2, keepdims=True)
+
+        wanted = readfield(root/f'projection-{zi}-refined.txt', shape)
+        assert np.any(wanted)
+        records_z = []
+        for tag, tol, limit in (('coarse', 1e-4, 1e-4), ('fine', 1e-10, 1e-9), ('refined', 1e-12, 1e-11)):
+            julia = wanted if tag == 'refined' else readfield(root/f'projection-{zi}-{tag}.txt', shape)
+            err, budget = np.loadtxt(root/f'error-{zi}-{tag}.txt')
+            assert 0 <= err <= budget
+            assert relative(budget, tol*np.linalg.norm(julia)) < 1e-13
+            result = geometry.project(field, response, rtol=tol)
+            _check_budget(result, tol)
+            comparison, refinement = relative(result.value, wanted), relative(julia, wanted)
+            assert comparison < limit and refinement < limit, (tag, comparison, refinement)
+            records_z.append(dict(tag=tag, error=comparison, julia_refinement=refinement,
+                                  ratio=result.error_norm/result.tolerance,
+                                  evaluations=result.evaluations))
+        records.append(dict(z=z, normalization=norm_error, synthesis=synthesis_error,
+                            node_error=node_error, integrals=records_z))
     print('spatial', name, json.dumps(records))
 
 
@@ -163,15 +185,23 @@ def test_independent_quadrature_rule_and_analytic_complex_array(rule):
     value = quadrature.integrate(lambda p:np.exp(p[:,0,None,None])*np.sin(p[:,1,None,None])*coeff,
                                 [0.,0.],[1.,1.],rtol=1e-10,rule=rule)
     assert relative(value.value,exact)<1e-10
-    assert value.error_norm<=value.tolerance
+    _check_budget(value, 1e-10)
 
 
 def test_global_norm_not_component_tolerance(monkeypatch):
     # Each component is below atol=.1; their joint L2 error exceeds it.
     fake = SimpleNamespace(estimate=np.zeros((4,4,2)),error=np.full((4,4,2),.05),status='converged')
-    monkeypatch.setattr(quadrature,'cubature',lambda *args,**kwargs:fake)
+    calls = []
+
+    def misreported(*args, **kwargs):
+        assert kwargs['workers'] == 1
+        calls.append(kwargs['max_subdivisions'])
+        return fake
+
+    monkeypatch.setattr(quadrature, 'cubature', misreported)
     with pytest.raises(RuntimeError,match='global L2'):
         quadrature.integrate(lambda p:p,[0.],[1.],rtol=0.,atol=.1)
+    assert calls == [0, 4, 16, 64, 256, 1024, 4096, 16384]
 
 
 def test_scaled_norm_avoids_overflow_and_underflow():
@@ -187,7 +217,8 @@ def test_global_acceptance_after_bounded_subdivision(monkeypatch):
         return SimpleNamespace(estimate=np.zeros((2,2)),error=np.full((2,2),error),status='not_converged')
     monkeypatch.setattr(quadrature,'cubature',partial)
     result=quadrature.integrate(lambda p:p,[0.],[1.],rtol=0.,atol=1.)
-    assert calls==[0,4] and result.error_norm==.8
+    assert calls == [0,4] and result.error_norm == .8 and result.tolerance == 1.
+    assert not np.any(result.value)
 
 
 @pytest.mark.parametrize('error,accepted', [(1e306,False),(1e292,True),(1e308,False)])
@@ -213,17 +244,25 @@ def test_serial_callbacks_ownership_and_fresh_position():
     field=np.array([[1.+.2j]])
     before=field.copy()
     def response(physical,points):
-        threads.append(threading.get_ident());retained.append((physical.copy(),physical,points))
+        threads.append(threading.get_ident())
+        retained.append((physical.copy(), physical, points.copy(), points))
         return physical
     first=space.at(.137).project(field,response,rtol=1e-10)
     second=space.at(.271).project(field,response,rtol=1e-10)
     assert positions==[.137,.271]
-    assert len(set(threads))==1
+    assert set(threads) == {threading.get_ident()}
     assert np.array_equal(field,before)
     assert relative(first.value,second.value)<1e-13  # normalized power integral
-    for expected,actual,points in retained:assert np.array_equal(actual,expected)
-    first.value[:]=0
-    assert np.any(second.value)
+    assert relative(first.value*_POWER_FACTOR, field) < 1e-13
+    # Mutating earlier callback arguments must leave later ones untouched.
+    for expected, actual, locations, points in retained:
+        np.testing.assert_array_equal(actual, expected)
+        np.testing.assert_array_equal(points, locations)
+        actual.fill(np.nan)
+        points.fill(np.nan)
+    first.value[:] = 0
+    assert relative(second.value*_POWER_FACTOR, before) < 1e-13
+    np.testing.assert_array_equal(field, before)
 
 
 def test_callback_original_exception_and_invalid_response():
@@ -247,9 +286,13 @@ def test_custom_mode_rejects_invalid_outputs(fault):
         def dimlimits(self,*,z=0.):
             return ('polar',(0.,0.),(-1.,1.)) if fault=='domain' else super().dimlimits(z=z)
         def neff(self,omega,*,z=0.):return np.ones((2,2)) if fault=='neff' else super().neff(omega,z=z)
-    with pytest.raises(ValueError):
-        if fault=='neff':Bad().beta(np.array([1e15,2e15]))
-        else:_ModeSpace([Bad()]).at(0.)
+    reason = {'shape': 'x/y components', 'complex': 'must be real', 'nan': 'nonfinite',
+              'normalization': 'normalization', 'domain': 'increasing', 'neff': 'neff'}
+    with pytest.raises(ValueError, match=reason[fault]):
+        if fault == 'neff':
+            Bad().beta(np.array([1e15, 2e15]))
+        else:
+            _ModeSpace([Bad()]).at(0.)
 
 
 def test_domain_boundaries_and_domain_mismatch():
@@ -261,27 +304,76 @@ def test_domain_boundaries_and_domain_mismatch():
     with pytest.raises(ValueError,match='same integration domain'):
         _ModeSpace([mode,MarcatiliMode(A*2,'Ar',2.)]).at(0.)
     geometry=_ModeSpace([CartesianMode()]).at(0.)
-    assert np.all(geometry.matrix([[A,0.],[0.,A/2],[-A,0.]])==0)
+    assert not np.any(geometry.matrix([[A,0.],[0.,A/2],[-A,0.],[0.,-A/2],[2*A,0.]]))
+    assert np.any(geometry.matrix([[np.nextafter(A, 0.), 0.]]))
+    for points in ([[1.]], [[0., 1j]], [[0., np.nan]]):
+        with pytest.raises(ValueError, match='spatial points'):
+            geometry.matrix(points)
+    for field in (np.ones(1), np.ones((2, 2)), np.array([[np.inf]])):
+        with pytest.raises(ValueError, match='modal field'):
+            geometry.synthesize(field, [[0., 0.]])
+        with pytest.raises(ValueError, match='modal field'):
+            geometry.project(field, lambda f, p: f)
 
 
-@pytest.mark.parametrize('options', [dict(rtol=-1),dict(atol=-1),dict(rtol=0,atol=0),
-                                    dict(rtol=float('nan')),dict(maxevals=0),dict(batch_size=0),dict(rule='wrong')])
-def test_invalid_quadrature_controls(options):
-    with pytest.raises(ValueError):quadrature.integrate(lambda p:p,[0.],[1.],**options)
+@pytest.mark.parametrize('options,reason', [
+    (dict(rtol=-1), 'tolerances'), (dict(atol=-1), 'tolerances'),
+    (dict(rtol=0, atol=0), 'tolerances'), (dict(rtol=np.nan), 'tolerances'),
+    (dict(maxevals=0), 'limits'), (dict(batch_size=0), 'limits'),
+    (dict(rule='wrong'), 'rule'), (dict(rule='genz-malik'), 'dimension'),
+])
+def test_invalid_quadrature_controls(options, reason):
+    with pytest.raises(ValueError, match=reason):
+        quadrature.integrate(lambda p: pytest.fail('called invalid rule'), [0.], [1.], **options)
 
 
 def test_quadrature_budget_and_invalid_arrays():
-    with pytest.raises(RuntimeError,match='maxevals'):
-        quadrature.integrate(lambda p:np.sin(100*p),[0.],[1.],maxevals=10)
-    for fun in (lambda p:np.ones(2),lambda p:np.full_like(p,np.nan)):
-        with pytest.raises(ValueError):quadrature.integrate(fun,[0.],[1.])
+    for lower, upper in (([0.], [1., 2.]), ([1.], [1.]), ([0.], [np.inf]), ([0j], [1.])):
+        with pytest.raises(ValueError, match='integration limits'):
+            quadrature.integrate(lambda p: p, lower, upper)
+    batches = []
+
+    def wave(points):
+        batches.append(len(points))
+        return np.sin(100*points)
+
+    with pytest.raises(RuntimeError, match='maxevals=10'):
+        quadrature.integrate(wave, [0.], [1.], maxevals=10, batch_size=4)
+    assert batches == [4, 4]
+    for fun, reason in ((lambda p: np.ones(2), 'integrand must return'),
+                        (lambda p: np.full_like(p, np.nan), 'nonfinite')):
+        with pytest.raises(ValueError, match=reason):
+            quadrature.integrate(fun, [0.], [1.])
+
+    calls = []
+    def changes_shape(p):
+        calls.append(len(p))
+        return np.ones((len(p), len(calls)))
+
+    with pytest.raises(ValueError, match='changed its field shape'):
+        quadrature.integrate(changes_shape, [0.], [1.], batch_size=3)
+    assert calls == [3, 3]
+
+
+@pytest.mark.parametrize('estimate,error', [(np.inf, 0.), (0., np.nan), (1., -1.)])
+def test_invalid_quadrature_results(monkeypatch, estimate, error):
+    fake = SimpleNamespace(estimate=np.array([[estimate, 0.]]), error=np.full((1, 2), error))
+    monkeypatch.setattr(quadrature, 'cubature', lambda *args, **kw: fake)
+    with pytest.raises(RuntimeError, match='invalid estimate or error'):
+        quadrature.integrate(lambda p: p, [0.], [1.])
 
 
 def test_repeated_geometry_destruction():
+    references = []
     for i in range(12):
-        geometry=_ModeSpace([CartesianMode()]).at(i/100.)
-        value=geometry.project(np.ones((3,1)),lambda f,p:f,rtol=1e-10)
-        assert np.allclose(value.value,1/_POWER_FACTOR,rtol=1e-13)
+        mode = CartesianMode()
+        geometry = _ModeSpace([mode]).at(i/100.)
+        value = geometry.project(np.ones((3, 1)), lambda f, p: f, rtol=1e-10)
+        assert relative(value.value*_POWER_FACTOR, np.ones((3, 1))) < 1e-13
+        references.extend((weakref.ref(geometry), weakref.ref(mode)))
+    del geometry, mode
+    gc.collect()
+    assert all(ref() is None for ref in references)
 
 
 @pytest.mark.parametrize('method', ['field', 'N', 'dimlimits'])
@@ -303,3 +395,46 @@ def test_polar_annular_normalization():
     assert abs(mode.N()/exact-1)<1e-14
     value=_ModeSpace([mode],components='y',full=False).at(0.).project(np.ones((1,1)),lambda f,p:f,rtol=1e-12)
     assert abs(value.value[0,0]*_POWER_FACTOR-1)<1e-14
+
+
+@pytest.mark.parametrize('frequency', [1., 12., 42.])
+def test_radial_pilot_matches_scipy_and_budget(frequency, monkeypatch):
+    # Exercise one interval, the initial split and further adaptive retries.
+    def wave(nodes):
+        return np.exp(1j * frequency * nodes) * np.array([1., 1j])
+
+    options = dict(rtol=1e-8)
+    reference = quadrature.integrate(wave, [0.], [1.], **options)
+    calls = []
+    original = quadrature.cubature
+
+    def record(*args, **kwargs):
+        calls.append(kwargs['max_subdivisions'])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(quadrature, 'cubature', record)
+    options['_pilot'] = quadrature._RadialGK21(0., 1.)
+    result = quadrature.integrate(wave, [0.], [1.], **options)
+    exact = np.expm1(1j * frequency)/(1j * frequency) * np.array([1., 1j])
+    assert relative(result.value, exact) < 1e-11
+    assert bool(calls) == (frequency == 42.)
+    if frequency != 42.:
+        assert result.evaluations == (52 if frequency == 1. else 156)
+    assert all(limit > 0 for limit in calls)
+    assert result.evaluations == reference.evaluations
+    assert result.error_norm <= result.tolerance
+    np.testing.assert_allclose(result.value, reference.value, rtol=1e-13, atol=1e-15)
+    np.testing.assert_allclose(result.error, reference.error, rtol=1e-13, atol=1e-15)
+    with pytest.raises(RuntimeError, match='maxevals'):
+        quadrature.integrate(wave, [0.], [1.], maxevals=result.evaluations-1, **options)
+
+
+def test_radial_pilot_nonfinite_and_other_rule():
+    pilot = quadrature._RadialGK21(0., 1.)
+    with pytest.raises(ValueError, match='nonfinite'):
+        quadrature.integrate(lambda nodes: nodes.astype(complex)*np.nan, [0.], [1.], _pilot=pilot)
+    result = quadrature.integrate(lambda nodes: nodes, [0.], [1.], rule='gk15', _pilot=pilot)
+    reference = quadrature.integrate(lambda nodes: nodes, [0.], [1.], rule='gk15')
+    assert result.evaluations == reference.evaluations
+    np.testing.assert_array_equal(result.value, reference.value)
+    assert abs(result.value[0] - .5) < 1e-14

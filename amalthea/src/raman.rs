@@ -485,6 +485,8 @@ mod tests {
     }
 
     fn assert_close(actual: &[f64], expected: &[f64]) {
+        assert_eq!(actual.len(), expected.len());
+        assert_eq!(actual[0], 0.);
         for (i, (&a, &e)) in actual.iter().zip(expected).enumerate() {
             let scale = e.abs().max(1.0);
             assert!(
@@ -495,18 +497,62 @@ mod tests {
     }
 
     #[test]
+    fn test_gpu_raman_numerical_equivalence() {
+        let Some(ctx) = crate::cuda::test_gpu_context("GPU Raman test") else {
+            return;
+        };
+        let mut drive = [0.; 100];
+        drive[10..].fill(1e15);
+        for count in [1, 49, 50, CUDA_RAMAN_MAX_OSCILLATORS] {
+            let modes = if count == 1 {
+                vec![RamanOscillator {
+                    omega: 1e12,
+                    gamma: 2e11,
+                    coupling: 0.1,
+                }]
+            } else {
+                oscillators(count)
+            };
+            let mut solver = TimeDomainRamanSolver::new(modes, 1e-14);
+            let mut device = [f64::NAN; 100];
+            let mut public = device;
+            let mut scalar = device;
+            solver.solve_scalar(&drive, &mut scalar);
+            assert!(scalar[11].abs() > 1e-8);
+            solver.solve_gpu(ctx, &drive, &mut device).unwrap();
+            solver.solve(&drive, &mut public);
+            assert_eq!(device[..10], [0.; 10]);
+            assert_eq!(device, public);
+            assert_close(&device, &scalar);
+        }
+        let mut over =
+            TimeDomainRamanSolver::new(oscillators(CUDA_RAMAN_MAX_OSCILLATORS + 1), 1e-14);
+        let mut actual = [-1.; 100];
+        let mut scalar = actual;
+        let err = over.solve_gpu(ctx, &drive, &mut actual).unwrap_err();
+        assert!(err.contains("exceeds capacity"), "{err}");
+        assert_eq!(actual, [-1.; 100]);
+        over.solve(&drive, &mut actual);
+        over.solve_scalar(&drive, &mut scalar);
+        assert_close(&actual, &scalar);
+    }
+
+    #[test]
     fn simd_matches_scalar_with_vector_boundaries_and_tails() {
         for n_osc in [1, 2, 3, 4, 5, 49, 50, 65] {
             for n_t in [2, 7, 67] {
                 let drive = intensity(n_t);
                 let mut scalar = TimeDomainRamanSolver::new(oscillators(n_osc), 0.7e-14);
-                let mut expected = vec![0.0; n_t];
+                let mut expected = vec![f64::NAN; n_t];
                 scalar.solve_scalar(&drive, &mut expected);
+                assert_eq!(expected[0], 0.);
+                assert!(expected.iter().all(|v| v.is_finite()));
+                assert!(expected[1..].iter().any(|v| v.abs() > 1e-10));
 
                 #[cfg(target_arch = "x86_64")]
                 if is_x86_feature_detected!("avx2") {
                     let mut simd = TimeDomainRamanSolver::new(oscillators(n_osc), 0.7e-14);
-                    let mut actual = vec![0.0; n_t];
+                    let mut actual = vec![f64::NAN; n_t];
                     unsafe { simd.solve_avx2(&drive, &mut actual) };
                     assert_close(&actual, &expected);
                 }
@@ -514,7 +560,7 @@ mod tests {
                 #[cfg(target_arch = "aarch64")]
                 if std::arch::is_aarch64_feature_detected!("neon") {
                     let mut simd = TimeDomainRamanSolver::new(oscillators(n_osc), 0.7e-14);
-                    let mut actual = vec![0.0; n_t];
+                    let mut actual = vec![f64::NAN; n_t];
                     unsafe { simd.solve_neon(&drive, &mut actual) };
                     assert_close(&actual, &expected);
                 }

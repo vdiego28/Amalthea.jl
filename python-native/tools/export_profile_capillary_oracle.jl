@@ -7,6 +7,33 @@ Amalthea.set_fftw_mode(:estimate);Amalthea.set_fftw_threads(1)
 const PD=Amalthea.PhysData;const IF=Amalthea.Interface;const MO=Amalthea.Modes
 root=abspath(ARGS[1]);mkpath(root)
 const FLENGTH=.0002;const STEP=.00001
+
+# Independent of the separated terms used by both propagation frames.
+# Differentiate the full scalar propagation constant before rounding.
+function frame_reference(gas, kind, model, loss, wavelength)
+    core, _ = Amalthea.Capillary.gradient(gas, FLENGTH, 0., 4.)
+    n = kind == :HE ? 1 : 0
+    mode = Amalthea.Capillary.MarcatiliMode(125e-6, core; kind, n, m=2, model, loss)
+    positions = [0., 0.37 * FLENGTH, 1.2 * FLENGTH]
+    values = setprecision(BigFloat, 1024) do
+        map(positions) do z
+            β(ω) = ω/PD.c * real(Amalthea.Capillary.neff(mode, ω; z))
+            Float64(Amalthea.Maths.derivative(β, BigFloat(PD.wlfreq(wavelength)), 1))
+        end
+    end
+    Dict("gas"=>String(gas), "kind"=>String(kind), "model"=>String(model),
+         "loss"=>loss, "wavelength"=>wavelength, "positions"=>positions, "beta1"=>values)
+end
+
+frames = [frame_reference(gas, :HE, :full, true, 1030e-9) for gas in PD.gas]
+# Complex cladding in the UV exercises the real part of the loss correction.
+for kind in (:HE, :TE, :TM), model in (:full, :reduced), loss in (true, false)
+    push!(frames, frame_reference(:Ar, kind, model, loss, 128e-9))
+end
+open(joinpath(root, "frames.toml"), "w") do io
+    TOML.print(io, Dict("frames"=>frames))
+end
+
 common=(λ0=800e-9,λlims=(200e-9,1700e-9),trange=300e-15,τfwhm=20e-15,
         energy=500e-6,shotnoise=false,plasma=false,raman=false,saveN=7)
 function profiles(rname,pname)
@@ -71,10 +98,14 @@ for (name,gas,rname,pname,overrides) in cases
         nl=similar(E);rhs!(nl,E,z)
         op=similar(E);L isa AbstractArray ? (op.=L) : L(op,z)
         beta1=MO.dispersion(mode,1,PD.wlfreq(kw.λ0);z)
+        # The graded operator computes its frame independently of the
+        # public finite-difference dispersion API. Preserve both controls.
+        frame=L isa Amalthea.Capillary.ZDepLinopMarcatili ?
+            Amalthea.Capillary._gradient_beta1(L,z) : beta1
         beta0=MO.β(mode,PD.wlfreq(kw.λ0);z)
         neff=ones(ComplexF64,length(E));neff[grid.sidx]=MO.neff.(Ref(mode),grid.ω[grid.sidx];z)
         writedlm(joinpath(dir,"setup-$i.txt"),hcat(real.(nl),imag.(nl),real.(op),imag.(op),real.(neff),imag.(neff)))
-        writedlm(joinpath(dir,"material-$i.txt"),[z,rhs!.densityfun(z),rhs!.aeff(z),beta1,beta0])
+        writedlm(joinpath(dir,"material-$i.txt"),[z,rhs!.densityfun(z),rhs!.aeff(z),beta1,beta0,frame])
         if kw.raman
             response=Amalthea.Raman.raman_response(grid.to,gas;rotation=get(kw,:rotation,true),
                 vibration=get(kw,:vibration,true),temp=get(kw,:temperature,PD.roomtemp))

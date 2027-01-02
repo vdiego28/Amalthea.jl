@@ -54,8 +54,11 @@ impl Library {
         {
             let path_str = path.to_string_lossy();
             let c_path = CString::new(path_str.as_ref()).map_err(|e| e.to_string())?;
+            // Resolve dgemm_64_ through this handle only. Promoting Julia's
+            // trampoline also exports its unconfigured LP64 symbols, which
+            // can shadow NumPy's provider when Python loads later.
             let handle =
-                unsafe { libc::dlopen(c_path.as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL) };
+                unsafe { libc::dlopen(c_path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
             if handle.is_null() {
                 let err = unsafe { libc::dlerror() };
                 let msg = if err.is_null() {

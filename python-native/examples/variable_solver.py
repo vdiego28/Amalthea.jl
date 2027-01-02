@@ -7,6 +7,9 @@ for count in (8, 16, 32):
     step = 1/count
     result = solve_precon(lambda z, field: field*0, lambda z: [1j*z], [1], 1.,
                           dt=step, min_dt=step, max_dt=step, saveN=2*count+1)
+    np.testing.assert_array_equal(result.z, np.linspace(0., 1., 2*count+1))
+    assert result.field.shape == (1, 2*count+1)
+    assert result.metadata['linear_operator'] == 'python'
     # Sum completed endpoint intervals, then apply L(z) on the current one.
     completed = np.floor(result.z/step)
     phase = step**2*completed*(completed+1)/2 + result.z*(result.z-completed*step)

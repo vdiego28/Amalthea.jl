@@ -7,30 +7,16 @@ import argparse
 import concurrent.futures
 import datetime as dt
 import json
-import math
 import os
 import pathlib
-import struct
 import subprocess
 import tomllib
+
+from audit_checks import WORK, check_sample, gate_records, relative_error, sample_field
 
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-
-
-def read_field(path: pathlib.Path) -> list[complex]:
-    raw = path.read_bytes()
-    values = struct.unpack(f"={len(raw) // 8}d", raw)
-    return [complex(values[i], values[i + 1]) for i in range(0, len(values), 2)]
-
-
-def relative_error(actual: list[complex], expected: list[complex]) -> float:
-    if len(actual) != len(expected):
-        return math.inf
-    numerator = math.sqrt(sum(abs(a - b) ** 2 for a, b in zip(actual, expected)))
-    denominator = math.sqrt(sum(abs(value) ** 2 for value in expected))
-    return numerator / denominator if denominator else numerator
 
 
 def run(
@@ -63,10 +49,10 @@ def probe_one(
     )
     fork_output = output_root / f"{fixture_id}-fork.json"
     upstream_output = output_root / f"{fixture_id}-upstream.json"
-    fork_env = env | {"JULIA_DEPOT_PATH": "/tmp/luna-julia-depot:/home/diego/.julia"}
-    upstream_env = env | {
-        "JULIA_DEPOT_PATH": "/tmp/luna-upstream-depot:/home/diego/.julia"
-    }
+    fork_env = env
+    upstream_env = env.copy()
+    if "AMALTHEA_UPSTREAM_DEPOT" in env:
+        upstream_env["JULIA_DEPOT_PATH"] = env["AMALTHEA_UPSTREAM_DEPOT"]
     try:
         fork = run(
             [
@@ -106,10 +92,22 @@ def probe_one(
             "status": "unavailable",
             "stderr": upstream.stderr,
         }
-    error = relative_error(
-        read_field(pathlib.Path(json.loads(upstream_output.read_text())["field_path"])),
-        read_field(pathlib.Path(json.loads(fork_output.read_text())["field_path"])),
-    )
+    return compare_fields(fixture, output_root, size)
+
+
+def compare_fields(fixture: dict, output_root: pathlib.Path, size: str) -> dict:
+    fixture_id = fixture["id"]
+    fork_output = output_root / f"{fixture_id}-fork.json"
+    upstream_output = output_root / f"{fixture_id}-upstream.json"
+    fork_sample = json.loads(fork_output.read_text())
+    upstream_sample = json.loads(upstream_output.read_text())
+    for sample, output, backend in ((fork_sample, fork_output, "julia"),
+                                    (upstream_sample, upstream_output, "upstream")):
+        check_sample(sample, output, fixture=fixture_id, backend=backend, size=size,
+                     measurement="fixed_solve_raw", julia_threads=1)
+    if fork_sample["field_shape"] != upstream_sample["field_shape"]:
+        raise ValueError(f"field shape mismatch: {fixture_id}")
+    error = relative_error(sample_field(upstream_sample), sample_field(fork_sample))
     return {
         "fixture": fixture_id,
         "declared": fixture["upstream"],
@@ -135,7 +133,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--output", type=pathlib.Path,
-        default=HERE / "results" / "upstream-probe.json",
+        default=WORK / "upstream-probe.json",
     )
     args = parser.parse_args()
     with (HERE / "workloads.toml").open("rb") as inventory_file:
@@ -143,8 +141,12 @@ def main() -> int:
             item for item in tomllib.load(inventory_file)["fixture"]
             if item["upstream"] != "unavailable"
         ]
+    if min(args.workers, args.timeout) <= 0:
+        parser.error("workers and timeout must be positive")
     if args.fixture:
         requested = set(args.fixture)
+        if len(requested) != len(args.fixture):
+            parser.error("duplicate fixture selection")
         fixtures = [item for item in fixtures if item["id"] in requested]
         missing = requested - {item["id"] for item in fixtures}
         if missing:
@@ -153,23 +155,35 @@ def main() -> int:
         gate = json.loads(args.correctness_gate.read_text(encoding="utf-8"))
         if gate.get("size") != args.size:
             raise SystemExit("correctness gate has a different size")
-        passed = {
-            item["fixture"] for item in gate.get("results", [])
-            if item.get("passed")
-        }
+        passed = {key for key, row in gate_records(gate, args.size).items() if row["passed"]}
         fixtures = [item for item in fixtures if item["id"] in passed]
+    if not fixtures:
+        raise SystemExit("no upstream fixtures selected")
     sample_root = args.output.with_suffix("")
     sample_root.mkdir(parents=True, exist_ok=True)
     results: list[dict] = []
     if args.resume and args.output.is_file():
         previous = json.loads(args.output.read_text(encoding="utf-8"))
-        if previous.get("size", "small") != args.size:
-            raise SystemExit("resume output has a different size")
-        selected_ids = {item["id"] for item in fixtures}
-        results.extend(
-            item for item in previous.get("fixtures", [])
-            if item.get("fixture") in selected_ids
-        )
+        if (type(previous.get("schema_version")) is not int or previous["schema_version"] != 1
+                or previous.get("size") != args.size
+                or previous.get("upstream_project") != str(args.upstream_project)):
+            parser.error("resume output has a different schema, size or project")
+        selected = {item["id"]: item for item in fixtures}
+        seen = set()
+        for item in previous["fixtures"]:
+            key = item["fixture"]
+            if key in seen:
+                parser.error(f"duplicate result for {key}")
+            seen.add(key)
+            if key not in selected or item.get("status") != "equivalent":
+                continue
+            # Re-read the fields. Missing, stale or invalid pairs must run again.
+            try:
+                checked = compare_fields(selected[key], sample_root, args.size)
+            except (OSError, KeyError, ValueError):
+                continue
+            if checked == item:
+                results.append(checked)
     completed = {item["fixture"] for item in results}
 
     def checkpoint() -> None:
@@ -201,7 +215,7 @@ def main() -> int:
             checkpoint()
     checkpoint()
     print(args.output)
-    return 0
+    return 0 if all(row["status"] == "equivalent" for row in results) else 1
 
 
 if __name__ == "__main__":

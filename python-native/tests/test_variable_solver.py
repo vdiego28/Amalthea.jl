@@ -1,12 +1,11 @@
 import gc
-import os
-from pathlib import Path
 import threading
 import weakref
 
 import numpy as np
 import pytest
 
+from _checks import oracle_root, relative
 from amalthea_native import solve_precon
 
 BASE = np.array([[.13+.2j, -.08+.31j], [-.05+.4j, .11-.17j]])
@@ -14,16 +13,9 @@ SLOPE = np.array([[.04+.13j, .03-.17j], [-.02+.07j, .06+.11j]])
 INITIAL = np.array([[1, .3], [.7j, .4+.1j]])
 
 
-def relative(a, b):
-    return np.linalg.norm(a-b)/np.linalg.norm(b)
-
-
 @pytest.fixture
 def oracle():
-    root = os.environ.get('AMALTHEA_VARIABLE_SOLVER_ORACLE')
-    if root is None:
-        pytest.skip('set AMALTHEA_VARIABLE_SOLVER_ORACLE for variable solver acceptance')
-    return Path(root)
+    return oracle_root("VARIABLE_SOLVER")
 
 
 @pytest.mark.parametrize('fifth', [False, True])
@@ -47,6 +39,7 @@ def test_variable_solver_oracle(oracle, fifth, kind):
             solve_precon(rhs, linear, INITIAL, .425, z0=.125, dt=dt,
                           min_dt=1e-15, max_dt=dt, rtol=1e-10, atol=1e-12,
                           locextrap=fifth, saveN=17, step_filter=window)
+        assert calls and calls[0] == .125
         return
     result = solve_precon(rhs, linear, INITIAL, .175 if kind == 'interval' else .425,
                           z0=.125, dt=dt, min_dt=1e-15 if adaptive else dt,
@@ -59,7 +52,13 @@ def test_variable_solver_oracle(oracle, fifth, kind):
     print(name, 'relative error', error, 'accepted', result.metadata['accepted_steps'],
           'rejected', result.metadata['rejected_steps'])
     assert error < (1e-6 if adaptive else 1e-13)
+    assert calls and calls[0] == .125
+    assert result.metadata['locextrap'] is fifth
     assert result.metadata['linear_operator'] == 'python'
+    positions = result.metadata['accepted_positions']
+    assert len(positions) == result.metadata['accepted_steps'] > 0
+    assert np.all(np.diff(positions) > 0)
+    assert positions[-1] >= result.z[-1]
     assert result.field.flags.owndata
     assert all(a != b for a, b in zip(calls, calls[1:]))
     if adaptive:
@@ -91,6 +90,7 @@ def test_constant_callable_and_retained_arrays(fifth):
     expected = solve_precon(lambda z, y: y*y, BASE, INITIAL, .2, **options)
     actual = solve_precon(lambda z, y: y*y, linear, INITIAL, .2, **options)
     np.testing.assert_array_equal(actual.field, expected.field)
+    assert held
     for output, saved, thread in held:
         np.testing.assert_array_equal(output, saved)
         assert thread == threading.get_ident()
@@ -115,7 +115,11 @@ def test_variable_operator_exception_identity_and_stop(when):
                           min_dt=.1, max_dt=.1, saveN=3)
         assert caught.value is marker
         assert calls[-1] == (0 if when == 'initial' else .1*.2 if when == 'stage' else .037)
-    assert np.all(np.isfinite(solve_precon(lambda z, y: y, lambda z: [.2j+z], [1], .1).field))
+    # A fresh context must still follow the frozen-endpoint formula.
+    run = solve_precon(lambda z, y: 0*y, lambda z: [.2j+z], [1], .1,
+                       dt=.1, min_dt=.1, max_dt=.1, saveN=2)
+    np.testing.assert_allclose(run.field[0], [1., np.exp((.2j+.1)*.1)],
+                               rtol=1e-13, atol=0.)
 
 
 @pytest.mark.parametrize('bad', [lambda z: 1, lambda z: [1, 2], lambda z: [np.nan],

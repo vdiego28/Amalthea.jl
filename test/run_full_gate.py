@@ -6,7 +6,7 @@ count stays near the machine's core count.
 
 Usage: python3 test/run_full_gate.py [--max-workers N] [--update-timings]
 
-Exit code is 0 iff every group's every worker's Pass == Total.
+All requested groups must run successfully. Workers may report explicit skips.
 """
 import argparse
 import sys
@@ -78,6 +78,11 @@ def main():
                      help="Run every requested group sequentially and solo "
                           "instead of using DEFAULT_BATCHES' concurrent pairing.")
     args = ap.parse_args()
+    if args.max_workers < 1:
+        ap.error("--max-workers must be positive")
+    args.groups = list(dict.fromkeys(g.replace("-", "_") for g in args.groups))
+    if not args.groups:
+        ap.error("no test groups selected")
 
     log_dir = Path(args.log_dir)
     batches = [[g] for g in args.groups] if args.no_batch else _batches_for(args.groups)
@@ -94,7 +99,10 @@ def main():
                 else min(args.max_workers, DEFAULT_BATCH_WORKERS.get(group, args.max_workers))
             )
             bins = prepare_group_bins(group, worker_limit, log_dir, args.update_timings)
-            if bins is not None:
+            if bins is None:
+                any_fail = True
+                summary.append((group, 1, 0, 0, 0.0))
+            else:
                 group_bins[group] = bins
         if not group_bins:
             continue

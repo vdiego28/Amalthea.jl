@@ -16,15 +16,24 @@ serialization. No path imports or provisions Julia.
 
 | Requested backend | Mode-averaged/GNLSE behavior | Modal behavior |
 |---|---|---|
-| `auto` | Resident Rust evaluation when the complete configuration is eligible; otherwise serial Python evaluation | Serial SciPy quadrature and mode projection; eligible point arrays use Rust |
+| `auto` | Resident Rust evaluation when the complete configuration is eligible; otherwise serial Python evaluation | Rust point evaluation where eligible, with Rust projection and initial GK21 sums for reduced HE1m integrals. Python controls convergence and SciPy refines as needed |
 | `native` | Resident Rust, or an explicit error for an ineligible configuration | Explicit error: the complete spatial evaluator uses Python/SciPy |
 | `python` | Python response and linear-profile evaluation with Rust stepping | Python temporal responses, spatial projection and SciPy quadrature with Rust stepping |
 
-Metadata records `backend`, `stepper`, selection reasons and, for modal solves,
-`point_evaluator`/`point_fft`. Native points do not imply that the entire modal
-simulation is native. Constant built-in modes, ordinary Kerr and scalar sampled
-Raman are point-eligible. Profiles, constructed/custom modes, plasma, custom
-nonlinear callbacks, carrier THG-off and envelope THG retain Python points.
+Read `backend` and `stepper` alongside the following modal metadata.
+The enclosing modal backend reports `python` even when Rust evaluates
+the complete initial quadrature rule.
+
+| Metadata | Meaning in a source build |
+|---|---|
+| `point_evaluator`, `point_fft` | Constant built-in modes with ordinary Kerr or scalar sampled Raman can use Rust and portable FFTs. Variable profiles, supplied modes, plasma, custom responses, carrier THG-off and envelope THG use Python points. |
+| `modal_projection` | `rust` for eligible reduced radial HE1m projection, otherwise `python`. Full angular projection may still use Rust points. |
+| `quadrature` | `gk21-scipy` for the fixed radial GK21 pilot with SciPy refinement. Other paths use `scipy`. |
+| `quadrature_evaluations` | Logical node requests, including both occurrences of shared samples. Each GK21 region counts 52. |
+
+The [kernel map](ARCHITECTURE.md#python-modal-temporal-kernels) traces
+both routes. The published 0.1.1 wheels predate the radial projection
+and GK21 changes. Handle missing `modal_projection` when reading older files.
 
 ## Physical setup and propagation
 
@@ -45,11 +54,11 @@ also request Python evaluation. The test references are files under
 | Scalar molecular rotational/vibrational Raman and mixtures with Kerr | Resident Rust at supported constant density; Python for profiles/THG exceptions/mixtures | `test_molecular.py`, `test_raman_capillary.py`, `test_profiles.py`, `test_mixtures.py` |
 | ADK/PPT rate setup, occupancies, cycle average, Stark/dipole options, direct/table/cached rates | Python setup; local high-precision branches and parameter-keyed tables | `test_adk.py`, `test_ppt.py` |
 | Constant scalar carrier plasma, preionisation, Kerr and Raman | Resident Rust for eligible owned ADK/PPT data; Python for direct/custom/threshold-free rates and response mixtures | `test_plasma.py`, `test_native_plasma.py`, `test_raman_capillary.py`, `test_mixtures.py` |
-| HE/TE/TM mode collections, orthogonal polarization pairs, full spatial fields | SciPy global-norm quadrature; eligible Rust points | `test_spatial.py`, `test_modal.py`, `test_native_points.py` |
+| HE/TE/TM mode collections, orthogonal polarization pairs, full spatial fields | Global L2 acceptance with the modal paths above | `test_spatial.py`, `test_modal.py`, `test_native_points.py` |
 | Linear/x/y/circular/elliptical input polarization, scalar/vector Kerr | Python input construction; eligible Rust scalar/vector points | `test_modal.py`, `test_native_points.py`, `test_callbacks.py` |
-| Modal scalar Raman on both grids, including THG variants supported by Julia | SciPy quadrature; eligible scalar Rust convolution, Python otherwise | `test_modal.py`, `test_native_points.py` |
+| Modal scalar Raman on both grids, including THG variants supported by Julia | Eligible Rust point convolution and radial projection, Python otherwise | `test_modal.py`, `test_native_points.py` |
 | Modal carrier plasma with scalar/vector fields, full projection, ADK/PPT and preionisation | Python temporal response and SciPy quadrature | `test_modal.py`, conditioned intermediate/refinement gates, `test_callbacks.py` |
-| Two/multipoint pressure gradients, arbitrary pressure/radius functions, tapers | Python at the actual requested positions; fresh density, dispersion, area and response coefficients | `test_variable_solver.py`, `test_profiles.py`, `test_modal.py`, `test_callbacks.py` |
+| Two/multipoint pressure gradients, arbitrary pressure/radius functions, tapers | Python at the requested positions. Fixed-bore, single-gas scalar carrier gradients use the [group delay from gas and wall derivatives](BETA1_ANALYTIC.md). | `test_variable_solver.py`, `test_profiles.py`, `test_modal.py`, `test_callbacks.py` |
 | Gas mixtures with per-species Kerr/Raman/plasma and partial-pressure profiles | Native collapsed constant scalar Kerr; Python per-species responses otherwise; eligible modal Kerr points | `test_mixtures.py`, `test_modal.py`, `test_native_points.py`, `test_callbacks.py` |
 | Custom mode dispersion/spatial fields, polar/Cartesian domains, analytic or generic normalization | Python mode protocol and SciPy quadrature | `test_spatial.py`, `test_modal.py`, `test_callbacks.py` |
 | Complete-array custom nonlinear response mixtures | Serial Python callbacks on owned time/component fields and context snapshots | `test_callbacks.py`, including Cartesian mode + profile + response combinations |

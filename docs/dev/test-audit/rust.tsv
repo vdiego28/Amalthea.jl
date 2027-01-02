@@ -1,0 +1,113 @@
+source	case	decision	verified_by	review
+amalthea/build.rs	build_script::tests::compiler_success_without_output_cannot_reuse_stale_ptx	Add	CPU and CUDA builds	2026-12-27--rust-build-policy-and-queues,2026-12-30--parallel-build-policy-fixtures
+amalthea/build.rs	build_script::tests::cpu_only_build_writes_dummy_ptx_without_nvcc	Improve	CPU and CUDA builds	2026-12-27--rust-build-policy-and-queues
+amalthea/build.rs	build_script::tests::cuda_build_mode_has_explicit_policy_and_strict_test_precedence	Improve	CPU and CUDA builds	2026-12-27--rust-build-policy-and-queues
+amalthea/build.rs	build_script::tests::explicit_off_never_invokes_configured_nvcc	Improve	CPU and CUDA builds	2026-12-27--rust-build-policy-and-queues,2026-12-30--parallel-build-policy-fixtures
+amalthea/build.rs	build_script::tests::generated_raman_limits_agree_in_both_languages	Add	CPU and CUDA builds	2026-12-27--rust-build-policy-and-queues
+amalthea/build.rs	build_script::tests::real_ptx_requires_nvcc_output_markers	Improve	CPU and CUDA builds	2026-12-27--rust-build-policy-and-queues
+amalthea/build.rs	build_script::tests::strict_cuda_build_rejects_missing_nvcc	Improve	CPU and CUDA builds	2026-12-27--rust-build-policy-and-queues,2026-12-30--parallel-build-policy-fixtures
+amalthea/src/cuda.rs	cuda::cpu_only_tests::cpu_only_build_reports_rebuild_instructions_before_driver_loading	Improve	CPU fallback and embedded PTX	2026-12-27--rust-device-tests
+amalthea/src/cuda_native.rs	cuda_native::tests::adk_ionization_kernel_matches_cpu_boundaries_signs_and_cycle_average	Improve	strict CUDA	2026-12-27--rust-device-tests
+amalthea/src/cuda_native.rs	cuda_native::tests::field_transfers_reject_invalid_ffi_arguments	Improve	strict CUDA	2026-12-27--rust-device-tests
+amalthea/src/cuda_native.rs	cuda_native::tests::free_env_c2c_plan_is_destroyed_with_the_simulation	Improve	strict CUDA	2026-12-27--rust-device-tests
+amalthea/src/cuda_native.rs	cuda_native::tests::mode_avg_setup_failures_preserve_the_active_cuda_configuration	Improve	strict CUDA	2026-12-27--rust-device-tests
+amalthea/src/cuda_native.rs	cuda_native::tests::plasma_scan_matches_sequential_across_series_and_partial_blocks	Improve	strict CUDA	2026-12-27--rust-device-tests
+amalthea/src/cuda_native.rs	cuda_native::tests::raman_fft_setup_failures_preserve_the_active_cuda_configuration	Improve	strict CUDA	2026-12-27--rust-device-tests
+amalthea/src/diffraction.rs	diffraction::tests::jn_matches_j0_j1	Improve	CPU and CUDA builds	2026-12-27--rust-numerical-tests,2026-12-30--modal-launch-projection
+amalthea/src/diffraction.rs	diffraction::tests::jn_matches_known_values	Improve	CPU and CUDA builds	2026-12-27--rust-numerical-tests
+amalthea/src/diffraction.rs	diffraction::tests::jn_negative_order_and_argument	Improve	CPU and CUDA builds	2026-12-27--rust-numerical-tests
+amalthea/src/dispersion.rs	dispersion::tests::test_sellmeier_gas_d2n_dw2	Consolidate	CPU and CUDA builds	2026-12-27--rust-numerical-tests
+amalthea/src/dispersion.rs	dispersion::tests::test_sellmeier_gas_dispersion	Keep	CPU and CUDA builds	2026-12-27--rust-numerical-tests
+amalthea/src/fftw.rs	fftw::tests::c2c_3d_matches_julia_reference	Improve	CPU and CUDA builds	2026-12-27--rust-fourier-transforms
+amalthea/src/fftw.rs	fftw::tests::c2c_3d_threaded_matches_single_threaded	Improve	CPU and CUDA builds	2026-12-27--rust-fourier-transforms
+amalthea/src/fftw.rs	fftw::tests::c2c_roundtrip	Improve	CPU and CUDA builds	2026-12-27--rust-fourier-transforms
+amalthea/src/fftw.rs	fftw::tests::r2c_3d_matches_julia_reference	Improve	CPU and CUDA builds	2026-12-27--rust-fourier-transforms
+amalthea/src/fftw.rs	fftw::tests::r2c_3d_threaded_matches_single_threaded	Improve	CPU and CUDA builds	2026-12-27--rust-fourier-transforms
+amalthea/src/fftw.rs	fftw::tests::r2c_roundtrip	Improve	CPU and CUDA builds	2026-12-27--rust-fourier-transforms
+amalthea/src/fftw.rs	fftw::tests::split_c2c_matches_aos_c2c	Improve	CPU and CUDA builds	2026-12-27--rust-fourier-transforms
+amalthea/src/fftw.rs	fftw::tests::split_r2c_matches_aos_r2c	Improve	CPU and CUDA builds	2026-12-27--rust-fourier-transforms
+amalthea/src/ionization.rs	ionization::tests::adk_below_threshold_is_zero	Improve	CPU and CUDA builds	2026-12-27--rust-rates-and-raman
+amalthea/src/ionization.rs	ionization::tests::adk_extreme_sweep_never_panics	Improve	CPU and CUDA builds	2026-12-27--rust-rates-and-raman
+amalthea/src/ionization.rs	ionization::tests::adk_non_finite_inputs_never_panic	Keep	CPU and CUDA builds	2026-12-27--rust-rates-and-raman
+amalthea/src/ionization.rs	ionization::tests::cubic_spline_lut_rejects_out_of_range_without_panicking	Improve	CPU and CUDA builds	2026-12-27--rust-rates-and-raman
+amalthea/src/ionization.rs	ionization::tests::ppt_below_e_min_is_zero	Consolidate	CPU and CUDA builds	2026-12-27--rust-rates-and-raman
+amalthea/src/ionization.rs	ionization::tests::ppt_clamps_above_e_max_instead_of_erroring	Improve	CPU and CUDA builds	2026-12-27--rust-rates-and-raman
+amalthea/src/ionization.rs	ionization::tests::ppt_extreme_sweep_never_panics	Improve	CPU and CUDA builds	2026-12-27--rust-rates-and-raman
+amalthea/src/ionization.rs	ionization::tests::ppt_non_finite_inputs_never_panic	Keep	CPU and CUDA builds	2026-12-27--rust-rates-and-raman
+amalthea/src/ionization.rs	ionization::tests::ppt_strict_mode_errors_cleanly_instead_of_clamping	Improve	CPU and CUDA builds	2026-12-27--rust-rates-and-raman
+amalthea/src/ionization.rs	ionization::tests::ppt_within_range_is_positive_and_finite	Improve	CPU and CUDA builds	2026-12-27--rust-rates-and-raman
+amalthea/src/ionization.rs	ionization::tests::test_gpu_ionization_numerical_equivalence	Revise	strict CUDA	2026-12-27--rust-device-tests
+amalthea/src/native_portable_tests.rs	native::portable_tests::portable_hilbert_has_correct_intensity_and_reuses_inputs	Improve	CPU and CUDA builds	2026-12-27--portable-nonlinear-and-owned-resident-tests,2026-12-28--raman-hilbert-edge-bins,2026-12-28--portable-hilbert-recheck,2026-12-30--rust-test-dimensions-and-fixture-cleanup
+amalthea/src/native_portable_tests.rs	native::portable_tests::portable_modal_worker_scratch_is_independent	Improve	CPU and CUDA builds	2026-12-27--portable-nonlinear-and-owned-resident-tests
+amalthea/src/native_portable_tests.rs	native::portable_tests::portable_real_mode_average_resolves_kerr_harmonics	Improve	CPU and CUDA builds	2026-12-27--portable-nonlinear-and-owned-resident-tests
+amalthea/src/native_portable_tests.rs	native::portable_tests::portable_real_raman_matches_direct_causal_sum_and_resets_tail	Improve	CPU and CUDA builds	2026-12-27--portable-nonlinear-and-owned-resident-tests
+amalthea/src/native.rs	native::tests::fftw_plans_rejects_unloadable_library_path	Improve	CPU and CUDA builds	2026-12-28--native-cpu-abi-guards
+amalthea/src/native.rs	native::tests::field_lifecycle_rejects_length_mismatch_and_bad_index	Consolidate	CPU and CUDA builds	2026-12-28--native-cpu-abi-guards
+amalthea/src/native.rs	native::tests::field_roundtrip_is_bit_exact	Improve	CPU and CUDA builds	2026-12-28--native-cpu-abi-guards
+amalthea/src/native.rs	native::tests::free_params_rejects_zero_transverse_dims_and_non_dividing_size	Improve	CPU and CUDA builds	2026-12-28--native-cpu-abi-guards
+amalthea/src/native.rs	native::tests::free_zdep_rejects_wrong_call_order	Improve	CPU and CUDA builds	2026-12-28--native-cpu-abi-guards
+amalthea/src/native.rs	native::tests::init_native_sim_rejects_null_linop_and_zero_n	Consolidate	CPU and CUDA builds	2026-12-28--native-cpu-abi-guards
+amalthea/src/native.rs	native::tests::modal_params_rejects_zero_or_invalid_npol_and_non_dividing_n_modes	Improve	CPU and CUDA builds	2026-12-28--native-cpu-abi-guards
+amalthea/src/native.rs	native::tests::modal_zdep_rejects_wrong_call_order	Improve	CPU and CUDA builds	2026-12-28--native-cpu-abi-guards
+amalthea/src/native.rs	native::tests::mode_avg_noise_rejects_null_and_length_mismatch	Improve	CPU and CUDA builds	2026-12-28--native-cpu-abi-guards
+amalthea/src/native.rs	native::tests::mode_avg_params_accepts_null_optional_arrays_as_defaults	Improve	CPU and CUDA builds	2026-12-28--native-cpu-abi-guards
+amalthea/src/native.rs	native::tests::mode_avg_params_rejects_bad_dimensions_and_half_pre_pair	Improve	CPU and CUDA builds	2026-12-28--native-cpu-abi-guards
+amalthea/src/native.rs	native::tests::mode_avg_params_rejects_missing_plans	Improve	CPU and CUDA builds	2026-12-28--native-cpu-abi-guards
+amalthea/src/native.rs	native::tests::mode_avg_params_rejects_nonfinite_active_coefficients	Improve	CPU and CUDA builds	2026-12-28--native-cpu-abi-guards
+amalthea/src/native.rs	native::tests::native_step_rejects_null_outputs_and_contains_panics	Improve	CPU and CUDA builds	2026-12-28--native-cpu-abi-guards
+amalthea/src/native.rs	native::tests::null_sim_rejected_by_every_lifecycle_and_setter_entry_point	Improve	CPU and CUDA builds	2026-12-28--native-cpu-abi-guards
+amalthea/src/native.rs	native::tests::plasma_params_require_configured_grid_and_nonnull_handles	Consolidate	CPU and CUDA builds	2026-12-28--native-cpu-abi-guards
+amalthea/src/native.rs	native::tests::radial_noise_rejects_null_and_length_mismatch	Improve	CPU and CUDA builds	2026-12-28--native-cpu-abi-guards
+amalthea/src/native.rs	native::tests::radial_params_rejects_zero_or_non_dividing_n_r	Improve	CPU and CUDA builds	2026-12-28--native-cpu-abi-guards
+amalthea/src/native.rs	native::tests::raman_fft_params_rejects_null_arrays_zero_count_and_wrong_n_time	Improve	CPU and CUDA builds	2026-12-28--native-cpu-abi-guards
+amalthea/src/native.rs	native::tests::raman_params_rejects_null_oscillator_arrays	Improve	CPU and CUDA builds	2026-12-28--native-cpu-abi-guards
+amalthea/src/native.rs	native::tests::raman_params_rejects_wrong_call_order	Improve	CPU and CUDA builds	2026-12-28--native-cpu-abi-guards
+amalthea/src/native.rs	native::tests::raman_samples_require_finite_envelope_input_and_single_setup	Split	CPU and CUDA builds	2026-12-28--native-cpu-abi-guards
+amalthea/src/native.rs	native::tests::zdep_mode_avg_rejects_wrong_call_order_and_short_gradient	Improve	CPU and CUDA builds	2026-12-28--native-cpu-abi-guards
+amalthea/tests/hdf5_queue_process.rs	queue_worker	Improve	ignored helper via test_hdf5_queue_processes	2026-12-27--rust-build-policy-and-queues,2026-12-30--rust-test-dimensions-and-fixture-cleanup
+amalthea/src/raman_math_tests.rs	raman::math_tests::affine_drive_trajectory_matches_direct_convolution	Improve	CPU and CUDA builds	2026-12-27--rust-rates-and-raman
+amalthea/src/raman_math_tests.rs	raman::math_tests::constant_drive_matches_undamped_closed_form	Improve	CPU and CUDA builds	2026-12-27--rust-rates-and-raman
+amalthea/src/raman_math_tests.rs	raman::math_tests::forcing_coefficients_match_impulse_integrals	Improve	CPU and CUDA builds	2026-12-27--rust-rates-and-raman,2026-12-30--rust-test-dimensions-and-fixture-cleanup
+amalthea/src/raman_math_tests.rs	raman::math_tests::homogeneous_map_matches_damped_sinusoid	Keep	CPU and CUDA builds	2026-12-27--rust-rates-and-raman
+amalthea/src/raman_math_tests.rs	raman::math_tests::zero_step_and_zero_frequency_have_finite_limits	Keep	CPU and CUDA builds	2026-12-27--rust-rates-and-raman
+amalthea/src/raman.rs	raman::tests::simd_matches_scalar_with_vector_boundaries_and_tails	Improve	CPU and CUDA builds	2026-12-27--rust-rates-and-raman
+amalthea/src/raman.rs	raman::tests::test_gpu_raman_numerical_equivalence	Revise	strict CUDA	2026-12-27--rust-device-tests
+amalthea/src/resident.rs	resident::tests::invalid_owned_plasma_is_rejected_before_engine_setup	Improve	CPU and CUDA builds	2026-12-27--portable-nonlinear-and-owned-resident-tests
+amalthea/src/resident.rs	resident::tests::normalized_ppt_segments_preserve_nonuniform_samples_and_clamping	Improve	CPU and CUDA builds	2026-12-27--portable-nonlinear-and-owned-resident-tests
+amalthea/src/resident.rs	resident::tests::owned_plasma_survives_facade_moves_and_destruction	Improve	CPU and CUDA builds	2026-12-27--portable-nonlinear-and-owned-resident-tests
+amalthea/src/resident.rs	resident::tests::resident_windows_and_rejected_controls_preserve_field_contract	Add	CPU and CUDA builds	2026-12-27--portable-nonlinear-and-owned-resident-tests
+amalthea/src/scans.rs	scans::tests::test_flock_lock_new	Improve	CPU and CUDA builds	2026-12-27--rust-build-policy-and-queues
+amalthea/src/scans.rs	scans::tests::test_flock_lock_new_error	Improve	CPU and CUDA builds	2026-12-27--rust-build-policy-and-queues,2026-12-30--rust-test-dimensions-and-fixture-cleanup
+amalthea/src/spline.rs	spline::tests::hermite_spline_matches_julia_cspline_reference	Improve	CPU and CUDA builds	2026-12-27--rust-numerical-tests
+amalthea/src/spline.rs	spline::tests::passes_through_knots	Improve	CPU and CUDA builds	2026-12-27--rust-numerical-tests
+amalthea/src/spline.rs	spline::tests::reproduces_a_cubic_in_the_interior	Improve	CPU and CUDA builds	2026-12-27--rust-numerical-tests
+amalthea/src/stepper.rs	stepper::tests::accepted_pi_factor_has_positive_previous_error_exponent	Keep	CPU and CUDA builds	2026-12-27--rust-numerical-tests
+amalthea/src/stepper.rs	stepper::tests::accepted_state_matches_transported_dopri_polynomial	Keep	CPU and CUDA builds	2026-12-27--rust-numerical-tests
+amalthea/src/stepper.rs	stepper::tests::nonfinite_rhs_rejects_with_finite_smaller_step	Improve	CPU and CUDA builds	2026-12-27--rust-numerical-tests
+amalthea/src/stepper.rs	stepper::tests::nonlinear_rotation_has_fifth_order_global_accuracy	Keep	CPU and CUDA builds	2026-12-27--rust-numerical-tests
+amalthea/src/stepper.rs	stepper::tests::rejected_rotation_preserves_field_and_retry_is_accurate	Improve	CPU and CUDA builds	2026-12-27--rust-numerical-tests
+amalthea/tests/hdf5_queue_process.rs	test_hdf5_queue_processes	Improve	Required HDF5 library resolved by Julia	2026-12-27--rust-build-policy-and-queues,2026-12-30--rust-test-dimensions-and-fixture-cleanup
+amalthea/src/lib.rs	tests::test_chebyshev_dispersion	Improve	CPU and CUDA builds	2026-12-27--rust-numerical-tests
+amalthea/src/lib.rs	tests::test_cuda_native_sim_basic	Improve	strict CUDA	2026-12-27--rust-device-tests
+amalthea/src/lib.rs	tests::test_cuda_native_sim_ffi_gated_by_env_var	Improve	strict CUDA	2026-12-27--rust-device-tests
+amalthea/src/lib.rs	tests::test_dopri5_stepper_basic	Improve	CPU and CUDA builds	2026-12-27--rust-numerical-tests
+amalthea/src/lib.rs	tests::test_gpu_qdht_numerical_equivalence	Improve	strict CUDA	2026-12-27--rust-device-tests,2026-12-30--rust-test-dimensions-and-fixture-cleanup
+amalthea/src/lib.rs	tests::test_hdf5_buffer_bounds	Improve	Required HDF5 library resolved by Julia	2026-12-27--rust-build-policy-and-queues
+amalthea/src/lib.rs	tests::test_hdf5_close_errors	Improve	Required HDF5 library resolved by Julia	2026-12-27--rust-build-policy-and-queues
+amalthea/src/lib.rs	tests::test_hdf5_dataset_extent_validation	Improve	Required HDF5 library resolved by Julia	2026-12-27--rust-build-policy-and-queues
+amalthea/src/lib.rs	tests::test_hdf5_independent_files	Improve	Required HDF5 library resolved by Julia	2026-12-27--rust-build-policy-and-queues
+amalthea/src/lib.rs	tests::test_hdf5_io_basic	Improve	Required HDF5 library resolved by Julia	2026-12-27--rust-build-policy-and-queues
+amalthea/src/lib.rs	tests::test_hdf5_queue_extent_validation	Improve	Required HDF5 library resolved by Julia	2026-12-27--rust-build-policy-and-queues
+amalthea/src/lib.rs	tests::test_hdf5_scan_queue_flock	Improve	Required HDF5 library resolved by Julia	2026-12-27--rust-build-policy-and-queues
+amalthea/src/lib.rs	tests::test_inplace_processing	Improve	CPU and CUDA builds	2026-12-27--rust-numerical-tests
+amalthea/src/lib.rs	tests::test_integrating_factor_quadrature	Improve	CPU and CUDA builds	2026-12-27--rust-numerical-tests
+amalthea/src/lib.rs	tests::test_marcatili_neff_ffi	Improve	CPU and CUDA builds	2026-12-27--rust-batch-ffi
+amalthea/src/lib.rs	tests::test_ppt_from_samples_ffi	Consolidate	CPU and CUDA builds	2026-12-27--rust-rates-and-raman
+amalthea/src/lib.rs	tests::test_qdht_ffi	Improve	CPU and CUDA builds	2026-12-27--rust-batch-ffi
+amalthea/src/lib.rs	tests::test_qdht_self_inverse	Improve	CPU and CUDA builds	2026-12-27--rust-numerical-tests,2026-12-30--rust-test-dimensions-and-fixture-cleanup
+amalthea/src/lib.rs	tests::test_raman_ade_solver	Improve	CPU and CUDA builds	2026-12-27--rust-rates-and-raman
+amalthea/src/lib.rs	tests::test_raman_solver_ffi	Improve	CPU and CUDA builds	2026-12-27--rust-rates-and-raman
+amalthea/src/lib.rs	tests::test_simulation_engine_dispatch	Improve	strict CUDA	2026-12-27--rust-device-tests
+amalthea/src/lib.rs	tests::test_zeisberger_neff_ffi	Improve	CPU and CUDA builds	2026-12-27--rust-batch-ffi
+amalthea/src/transforms.rs	transforms::tests::portable_direct_dft_and_input_preservation	Improve	CPU and CUDA builds	2026-12-27--rust-fourier-transforms
+amalthea/src/transforms.rs	transforms::tests::shared_portable_plan_distinct_worker_scratch	Improve	CPU and CUDA builds	2026-12-27--rust-fourier-transforms

@@ -405,18 +405,26 @@ mod tests {
         assert!(!accepted);
         assert_eq!(y, [initial]);
         assert!(!fsal);
+        assert!(h > 0. && h < 1.);
+        assert_eq!(stepper.last_error, 1e-4);
         for _ in 0..20 {
             let (next, accepted) = stepper
                 .step(&mut y, 0.0, h, rotation_prop, rotation_rhs, &mut fsal)
                 .unwrap();
             if accepted {
+                assert!(fsal && next.is_finite() && next > 0.);
+                assert!((y[0] - initial).norm() > 1e-12);
                 let error = (y[0] - exact_rotation(initial, h)).norm() / initial.norm();
                 eprintln!("DOPRI rejected-step retry h={h:.6e}: {error:.6e}");
                 assert!(error < 1e-12);
                 return;
             }
             assert_eq!(y, [initial]);
-            assert!(next < h, "a rejected retry must shrink its step");
+            assert!(!fsal);
+            assert!(
+                next > 0. && next < h,
+                "a rejected retry must shrink its step"
+            );
             assert_eq!(stepper.last_error, 1e-4);
             h = next;
         }
@@ -465,5 +473,12 @@ mod tests {
         assert_eq!(y, [initial]);
         assert_eq!(stepper.last_error, 1e-4);
         assert!(!fsal);
+        let message = stepper
+            .step(&mut y, 0., 1e-12, rotation_prop, rhs, &mut fsal)
+            .unwrap_err();
+        assert!(message.contains("underflow"), "{message}");
+        assert!(!fsal);
+        assert_eq!(y, [initial]);
+        assert_eq!(stepper.last_error, 1e-4);
     }
 }

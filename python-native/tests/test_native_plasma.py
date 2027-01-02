@@ -1,16 +1,13 @@
 import copy
 import numpy as np
 import pytest
+from _checks import check_scalar_backend, relative
 from amalthea_native import IonRateADK,IonRatePPT,IonRatePPTAccel,prop_capillary,_native
 from amalthea_native.capillary import _Capillary
 from amalthea_native.plasma import _PlasmaResponse
-from amalthea_native.ionisation import ELECTRON,M_E
 
 BASE=dict(lambda0=800e-9,lambda_lims=(200e-9,1700e-9),trange=300e-15,
           tau_fwhm=20e-15,energy=500e-6,raman=False,saveN=7)
-
-def relative(a,b):return np.linalg.norm(a-b)/max(np.linalg.norm(b),1e-300)
-
 
 def native_rhs(response,field):
     plasma,reason=response.native_config(2e25);assert reason is None
@@ -30,6 +27,12 @@ def test_native_adk_options_and_physical_zero(average,occupancy):
     expected=np.fft.rfft(response(field)*2e25)
     error=relative(actual,expected);print('native ADK options',average,occupancy,error)
     assert error<1e-13 and np.linalg.norm(expected)>0
+    for other in (IonRateADK('Ar', cycle_average=not average, occupancy=occupancy),
+                  IonRateADK('Ar', cycle_average=average, occupancy=3-occupancy)):
+        control = _PlasmaResponse(1e-15, other, other.ionpot, .01)
+        assert relative(np.fft.rfft(control(field) * 2e25), expected) > 1e-2
+    zero = native_rhs(response, np.zeros_like(field))[0]
+    np.testing.assert_array_equal(zero, np.zeros_like(expected))
 
 
 def test_native_nonuniform_ppt_clamp_and_owned_arrays():
@@ -41,6 +44,9 @@ def test_native_nonuniform_ppt_clamp_and_owned_arrays():
     actual,config,plasma,linop,spectrum=native_rhs(response,field)
     expected=np.fft.rfft(response(field)*2e25)
     error=relative(actual,expected);print('native nonuniform PPT',error);assert error<1e-13
+    assert np.any(expected)
+    np.testing.assert_array_equal(table([0., 5e7]), [0., 0.])
+    np.testing.assert_allclose(table([-8e10, 5e10, 8e10]), [rates[-1]] * 3, rtol=1e-13, atol=0)
     preserved=copy.deepcopy(plasma)
     for _ in range(8):
         again=np.array(_native.real_rhs(linop.tolist(),spectrum.tolist(),config,plasma))
@@ -60,7 +66,7 @@ def test_native_plasma_avoids_callbacks(monkeypatch,tmp_path,name):
     monkeypatch.setattr(_PlasmaResponse,'components',forbidden)
     for backend in ('native','auto'):
         actual=prop_capillary(125e-6,.0002,'Ar',2.,**BASE,plasma=name,backend=backend,**extra)
-        assert actual.metadata['backend']=='native' and actual.metadata['stepper']=='rust-resident'
+        check_scalar_backend(actual, 'native', requested=backend)
         assert relative(actual.field,expected.field)<1e-13
 
 
@@ -78,20 +84,29 @@ def test_native_plasma_explicit_fallbacks():
     custom=rates[2]
     actual=prop_capillary(125e-6,.0002,'Ar',2.,**BASE,plasma=custom)
     expected=prop_capillary(125e-6,.0002,'Ar',2.,**BASE,plasma=custom,backend='python')
-    assert actual.metadata['backend']=='python' and relative(actual.field,expected.field)<1e-13
+    check_scalar_backend(actual, 'python', requested='auto')
+    assert relative(actual.field,expected.field)<1e-13
+    standard = prop_capillary(125e-6, .0002, 'Ar', 2., **BASE, plasma='ADK')
+    assert relative(actual.field, standard.field) > 1e-5
 
 
 def test_private_native_plasma_validation():
     response=_PlasmaResponse(1e-15,IonRateADK('Ar'),IonRateADK('Ar').ionpot)
-    _,config,plasma,linop,spectrum=native_rhs(response,np.ones(16)*2e10)
+    valid,config,plasma,linop,spectrum=native_rhs(response,np.ones(16)*2e10)
     invalid=[(0,'other'),(1,[1.]*6),(2,[1.]),(3,[1.]),(4,0.),(5,float('nan')),(6,-.1),(7,-1.)]
     for i,value in invalid:
         bad=list(plasma);bad[i]=value
-        with pytest.raises(ValueError):_native.real_rhs(linop.tolist(),spectrum.tolist(),config,tuple(bad))
+        reason = 'rate tag or ADK arrays' if i < 4 else 'plasma configuration'
+        with pytest.raises(ValueError, match=reason):
+            _native.real_rhs(linop.tolist(),spectrum.tolist(),config,tuple(bad))
     for badvalues in ([1,1,1,1,1,0,1],[1,1,1,1,1,float('inf'),1]):
         bad=list(plasma);bad[1]=badvalues
-        with pytest.raises(ValueError):_native.real_rhs(linop.tolist(),spectrum.tolist(),config,tuple(bad))
+        with pytest.raises(ValueError, match='ADK coefficients'):
+            _native.real_rhs(linop.tolist(),spectrum.tolist(),config,tuple(bad))
     for fields,logs,derivatives in [([1,2,3],[0,1,2],[1,1,1]),([1,2,3,4],[0]*3,[1]*4),
                                    ([1,2,3,4],[0]*4,[np.nan]*4),([1,2,2,4],[0]*4,[1]*4)]:
         bad=('PPT',fields,logs,derivatives,*plasma[4:])
-        with pytest.raises(ValueError):_native.real_rhs(linop.tolist(),spectrum.tolist(),config,bad)
+        with pytest.raises(ValueError, match='PPT samples'):
+            _native.real_rhs(linop.tolist(),spectrum.tolist(),config,bad)
+    assert np.any(valid)
+    np.testing.assert_array_equal(_native.real_rhs(linop.tolist(), spectrum.tolist(), config, plasma), valid)

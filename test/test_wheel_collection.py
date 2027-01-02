@@ -4,6 +4,7 @@ import importlib.util
 import json
 from pathlib import Path
 import tempfile
+import sys
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -11,7 +12,8 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('wheel_collection', ROOT / 'test/standalone_wheels/collect.py')
 module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
+with patch.object(sys, "path", sys.path.copy()):
+    spec.loader.exec_module(module)
 
 
 def hashed(data):
@@ -21,6 +23,13 @@ def hashed(data):
 def save(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data), encoding='utf-8')
+
+
+def write_test_report(directory, kind, count):
+    cases = ''.join(f'<testcase name="case{i}"/>' for i in range(count))
+    (directory / f'{kind}-tests.xml').write_text(
+        f'<testsuite tests="{count}">{cases}</testsuite>', encoding='utf-8'
+    )
 
 
 def fixture(directory, platform='linux-x86_64', python='3.14', crlf=False):
@@ -62,8 +71,7 @@ def fixture(directory, platform='linux-x86_64', python='3.14', crlf=False):
         save(directory / f'{kind}-offline.json', offline)
         save(directory / f'{kind}-offline.log.json', {'exit_code': 0})
         save(directory / 'logs' / f'{kind}-tests.log.json', {'exit_code': 0})
-        (directory / f'{kind}-tests.xml').write_text('<testsuite tests="'+str(count)+'">'+
-            ''.join(f'<testcase name="case{i}"/>' for i in range(count))+'</testsuite>')
+        write_test_report(directory, kind, count)
         validation['artifacts'][kind] = {'wheel_sha256': wheel_hash, 'python': python_exe,
                                         'offline_examples': len(module.EXAMPLES),
                                         'tests': {'passed': count, 'failures': 0, 'skipped': 0}}
@@ -126,11 +134,32 @@ class CollectionChecks(unittest.TestCase):
                 with self.assertRaises(module.INVALID_EVIDENCE): self.inspect(directory, sources)
 
     def test_failed_skipped_or_truncated_tests_rejected(self):
-        for child in ('<failure/>', '<skipped/>', ''):
+        for child in ('<failure/>', '<skipped/>', '<error/>'):
             with self.subTest(child=child), tempfile.TemporaryDirectory() as temporary:
-                directory = Path(temporary); sources = fixture(directory)
-                (directory / 'source-tests.xml').write_text(f'<testsuite><testcase>{child}</testcase></testsuite>')
-                with self.assertRaises((ValueError, RuntimeError)): self.inspect(directory, sources)
+                directory = Path(temporary)
+                sources = fixture(directory)
+                path = directory / 'source-tests.xml'
+                # Preserve all case IDs and counts so the minimum alone cannot reject it.
+                xml = path.read_text(encoding='utf-8')
+                path.write_text(xml.replace('/>', f'>{child}</testcase>', 1), encoding='utf-8')
+                with self.assertRaisesRegex(RuntimeError, 'incomplete pytest'):
+                    self.inspect(directory, sources)
+
+        for kind, minimum in module.MINIMUM_TESTS.items():
+            for defect in ('mismatch', 'below minimum'):
+                with self.subTest(kind=kind, defect=defect), tempfile.TemporaryDirectory() as temporary:
+                    directory = Path(temporary)
+                    sources = fixture(directory)
+                    validation = module.read_json(directory / 'validation.json')
+                    summary = validation['artifacts'][kind]['tests']
+                    if defect == 'mismatch':
+                        summary['passed'] = minimum + 1
+                    else:
+                        write_test_report(directory, kind, minimum - 1)
+                        summary['passed'] = minimum - 1
+                    save(directory / 'validation.json', validation)
+                    with self.assertRaisesRegex(ValueError, 'incomplete test inventory'):
+                        self.inspect(directory, sources)
 
     def test_incomplete_or_wrong_offline_execution_rejected(self):
         for kind in ('example', 'network', 'package', 'library', 'interpreter'):

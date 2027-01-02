@@ -1,4 +1,5 @@
 using Amalthea
+import PyPlot: pygui, plt
 import Amalthea.PhysData: wlfreq
 import FFTW
 import Amalthea: Hankel
@@ -81,7 +82,6 @@ idcs = [argmin(abs.(zout .- point)) for point in points]
 Epoints = [Hankel.symmetric(Et[:, :, idxi], q) for idxi in idcs]
 rsym = Hankel.Rsymmetric(q);
 
-import PyPlot:pygui, plt
 pygui(true)
 Iλ0 = Iωr[ω0idx, :, :]
 λ0 = 2π*PhysData.c/grid.ω[ω0idx]
@@ -91,21 +91,23 @@ Iλ0_analytic = Maths.gauss.(q.r, w1/2)*(w0/w1)^2 # analytical solution (in para
 plt.figure()
 plt.plot(q.r*1e3, Maths.normbymax(Iλ0[:, end]))
 plt.plot(q.r*1e3, Maths.normbymax(Iλ0_analytic), "--")
+plt.xlabel("r (mm)")
+plt.ylabel("Normalised intensity")
 
 plt.figure()
 plt.pcolormesh(zout*1e2, q.r*1e3, Iωr[ω0idx, :, :])
 plt.colorbar()
-plt.ylim(0, 4)
-plt.xlabel("z (m)")
-plt.ylabel("r (m)")
+plt.ylim(0, R*1e3)
+plt.xlabel("z (cm)")
+plt.ylabel("r (mm)")
 plt.title("I(r, ω=ω0)")
 
 plt.figure()
-plt.pcolormesh(zout*1e2, q.r*1e3, It[length(grid.t)÷2, :, :])
+plt.pcolormesh(zout*1e2, q.r*1e3, It[argmin(abs.(grid.t)), :, :])
 plt.colorbar()
-plt.ylim(0, 4)
-plt.xlabel("z (m)")
-plt.ylabel("r (m)")
+plt.ylim(0, R*1e3)
+plt.xlabel("z (cm)")
+plt.ylabel("r (mm)")
 plt.title("I(r, t=0)")
 
 plt.figure()
@@ -114,15 +116,15 @@ plt.pcolormesh(zout*1e2, q.r*1e3, Ir)
 plt.colorbar()
 plt.ylim(0, R*1e3)
 # plt.clim(-6, 0)
-plt.xlabel("z (m)")
-plt.ylabel("r (m)")
+plt.xlabel("z (cm)")
+plt.ylabel("r (mm)")
 plt.title("\$\\int I(r, \\omega) d\\omega\$")
 
 plt.figure()
 plt.pcolormesh(zout*1e2, grid.ω*1e-15/2π, Iω0log)
 plt.colorbar()
-plt.clim(0, -6)
-plt.xlabel("z (m)")
+plt.clim(-6, 0)
+plt.xlabel("z (cm)")
 plt.ylabel("f (PHz)")
 plt.title("I(r=0, ω)")
 
@@ -137,6 +139,8 @@ fig.set_size_inches(12, 4)
 for ii in 1:3
     plt.subplot(1, 3, ii)
     plt.pcolormesh(grid.t*1e15, rsym*1e3, abs2.(Epoints[ii]'), cmap=jw)
+    plt.xlabel("t (fs)")
+    plt.ylabel("r (mm)")
     plt.xlim(-42, 42)
     plt.ylim(-1.8, 1.8)
 end

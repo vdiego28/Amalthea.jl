@@ -2,14 +2,14 @@
 """Run the `rust` Julia test group as load-balanced parallel worker processes.
 
 Thin backward-compatible wrapper around parallel_group_tests.py (group=rust)
-— kept as its own entry point because CLAUDE.md and existing tooling invoke
+— kept as its own entry point because existing tools invoke
 it by this name, and `rust`'s timings file predates the generic script.
 See parallel_group_tests.py for the load-balancing/measurement logic itself.
 
 Usage: julia --project must be runnable from the repo root.
     python3 test/parallel_rust_tests.py [--max-workers N] [--update-timings]
 
-Exit code is 0 iff every worker's Pass == Total (no failures/errors).
+Workers must report consistent totals without failures or errors.
 """
 import argparse
 import sys

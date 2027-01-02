@@ -40,7 +40,13 @@ Plotting.pygui(true)
 Plotting.stats(output)
 Plotting.prop_2D(output)
 Plotting.prop_2D(output, bandpass=(150e-9, 300e-9))
-Plotting.time_1D(output, [5e-2, 9.8e-2])
-Plotting.time_1D(output, [5e-2, 9e-2], modes=:sum, bandpass=(150e-9, 300e-9))
-Plotting.spec_1D(output, [5e-2, 9.8e-2])
-Plotting.spec_1D(output, [5e-2, 9.8e-2], modes=:sum)
+# Compare two interior planes. Group the three m orders for each n so
+# each figure compares the same three modes at both distances.
+zslices = [L/3, 2L/3]
+for n in unique(mode.n for mode in modes)
+    indices = findall(mode -> mode.n == n, modes)
+    Plotting.time_1D(output, zslices; modes=indices)
+    Plotting.spec_1D(output, zslices; modes=indices)
+end
+Plotting.time_1D(output, zslices; modes=:sum, bandpass=(150e-9, 300e-9))
+Plotting.spec_1D(output, zslices; modes=:sum)

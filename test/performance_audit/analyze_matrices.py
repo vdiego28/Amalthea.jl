@@ -9,6 +9,8 @@ import math
 import pathlib
 import tomllib
 
+from audit_checks import MEASUREMENTS, WORK, finite_number
+
 
 HERE = pathlib.Path(__file__).resolve().parent
 with (HERE / "workloads.toml").open("rb") as inventory_file:
@@ -23,19 +25,55 @@ def geometric_mean(values: list[float]) -> float | None:
 
 def load_matrix(path: pathlib.Path) -> dict:
     data = json.loads(path.read_text(encoding="utf-8"))
-    if data.get("schema_version") not in (1, 2):
+    if (type(data.get("schema_version")) is not int or data["schema_version"] not in (1, 2)
+            or type(data.get("include_upstream", False)) is not bool):
         raise ValueError(f"unsupported schema in {path}")
-    failed = [item for item in data["correctness"] if not item["passed"]]
-    if failed:
-        raise ValueError(f"post-timing correctness failure in {path}: {failed}")
-    unstable = [
-        (item["fixture"], item["backend"], item["samples"])
-        for item in data["cells"]
-        if item["relative_mad"] > 0.03
-        or item["bootstrap_ci_half_width_relative"] > 0.05
-    ]
-    if unstable:
-        raise ValueError(f"non-converged timing cells in {path}: {unstable}")
+    if (data.get("size") not in ("small", "medium", "large")
+            or data.get("measurement") not in MEASUREMENTS
+            or type(data.get("threads")) is not int or data["threads"] < 1):
+        raise ValueError(f"invalid workload parameters in {path}")
+    cells = data["cells"]
+    identities = {(row["fixture"], row["backend"]) for row in cells}
+    backends = {"julia", "rust"}
+    if data.get("include_upstream"):
+        backends.add("upstream")
+    fixtures = {name for name, _ in identities}
+    expected = {(name, backend) for name in fixtures for backend in backends}
+    if (not cells or len(identities) != len(cells) or not fixtures <= INVENTORY.keys()
+            or identities != expected):
+        raise ValueError(f"incomplete or duplicate timing cells in {path}")
+    comparisons = data["correctness"]
+    compared = {(row["fixture"], row["backend"]) for row in comparisons}
+    if (len(compared) != len(comparisons)
+            or compared != {key for key in expected if key[1] != "julia"}):
+        raise ValueError(f"missing or duplicate numerical checks in {path}")
+    for item in comparisons:
+        if (item["passed"] is not True or not finite_number(item["relative_error"])
+                or not finite_number(item["tolerance"])
+                or not 0 <= item["relative_error"] < item["tolerance"]):
+            raise ValueError(f"post-timing correctness failure in {path}: {item}")
+        # Early archives and upstream pairs lack both source fields.
+        field_key = "timed_batch_final_field_relative_error"
+        if "source" not in item and field_key not in item:
+            continue
+        observed = item.get(field_key)
+        if not finite_number(observed) or observed < 0:
+            raise ValueError(f"invalid batch field error in {path}")
+        if item.get("source") == "final-timed-sample-field":
+            if observed != item["relative_error"]:
+                raise ValueError(f"inconsistent final field comparison in {path}")
+        elif not (data["measurement"] == "fixed_rhs" and item["backend"] == "rust"
+                  and item.get("source") in ("current-strict-single-step-gate",
+                                             "frozen-strict-single-step-gate")):
+            raise ValueError(f"unexpected numerical reference in {path}")
+    for item in cells:
+        if (type(item["samples"]) is not int or item["samples"] < 10
+                or not all(finite_number(item[key]) for key in
+                           ("median_seconds", "relative_mad", "bootstrap_ci_half_width_relative"))
+                or item["median_seconds"] <= 0
+                or not 0 <= item["relative_mad"] <= 0.03
+                or not 0 <= item["bootstrap_ci_half_width_relative"] <= 0.05):
+            raise ValueError(f"non-converged or invalid timing cell in {path}: {item}")
     return data
 
 
@@ -44,11 +82,12 @@ def main() -> int:
     parser.add_argument("matrix", nargs="+", type=pathlib.Path)
     parser.add_argument(
         "--output", type=pathlib.Path,
-        default=HERE / "results" / "matrix-analysis.json",
+        default=WORK / "matrix-analysis.json",
     )
     args = parser.parse_args()
 
     rows = []
+    seen = set()
     for path in args.matrix:
         matrix = load_matrix(path)
         by_cell = {
@@ -56,6 +95,10 @@ def main() -> int:
         }
         fixtures = sorted({fixture for fixture, _ in by_cell})
         for fixture in fixtures:
+            key = matrix["measurement"], matrix["size"], matrix["threads"], fixture
+            if key in seen:
+                raise ValueError(f"duplicate workload {key} in {path}")
+            seen.add(key)
             julia = by_cell[(fixture, "julia")]
             rust = by_cell[(fixture, "rust")]
             meta = INVENTORY[fixture]

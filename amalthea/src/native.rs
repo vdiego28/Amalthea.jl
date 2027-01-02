@@ -173,8 +173,6 @@ pub struct CpuNativeSim {
     pub is_real: bool,
     pub fft_norm: f64,
     pub fft_norm_over: f64,
-    #[cfg(test)]
-    mock_mode_avg_plan_dims: Option<(usize, usize)>,
 
     // ── Phase 1: RealGrid mode-averaged RHS buffers ──────────────────────────────
     pub eto: Vec<f64>,
@@ -629,6 +627,59 @@ pub struct CpuNativeSim {
     pub deterministic: bool,
 }
 
+/// Julia's copy_scale_both and copy_scale_both_back keep the two
+/// outer halves of an envelope spectrum. Only a padded middle is zero.
+#[inline]
+fn resize_envelope_spectrum(input: &[Complex<f64>], output: &mut [Complex<f64>]) {
+    let n = input.len();
+    let m = output.len();
+    let half = n.min(m) / 2;
+    let scale = m as f64 / n as f64;
+    output[half..m - half].fill(Complex::default());
+    for i in 0..half {
+        output[i] = input[i] * scale;
+        output[m - half + i] = input[n - half + i] * scale;
+    }
+}
+
+#[inline]
+fn inverse_envelope(
+    fft: &ComplexFft1d,
+    input: &[Complex<f64>],
+    padded: &mut [Complex<f64>],
+    time: &mut [Complex<f64>],
+    scratch: &mut FftScratch,
+) {
+    if input.len() == padded.len() && input.len().is_multiple_of(2) {
+        // The portable plan reads a shared slice. FFTW requires a
+        // mutable input, so preserve the stage in the existing buffer.
+        if let ComplexFft1d::Portable(plan) = fft {
+            plan.inverse(input, time, scratch);
+            return;
+        }
+        padded.copy_from_slice(input);
+    } else {
+        resize_envelope_spectrum(input, padded);
+    }
+    fft.inverse(padded, time, scratch);
+}
+
+#[inline]
+fn forward_envelope(
+    fft: &ComplexFft1d,
+    time: &mut [Complex<f64>],
+    padded: &mut [Complex<f64>],
+    output: &mut [Complex<f64>],
+    scratch: &mut FftScratch,
+) {
+    if output.len() == padded.len() && output.len().is_multiple_of(2) {
+        fft.forward(time, output, scratch);
+    } else {
+        fft.forward(time, padded, scratch);
+        resize_envelope_spectrum(padded, output);
+    }
+}
+
 /// Envelope-Raman intensity `0.5·|E|²` (`sqr!(R::RamanPolarEnv, E)`,
 /// `Nonlinear.jl:387-390`). Shared by `rhs_mode_avg_env`'s Step 3b (ADE) and
 /// Step 3c (FFT-conv) — both fed the same formula from the same time-domain
@@ -641,6 +692,29 @@ fn raman_intensity_half_env(eto: &[Complex<f64>], out: &mut [f64]) {
     for i in 0..out.len() {
         out[i] = 0.5 * eto[i].norm_sqr();
     }
+}
+
+/// Prepare the causal response for a linear convolution on either backend.
+pub(crate) fn padded_raman_samples(
+    samples: &[f64],
+    n_time_over: usize,
+    dt: f64,
+    density: f64,
+) -> Option<Vec<f64>> {
+    if samples.is_empty()
+        || samples.len() != n_time_over
+        || samples.len() > i32::MAX as usize / 2
+        || !dt.is_finite()
+        || dt <= 0.0
+        || !density.is_finite()
+        || density < 0.0
+        || samples.iter().any(|x| !x.is_finite())
+    {
+        return None;
+    }
+    let mut h = vec![0.0; 2 * samples.len()];
+    h[..samples.len()].copy_from_slice(samples);
+    Some(h)
 }
 
 /// Envelope-Raman polarisation accumulation `pto[i] += eto[i] · (ρ · p[i])`
@@ -656,10 +730,9 @@ fn raman_accumulate_env(pto: &mut [Complex<f64>], eto: &[Complex<f64>], p: &[f64
     }
 }
 
-/// Analytic-signal intensity `1/2·|hilbert(field)|²`, matching
-/// `Maths.hilbert`'s FFTW bin convention bit-for-bit (`sqr!`'s `thg=false`
-/// branch, `Nonlinear.jl:342-349`): forward c2c FFT, double bins `1..n/2`
-/// (0-indexed), zero bins `n/2..n`, DC (bin 0) untouched, inverse c2c FFT
+/// Analytic-signal intensity for carrier Raman without THG.
+/// As in Maths.hilbert, double positive-frequency bins and retain
+/// single weights for DC and the even-length Nyquist bin. Inverse FFT
 /// normalized by `1/n`. `buf_a`/`buf_b` are scratch (length == `field.len()`)
 /// — `ComplexFft1d::forward`/`inverse` require distinct in/out buffers (the
 /// plan is built out-of-place, see `fftw.rs`).
@@ -677,13 +750,10 @@ fn hilbert_intensity(
         buf_a[i] = Complex::new(field[i], 0.0);
     }
     fft.forward(buf_a, buf_b, scratch);
-    let n1 = n / 2;
-    for k in 1..n1 {
-        buf_b[k] *= 2.0;
+    for value in &mut buf_b[1..n.div_ceil(2)] {
+        *value *= 2.0;
     }
-    for k in n1..n {
-        buf_b[k] = Complex::new(0.0, 0.0);
-    }
+    buf_b[n / 2 + 1..n].fill(Complex::new(0.0, 0.0));
     fft.inverse(buf_b, buf_a, scratch);
     for i in 0..n {
         let a = buf_a[i] * norm;
@@ -821,8 +891,6 @@ impl CpuNativeSim {
             is_real: false,
             fft_norm: 1.0,
             fft_norm_over: 1.0,
-            #[cfg(test)]
-            mock_mode_avg_plan_dims: None,
             eto: Vec::new(),
             pto: Vec::new(),
             eoo: Vec::new(),
@@ -1695,24 +1763,13 @@ impl CpuNativeSim {
     /// EnvGrid mode-averaged RHS: Kerr_env (|E|²·E) via c2c FFTW plans.
     /// Reproduces `TransModeAvg` for `ComplexF64` fields (src/NonlinearRHS.jl:531).
     fn rhs_mode_avg_env(&mut self, idx: usize, eomega: &[Complex<f64>]) {
-        let n = self.n_spec; // = n_time for EnvGrid (c2c: Nω = Nt)
         let no = self.n_time_over;
-        let half = n / 2;
 
-        // ── Step 1: to_time! (EnvGrid c2c) ──────────────────────────────────────
-        // copy_scale_both: first and last N÷2 elements; zero-pad middle.
-        // scale = No/N  (NonlinearRHS.jl:124)
-        let scale_fwd = no as f64 / n as f64;
-        self.eoo_cplx.fill(Complex::new(0.0, 0.0));
-        for i in 0..half {
-            self.eoo_cplx[i] = eomega[i] * scale_fwd;
-        }
-        for i in 0..half {
-            self.eoo_cplx[no - half + i] = eomega[n - half + i] * scale_fwd;
-        }
-
+        // Step 1: to_time! (EnvGrid c2c).
         if let Some(ref fft) = self.fft_c2c_over {
-            fft.inverse(
+            inverse_envelope(
+                fft,
+                eomega,
                 &mut self.eoo_cplx,
                 &mut self.eto_cplx,
                 &mut self.fft_scratch,
@@ -1736,14 +1793,11 @@ impl CpuNativeSim {
             }
         }
 
-        // ── Step 3: Kerr_env: pto_cplx[i] += (3/4)*kerr_fac · |E|² · E ──────────
-        // Factor 3/4: SVEA averaging of E³ over carrier oscillation
-        // (matches KerrScalarEnv! in Nonlinear.jl:121).
-        self.pto_cplx.fill(Complex::new(0.0, 0.0));
-        let kf = Complex::new(0.75 * self.kerr_fac, 0.0);
-        for i in 0..no {
-            let e = self.eto_cplx[i];
-            self.pto_cplx[i] += kf * e.norm_sqr() * e;
+        // Step 3: the instantaneous response initializes each sample.
+        // Raman, when enabled, adds to it before the temporal window.
+        let kf = 0.75 * self.kerr_fac;
+        for (p, &e) in self.pto_cplx.iter_mut().zip(&self.eto_cplx) {
+            *p = kf * e.norm_sqr() * e;
         }
 
         // ── Step 3b: Raman polarisation (envelope) — Phase F.2 ──────────────────
@@ -1794,32 +1848,26 @@ impl CpuNativeSim {
             self.pto_cplx[i] *= self.towin[i];
         }
 
-        // ── Step 5: to_freq! (c2c): fft → copy_scale_both_back → ks[idx] ────────
-        // scale = N/No  (NonlinearRHS.jl:146)
-        let scale_inv = n as f64 / no as f64;
+        // Step 5: to_freq! (EnvGrid c2c).
         if let Some(ref fft) = self.fft_c2c_over {
-            fft.forward(
+            forward_envelope(
+                fft,
                 &mut self.pto_cplx,
                 &mut self.poo_cplx,
+                &mut self.ks[idx],
                 &mut self.fft_scratch,
             );
-            // zero out ks[idx] first (positions outside first/last half stay 0)
-            self.ks[idx].fill(Complex::new(0.0, 0.0));
-            for i in 0..half {
-                self.ks[idx][i] = self.poo_cplx[i] * scale_inv;
-            }
-            for i in 0..half {
-                self.ks[idx][n - half + i] = self.poo_cplx[no - half + i] * scale_inv;
-            }
         }
 
         // ── Step 6: norm! and freq-window — precomputed, identity outside sidx
         // (see set_mode_avg_params / rhs_mode_avg_real's Step 6/7 comment).
-        for i in 0..n {
-            self.ks[idx][i] *= self.norm_pre_beta[i];
-        }
-        for i in 0..n {
-            self.ks[idx][i] *= self.owin[i];
+        for ((value, &factor), &window) in self.ks[idx]
+            .iter_mut()
+            .zip(&self.norm_pre_beta)
+            .zip(&self.owin)
+        {
+            *value *= factor;
+            *value *= window;
         }
     }
 
@@ -2296,8 +2344,8 @@ impl CpuNativeSim {
         let n_spec = ro.n_spec;
         let n_spec_over = ro.n_spec_over;
         let n_time_over = ro.n_time_over;
-        sc.erwo.fill(Complex::new(0.0, 0.0));
         if ro.is_real {
+            sc.erwo.fill(Complex::new(0.0, 0.0));
             // ── to_time! per polarisation column (RealGrid r2c, looped rank-1 plan) ──
             let scale_fwd = (n_spec_over - 1) as f64 / (n_spec - 1) as f64;
             for p in 0..npol {
@@ -2413,25 +2461,12 @@ impl CpuNativeSim {
             // Kerr formulas (`KerrScalarEnv!`/`KerrVectorEnv!`,
             // src/Nonlinear.jl:120-133). Raman is Julia-side ineligible for
             // EnvGrid modal (see RK45.jl), so no Raman branch here.
-            let half = n_spec / 2;
-            let scale_fwd = n_spec_over as f64 / n_spec as f64;
-            for p in 0..npol {
-                let in_col = &sc.erw[p * n_spec..(p + 1) * n_spec];
-                let out_col = &mut sc.erwo[p * n_spec_over..(p + 1) * n_spec_over];
-                for i in 0..half {
-                    out_col[i] = in_col[i] * scale_fwd;
-                }
-                for i in 0..half {
-                    out_col[n_spec_over - half + i] = in_col[n_spec - half + i] * scale_fwd;
-                }
-            }
             if let Some(fft) = ro.fft_c2c_over {
                 for p in 0..npol {
-                    let spec_start = p * n_spec_over;
-                    let time_start = p * n_time_over;
-                    let spec_col = &mut sc.erwo[spec_start..spec_start + n_spec_over];
-                    let time_col = &mut sc.er_c[time_start..time_start + n_time_over];
-                    fft.inverse(spec_col, time_col, &mut sc.fft_scratch);
+                    let spec = &sc.erw[p * n_spec..(p + 1) * n_spec];
+                    let padded = &mut sc.erwo[p * n_spec_over..(p + 1) * n_spec_over];
+                    let time = &mut sc.er_c[p * n_time_over..(p + 1) * n_time_over];
+                    inverse_envelope(fft, spec, padded, time, &mut sc.fft_scratch);
                 }
                 let inv_nto = ro.fft_norm_over;
                 for v in &mut sc.er_c {
@@ -2440,55 +2475,37 @@ impl CpuNativeSim {
             }
 
             // ── Kerr_env (KerrScalarEnv!/KerrVectorEnv!, src/Nonlinear.jl:120-133) ──
-            sc.pr_c.fill(Complex::new(0.0, 0.0));
-            let fac = Complex::new(0.75 * ro.modal_kerr_fac, 0.0);
+            // Only Kerr contributes here, so apply the window as each
+            // sample is written. The two polarization columns are disjoint.
+            let fac = 0.75 * ro.modal_kerr_fac;
+            let window = &ro.towin[..n_time_over];
             if npol == 1 {
-                for i in 0..n_time_over {
-                    let e = sc.er_c[i];
-                    sc.pr_c[i] += fac * e.norm_sqr() * e;
+                for ((p, &e), &w) in sc.pr_c.iter_mut().zip(&sc.er_c).zip(window) {
+                    *p = fac * e.norm_sqr() * e * w;
                 }
             } else {
                 let third = 1.0 / 3.0;
+                let (ex, ey) = sc.er_c.split_at(n_time_over);
+                let (px, py) = sc.pr_c.split_at_mut(n_time_over);
                 for i in 0..n_time_over {
-                    let ex = sc.er_c[i];
-                    let ey = sc.er_c[n_time_over + i];
-                    let ex2 = ex.norm_sqr();
-                    let ey2 = ey.norm_sqr();
-                    sc.pr_c[i] +=
-                        fac * ((ex2 + 2.0 * third * ey2) * ex + third * ex.conj() * ey * ey);
-                    sc.pr_c[n_time_over + i] +=
-                        fac * ((ey2 + 2.0 * third * ex2) * ey + third * ey.conj() * ex * ex);
-                }
-            }
-
-            // ── towin apodization per column ─────────────────────────────────────────
-            for p in 0..npol {
-                let start = p * n_time_over;
-                for t in 0..n_time_over {
-                    sc.pr_c[start + t] *= ro.towin[t];
+                    let x = ex[i];
+                    let y = ey[i];
+                    let x2 = x.norm_sqr();
+                    let y2 = y.norm_sqr();
+                    px[i] =
+                        fac * ((x2 + 2.0 * third * y2) * x + third * x.conj() * y * y) * window[i];
+                    py[i] =
+                        fac * ((y2 + 2.0 * third * x2) * y + third * y.conj() * x * x) * window[i];
                 }
             }
 
             // ── to_freq! per column ───────────────────────────────────────────────────
-            let scale_inv2 = n_spec as f64 / n_spec_over as f64;
             if let Some(fft) = ro.fft_c2c_over {
                 for p in 0..npol {
-                    let time_start = p * n_time_over;
-                    let spec_start = p * n_spec_over;
-                    let time_col = &mut sc.pr_c[time_start..time_start + n_time_over];
-                    let spec_col = &mut sc.prwo[spec_start..spec_start + n_spec_over];
-                    fft.forward(time_col, spec_col, &mut sc.fft_scratch);
-                }
-            }
-            for p in 0..npol {
-                let in_start = p * n_spec_over;
-                let out_start = p * n_spec;
-                for i in 0..half {
-                    sc.prw[out_start + i] = sc.prwo[in_start + i] * scale_inv2;
-                }
-                for i in 0..half {
-                    sc.prw[out_start + n_spec - half + i] =
-                        sc.prwo[in_start + n_spec_over - half + i] * scale_inv2;
+                    let time = &mut sc.pr_c[p * n_time_over..(p + 1) * n_time_over];
+                    let padded = &mut sc.prwo[p * n_spec_over..(p + 1) * n_spec_over];
+                    let spec = &mut sc.prw[p * n_spec..(p + 1) * n_spec];
+                    forward_envelope(fft, time, padded, spec, &mut sc.fft_scratch);
                 }
             }
         }
@@ -2903,11 +2920,6 @@ impl CpuNativeSim {
     /// remain structurally usable after one is contained.
     fn eval_stage_from_ystage(&mut self, stage_idx: usize, t_eval: f64, dt_prop: f64) {
         self.ensure_linop_at(t_eval);
-        if self.is_free {
-            self.ensure_free_norm_at(t_eval);
-        } else if self.is_modal {
-            self.ensure_modal_linop_at(t_eval);
-        }
 
         let mut input = std::mem::take(&mut self.ystage);
         apply_prop_cached(
@@ -2947,16 +2959,21 @@ impl CpuNativeSim {
         }
     }
 
-    /// Recompute `self.linop` in place for propagation position `z`, for the
-    /// z-dependent mode-averaged (Phase 7) case. No-op for Phases 1-6 (the
-    /// constant-linop geometries) and a no-op if `z` matches the last call
-    /// (mirrors Julia's `make_prop!`'s `lastt2` memoization — every
-    /// forward/backward `prop!` pair in `native_step` shares one `z`). See
-    /// MATH.md §3.5.
+    /// Stages, dense queries and diagnostics share a single operator cache.
+    /// Refresh the associated spatial normalization at the same position.
     fn ensure_linop_at(&mut self, z: f64) {
-        if !self.is_zdep_mode_avg {
-            return;
+        if self.is_zdep_free {
+            self.ensure_free_norm_at(z);
+        } else if self.is_zdep_modal {
+            self.ensure_modal_linop_at(z);
+        } else if self.is_zdep_mode_avg {
+            self.ensure_mode_avg_linop_at(z);
         }
+    }
+
+    /// Pressure-gradient capillary (MATH.md §3.5). Reuse the operator for
+    /// the matching forward/backward propagation pair at a given position.
+    fn ensure_mode_avg_linop_at(&mut self, z: f64) {
         if self.zdep_last_z == z {
             return;
         }
@@ -3038,12 +3055,9 @@ impl CpuNativeSim {
         self.linop_version += 1; // invalidate `exp_cache` — `self.linop` just changed
     }
 
-    /// Recompute `self.linop` and `self.free_m` in place for propagation
-    /// position `z` — the free-space (`TransFree`) counterpart of
-    /// `ensure_linop_at`, Phase D.5 (docs/dev/BACKLOG.md). No-op if `is_zdep_free` is
-    /// false or `z` matches the last call (same memoization rationale).
+    /// Update the free-space operator and nonlinear normalization together.
     ///
-    /// Unlike `ensure_linop_at` there is no waveguide term: `n(ω;z) =
+    /// Unlike `ensure_mode_avg_linop_at` there is no waveguide term: `n(ω;z) =
     /// sqrt(1+γ(λ(ω))·ρ(z))` is the whole index, so `k²(ω;z) = n(ω;z)²·
     /// (ω/c)²` is computed once per ω and reused for both the linop fill
     /// (`LinearOps._fill_linop_xy!`'s formula) and the nonlinear norm fill
@@ -3054,15 +3068,12 @@ impl CpuNativeSim {
     /// two formulas visibly side-by-side made the transcription easier to
     /// verify against both Julia sources independently).
     fn ensure_free_norm_at(&mut self, z: f64) {
-        if !self.is_zdep_free {
-            return;
-        }
         if self.zdep_free_last_z == z {
             return;
         }
 
         // Closed-form z -> pressure (TwoPointGradient.p(z)), same formula
-        // and boundary clamp as `ensure_linop_at`.
+        // and boundary clamp as `ensure_mode_avg_linop_at`.
         let zc = z.clamp(0.0, self.zdep_free_flength);
         let p0 = self.zdep_free_p0;
         let p1 = self.zdep_free_p1;
@@ -3133,24 +3144,18 @@ impl CpuNativeSim {
         self.linop_version += 1; // invalidate `exp_cache` — `self.linop` just changed
     }
 
-    /// Recompute `self.linop` in place for propagation position `z` — the
-    /// modal (`TransModal`, `full=false`) counterpart of `ensure_linop_at`,
-    /// docs/dev/BACKLOG.md Phase E.2 (tapered/per-mode radius). No-op if
-    /// `is_zdep_modal` is false or `z` matches the last call.
+    /// Refresh the per-mode operator and mode fields for a tapered guide.
     ///
     /// Density is constant here (checked in `RK45.jl` before wiring this
     /// path), so unlike Phase 7/D.5 there is no `kerr_fac` rescale — the
     /// z-dependence is entirely in the per-mode waveguide term `nwg(ω;a(z))`,
-    /// via the analytic separable form `nwg(ω,a) = unm²·(φ(ω)/a)²·
-    /// (1-i·vn(ω)·φ(ω)/a)²` with `φ(ω)=c/ω` (see `zdep_modal_vn_re`/`_im`'s
-    /// doc comment). `β1(z)` reuses the same closed-form chain-rule pattern
+    /// with g = c/(ωa). Its factor multiplying unm²g² is (1-i·vn·g)²
+    /// for the full model and 1/2-i·vn·g for the reduced model with loss.
+    /// `β1(z)` reuses the same closed-form chain-rule pattern
     /// as Phase 7/D.5, differentiating this expression w.r.t. ω at ω0 for
     /// the current (fixed) `a=a(z)` using the precomputed `v0`/`dv0`
     /// constants — no per-z BigFloat call, just algebra.
     fn ensure_modal_linop_at(&mut self, z: f64) {
-        if !self.is_zdep_modal {
-            return;
-        }
         if self.zdep_modal_last_z == z {
             return;
         }
@@ -3194,8 +3199,16 @@ impl CpuNativeSim {
             let i = Complex::new(0.0, 1.0);
             let f0 = g0 * g0;
             let df0 = 2.0 * g0 * dg0;
-            let big_g0 = (one - i * h0) * (one - i * h0);
-            let d_big_g0 = -2.0 * i * dh0 * (one - i * h0);
+            let (big_g0, d_big_g0) = if self.zdep_modal_model == 0 {
+                (
+                    (one - i * h0) * (one - i * h0),
+                    -2.0 * i * dh0 * (one - i * h0),
+                )
+            } else if self.zdep_modal_loss_on {
+                (0.5 * one - i * h0, -i * dh0)
+            } else {
+                (0.5 * one, Complex::new(0.0, 0.0))
+            };
 
             let u2 = Complex::new(u * u, 0.0);
             let nwg0 = u2 * f0 * big_g0;
@@ -3231,11 +3244,16 @@ impl CpuNativeSim {
                 let h = vn * g;
                 let one = Complex::new(1.0, 0.0);
                 let i = Complex::new(0.0, 1.0);
-                let nwg = Complex::new(u * u, 0.0) * g * g * (one - i * h) * (one - i * h);
-
+                let scale = Complex::new(u * u, 0.0) * g * g;
                 let mut neff = if self.zdep_modal_model == 0 {
+                    let nwg = scale * (one - i * h) * (one - i * h);
                     (Complex::new(eco, 0.0) - nwg).sqrt()
                 } else {
+                    let nwg = if self.zdep_modal_loss_on {
+                        scale * (0.5 * one - i * h)
+                    } else {
+                        scale * 0.5
+                    };
                     Complex::new(1.0 + (eco - 1.0) / 2.0, 0.0) - nwg
                 };
                 if !self.zdep_modal_loss_on {
@@ -3787,6 +3805,9 @@ pub trait NativeBackend {
         density: c_double,
         thg: c_int,
     ) -> i32;
+    fn set_raman_fft_samples(&mut self, _samples: &[f64], _dt: f64, _density: f64) -> i32 {
+        -2 // Unsupported by this backend
+    }
     unsafe fn set_raman_fft_params(
         &mut self,
         omega: *const c_double,
@@ -4080,7 +4101,7 @@ impl NativeBackend for CpuNativeSim {
     ) -> i32 {
         let sim = self;
 
-        if out_dens.is_null() || out_beta1.is_null() {
+        if !sim.is_zdep_mode_avg || out_dens.is_null() || out_beta1.is_null() {
             return -1;
         }
         sim.ensure_linop_at(z);
@@ -4283,26 +4304,6 @@ impl NativeBackend for CpuNativeSim {
         // The RHS will execute these exact plans immediately after setup.
         // Rejecting an absent or mismatched plan here turns a later FFTW
         // assertion/panic into an ordinary FFI error.
-        #[cfg(test)]
-        let plans_match = s.mock_mode_avg_plan_dims == Some((n_time, n_time_over))
-            || if s.is_real {
-                (s.portable_fft || s.fftw_api.is_some())
-                    && s.fft_r2c
-                        .as_ref()
-                        .is_some_and(|plan| plan.nspec() == n_time / 2 + 1)
-                    && s.fft_r2c_over
-                        .as_ref()
-                        .is_some_and(|plan| plan.nspec() == n_time_over / 2 + 1)
-                    && s.fft_norm == 1.0 / n_time as f64
-                    && s.fft_norm_over == 1.0 / n_time_over as f64
-            } else {
-                (s.portable_fft || s.fftw_api.is_some())
-                    && s.fft_c2c.is_some()
-                    && s.fft_c2c_over.is_some()
-                    && s.fft_norm == 1.0 / n_time as f64
-                    && s.fft_norm_over == 1.0 / n_time_over as f64
-            };
-        #[cfg(not(test))]
         let plans_match = if s.is_real {
             (s.portable_fft || s.fftw_api.is_some())
                 && s.fft_r2c
@@ -4776,6 +4777,24 @@ impl NativeBackend for CpuNativeSim {
 
         0
     }
+    fn set_raman_fft_samples(&mut self, samples: &[f64], dt: f64, density: f64) -> i32 {
+        if self.is_real
+            || self.is_modal
+            || self.is_radial
+            || self.is_free
+            || self.has_raman
+            || self.has_raman_fft
+            || (!self.portable_fft && self.fftw_api.is_none())
+        {
+            return -2;
+        }
+        let Some(h) = padded_raman_samples(samples, self.n_time_over, dt, density) else {
+            return -2;
+        };
+        self.configure_raman_samples(h, dt, density);
+        0
+    }
+
     unsafe fn set_raman_fft_params(
         &mut self,
         omega: *const c_double,
@@ -5233,8 +5252,6 @@ impl NativeBackend for CpuNativeSim {
 
         // prop!(s.ks[1], s.t, s.tn)  — linop evaluated at the later time, t_new
         s.ensure_linop_at(t_new);
-        s.ensure_free_norm_at(t_new);
-        s.ensure_modal_linop_at(t_new);
         if locextrap == 0 {
             // k7=f(y5) cannot seed a step starting at y4. The field is already
             // in the new frame; refresh its RHS after z-dependent setup above.
@@ -5389,8 +5406,6 @@ impl NativeBackend for CpuNativeSim {
             tn_new = t + dt;
             s.fsal_pending = true; // FSAL k7→k1, performed at the next `step`
             s.ensure_linop_at(tn_new);
-            s.ensure_free_norm_at(tn_new);
-            s.ensure_modal_linop_at(tn_new);
             apply_prop_cached(
                 yn_sl,
                 &s.linop,
@@ -5403,8 +5418,6 @@ impl NativeBackend for CpuNativeSim {
             yn_sl.copy_from_slice(&s.field);
             tn_new = t_new;
             s.ensure_linop_at(tn_new);
-            s.ensure_free_norm_at(tn_new);
-            s.ensure_modal_linop_at(tn_new);
             apply_prop_cached(
                 yn_sl,
                 &s.linop,
@@ -5717,10 +5730,7 @@ pub unsafe extern "C" fn native_apply_prop(
     unsafe { s.backend.apply_prop(y, n, t1, t2) }
 }
 
-/// Debug getter (mirrors `get_field`/`get_ks_stage`): force `ensure_linop_at(z)`
-/// and copy out the resulting `self.linop`. Used only by Rust-vs-Julia
-/// diagnostic scripts for Phase 7 (z-dependent linop) — not part of the hot
-/// loop.
+/// Copy out the active geometry's linear operator at the requested position.
 ///
 /// Returns 0 on success, -1 on null/length mismatch.
 ///
@@ -6298,6 +6308,34 @@ pub unsafe extern "C" fn native_set_raman_params(
         s.backend
             .set_raman_params(omega, gamma, coupling, n_osc, dt, density, thg)
     }
+}
+
+/// Install a sampled causal response for a CPU or CUDA mode-averaged envelope.
+/// The backend copies one unpadded sample per oversampled time point.
+/// Returns 0 on success, -1 for null pointers or a failed device setup,
+/// and -2 for an invalid configuration, repeated setup or invalid data.
+///
+/// # Safety
+/// A non-null sim must be live and exclusively borrowed. A non-null samples
+/// pointer must address n_time readable doubles for the duration of this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn native_set_raman_fft_samples(
+    sim: *mut NativeSim,
+    samples: *const c_double,
+    n_time: size_t,
+    dt: c_double,
+    density: c_double,
+) -> i32 {
+    if sim.is_null() || samples.is_null() {
+        return -1;
+    }
+    if n_time == 0 || n_time > isize::MAX as usize / size_of::<f64>() {
+        return -2;
+    }
+    let h = unsafe { std::slice::from_raw_parts(samples, n_time) };
+    unsafe { &mut *sim }
+        .backend
+        .set_raman_fft_samples(h, dt, density)
 }
 
 /// Wire the intermediate-broadening (`:SiO2`) resident FFT-convolution Raman
@@ -6924,167 +6962,185 @@ pub unsafe extern "C" fn native_step(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use num_complex::Complex;
+    use crate::ionization::{AdkIonizationRate, PptIonizationRate};
+    use num_complex::Complex64 as C;
+    use std::ptr::{null, null_mut};
+
+    // Own each raw handle even if an assertion fails. No call may name a
+    // longer buffer than was allocated, including deliberate length errors.
+    struct Sim(*mut NativeSim);
+
+    impl Drop for Sim {
+        fn drop(&mut self) {
+            unsafe { free_native_sim(self.0) };
+        }
+    }
+
+    impl Sim {
+        fn new(linop: &[C]) -> Self {
+            let sim = unsafe { init_native_sim(linop.as_ptr().cast(), linop.len()) };
+            assert!(!sim.is_null());
+            Self(sim)
+        }
+
+        fn tiny() -> Self {
+            Self::new(&[C::default(); 4])
+        }
+
+        fn plans(real: bool) -> Self {
+            Self::portable(real, if real { 6 } else { 4 })
+        }
+
+        fn portable(real: bool, time: usize) -> Self {
+            let backend = CpuNativeSim::new_portable(&[C::default(); 4], time, 8, real).unwrap();
+            Self(Box::into_raw(Box::new(NativeSim {
+                backend: Box::new(backend),
+                force_step_panic: false,
+            })))
+        }
+
+        fn defaults(&self, time: usize, over: usize) -> i32 {
+            unsafe {
+                native_set_mode_avg_params(
+                    self.0,
+                    time,
+                    over,
+                    null(),
+                    null(),
+                    null(),
+                    null(),
+                    null(),
+                    null(),
+                    1.,
+                    1.,
+                    1.,
+                )
+            }
+        }
+
+        fn configured(real: bool) -> Self {
+            let sim = Self::plans(real);
+            assert_eq!(sim.defaults(if real { 6 } else { 4 }, 8), 0);
+            sim
+        }
+    }
+
+    fn rates() -> (PptIonizationRate, AdkIonizationRate) {
+        (
+            PptIonizationRate::new(1., 4., 8, |x| x),
+            AdkIonizationRate {
+                occupancy: 2.,
+                omega_p: 1.,
+                cn_sq: 1.,
+                nstar: 1.,
+                omega_t_prefac: 1.,
+                thr: 1e-10,
+                avfac: 1.,
+            },
+        )
+    }
 
     #[test]
     fn field_roundtrip_is_bit_exact() {
-        let n = 8;
-        let linop: Vec<Complex<f64>> = (0..n)
-            .map(|i| Complex::new(i as f64, -(i as f64)))
+        let linop: Vec<_> = (0..8).map(|i| C::new(i as f64, -(i as f64))).collect();
+        let sim = Sim::new(&linop);
+        let mut input: Vec<_> = (0..8)
+            .map(|i| C::new(1.5 * i as f64, 0.25 * i as f64))
             .collect();
-        let sim = unsafe { init_native_sim(linop.as_ptr() as *const c_double, n) };
-        assert!(!sim.is_null());
-
-        let input: Vec<Complex<f64>> = (0..n)
-            .map(|i| Complex::new(1.5 * i as f64, 0.25 * i as f64))
-            .collect();
-        let rc = unsafe { set_field(sim, input.as_ptr() as *const c_double, n) };
-        assert_eq!(rc, 0);
-
-        let mut out = vec![Complex::new(0.0, 0.0); n];
-        let rc = unsafe { get_field(sim, out.as_mut_ptr() as *mut c_double, n) };
-        assert_eq!(rc, 0);
-
-        // Bit-exact round-trip (Phase 0 gate, Rust side).
-        assert_eq!(out, input);
-
-        unsafe { free_native_sim(sim) };
-    }
-
-    #[test]
-    fn rejects_length_mismatch() {
-        let n = 4;
-        let linop = vec![Complex::new(0.0, 0.0); n];
-        let sim = unsafe { init_native_sim(linop.as_ptr() as *const c_double, n) };
-        let data = vec![Complex::new(0.0, 0.0); n + 1];
-        let rc = unsafe { set_field(sim, data.as_ptr() as *const c_double, n + 1) };
-        assert_eq!(rc, -1);
-        unsafe { free_native_sim(sim) };
-    }
-
-    // ── FFI-surface robustness (docs/dev/BACKLOG.md Phase J item 7) ─────────
-    //
-    // The ~30 `native_set_*`/lifecycle FFI entry points were each hand-checked
-    // for null/zero-length/bad-call-order behavior when written, but never
-    // systematically exercised together. The tests below assert "no crash, no
-    // UB" for every entry point under adversarial input.
-    //
-    // A first pass of this suite found that several setters dereferenced a
-    // non-`sim` pointer argument unconditionally once their own shape/order
-    // guard passed, with no null check on that argument specifically:
-    // `native_set_radial_params`'s `t_matrix`/`m_re`/`m_im`,
-    // `native_set_modal_params`'s `unm`/`inv_sqrt_n`/`order`/`kind`/`phi`/
-    // `pol_select`/`nlfac_re`/`nlfac_im`/`lib_path`, `native_set_free_params`'s
-    // `m_re`/`m_im`, the three `*_zdep_params` setters' spline/array pointers,
-    // `native_set_raman_params`'s `omega`/`gamma`/`coupling`,
-    // `native_set_fftw_plans`'s `lib_path`, and
-    // `set_field`/`native_resync_field`/`get_field`/`get_ks_stage`/
-    // `native_apply_prop`/`native_debug_linop_at`/`native_debug_beta1_at`'s
-    // data/`y`/`out_*` buffers. None of these was reachable through any
-    // documented Julia call site (Julia always passes real, GC-rooted,
-    // correctly-sized buffers), but each was still a latent UB risk. Every
-    // one of those pointers now has an explicit `is_null()` guard (returning
-    // `-1`, matching every sibling setter's existing convention) placed
-    // *before* its function's first `unsafe` dereference of that pointer, and
-    // the tests below exercise those exact null-pointer combinations directly
-    // instead of working around them.
-    //
-    // Deliberately still NOT exercised: `native_set_plasma_params(_adk)`'s
-    // `ion_ptr` — that setter stores the pointer without ever dereferencing
-    // it, so passing null there is not UB in the setter itself (see
-    // `plasma_params_stores_null_handle_without_crashing_the_setter_itself`
-    // below); the crash risk is downstream, in `native_step`, which Julia's
-    // own caller (`src/RK45.jl`) already guards against by never passing a
-    // null Rust handle in the first place.
-
-    fn tiny_sim() -> *mut NativeSim {
-        let linop = vec![Complex::new(0.0, 0.0); 4];
-        unsafe { init_native_sim(linop.as_ptr() as *const c_double, 4) }
-    }
-
-    /// Hermetic CPU fixture with a test-only plan descriptor. It exercises
-    /// all post-setup FFI setters without dlopening a system FFTW library;
-    /// production still requires real, matching FFTW plans above.
-    fn configured_mode_avg_sim() -> *mut NativeSim {
-        let mut backend = CpuNativeSim::new(4, &vec![Complex::new(0.0, 0.0); 4]);
-        backend.is_real = true;
-        backend.mock_mode_avg_plan_dims = Some((6, 8));
-        Box::into_raw(Box::new(NativeSim {
-            backend: Box::new(backend),
-            force_step_panic: false,
-        }))
+        input[0] = C::new(-0., f64::from_bits(1));
+        let sentinel = C::new(-91., 19.);
+        let mut out = [sentinel; 9];
+        for resync in [false, true] {
+            if resync {
+                input.rotate_left(1);
+            }
+            let mut caller = input.clone();
+            let src = caller.as_ptr().cast();
+            let rc = unsafe {
+                if resync {
+                    native_resync_field(sim.0, src, 8)
+                } else {
+                    set_field(sim.0, src, 8)
+                }
+            };
+            assert_eq!(rc, 0);
+            caller.fill(sentinel);
+            assert_eq!(unsafe { get_field(sim.0, out.as_mut_ptr().cast(), 8) }, 0);
+            for i in 0..8 {
+                assert_eq!(out[i].re.to_bits(), input[i].re.to_bits(), "real {i}");
+                assert_eq!(out[i].im.to_bits(), input[i].im.to_bits(), "imaginary {i}");
+            }
+            assert_eq!(out[8], sentinel);
+        }
     }
 
     #[test]
     fn init_native_sim_rejects_null_linop_and_zero_n() {
-        assert!(unsafe { init_native_sim(std::ptr::null(), 4) }.is_null());
-        let linop = vec![Complex::new(0.0, 0.0); 4];
-        assert!(unsafe { init_native_sim(linop.as_ptr() as *const c_double, 0) }.is_null());
-    }
-
-    #[test]
-    fn free_native_sim_null_is_a_no_op() {
-        unsafe { free_native_sim(std::ptr::null_mut()) };
+        let linop = [C::default(); 4];
+        unsafe {
+            assert!(init_native_sim(null(), 4).is_null());
+            assert!(init_native_sim(linop.as_ptr().cast(), 0).is_null());
+            free_native_sim(null_mut());
+        }
+        let _valid = Sim::new(&linop);
     }
 
     #[test]
     fn null_sim_rejected_by_every_lifecycle_and_setter_entry_point() {
-        // Every one of these extern "C" wrappers checks `sim.is_null()`
-        // before touching any other argument, so it is safe to pass null/
-        // zero for everything else too — the point of this test is that the
-        // *whole surface* shares this invariant, not just a hand-picked few.
-        let buf = vec![0.0f64; 64];
-        let buf_u8 = vec![0u8; 64];
-        let buf_i32 = vec![0i32; 64];
+        let (ppt, adk) = rates();
+        let buf = [1.0f64; 64];
+        let buf_u8 = [1u8; 64];
+        let buf_i32 = [0i32; 64];
         let lib_path = std::ffi::CString::new("libfftw3.so").unwrap();
-        let mut out = vec![0.0f64; 64];
-
+        let mut out = [-77.0f64; 64];
+        let mut stats = [99usize; 3];
+        let mut beta = -3.;
         unsafe {
-            assert_eq!(set_field(std::ptr::null_mut(), buf.as_ptr(), 4), -1);
             assert_eq!(
-                native_resync_field(std::ptr::null_mut(), buf.as_ptr(), 4),
+                native_compute_extra_stages(null_mut(), buf.as_ptr(), 4, 0., 0.1),
                 -1
             );
-            assert_eq!(get_field(std::ptr::null(), out.as_mut_ptr(), 4), -1);
-            assert_eq!(get_ks_stage(std::ptr::null(), 0, out.as_mut_ptr(), 4), -1);
+            assert_eq!(get_extra_stage(null(), 0, out.as_mut_ptr(), 4), -1);
             assert_eq!(
-                native_apply_prop(std::ptr::null_mut(), out.as_mut_ptr(), 4, 0.0, 1.0),
-                -1
-            );
-            assert_eq!(
-                native_debug_linop_at(std::ptr::null_mut(), 0.0, out.as_mut_ptr(), 4),
+                native_debug_modal_eval_nodes(null_mut(), buf.as_ptr(), 1, out.as_mut_ptr(), 8),
                 -1
             );
             assert_eq!(
-                native_debug_beta1_at(
-                    std::ptr::null_mut(),
-                    0.0,
-                    out.as_mut_ptr(),
-                    out.as_mut_ptr()
-                ),
+                native_debug_modal_stats(null_mut(), stats.as_mut_ptr(), 3),
+                -1
+            );
+            assert_eq!(native_set_qdht_blas_mode(null_mut(), 1), -1);
+            assert_eq!(
+                native_set_raman_fft_samples(null_mut(), buf.as_ptr(), 8, 0.1, 1.),
+                -1
+            );
+            // native_step also has a null-handle case in its separate failure test.
+            assert_eq!(set_field(null_mut(), buf.as_ptr(), 4), -1);
+            assert_eq!(native_resync_field(null_mut(), buf.as_ptr(), 4), -1);
+            assert_eq!(get_field(null(), out.as_mut_ptr(), 4), -1);
+            assert_eq!(get_ks_stage(null(), 0, out.as_mut_ptr(), 4), -1);
+            assert_eq!(
+                native_apply_prop(null_mut(), out.as_mut_ptr(), 4, 0.0, 1.0),
                 -1
             );
             assert_eq!(
-                native_set_fftw_plans(
-                    std::ptr::null_mut(),
-                    lib_path.as_ptr(),
-                    8,
-                    8,
-                    1,
-                    1 << 6,
-                    std::ptr::null()
-                ),
+                native_debug_linop_at(null_mut(), 0.0, out.as_mut_ptr(), 4),
                 -1
             );
-            assert_eq!(native_set_threads(std::ptr::null_mut(), 4), -1);
-            assert_eq!(native_set_deterministic(std::ptr::null_mut(), 1), -1);
             assert_eq!(
-                native_export_fftw_wisdom(std::ptr::null_mut(), lib_path.as_ptr()),
+                native_debug_beta1_at(null_mut(), 0.0, out.as_mut_ptr(), &mut beta),
                 -1
             );
+            assert_eq!(
+                native_set_fftw_plans(null_mut(), lib_path.as_ptr(), 8, 8, 1, 1 << 6, null()),
+                -1
+            );
+            assert_eq!(native_set_threads(null_mut(), 4), -1);
+            assert_eq!(native_set_deterministic(null_mut(), 1), -1);
+            assert_eq!(native_export_fftw_wisdom(null_mut(), lib_path.as_ptr()), -1);
             assert_eq!(
                 native_set_mode_avg_params(
-                    std::ptr::null_mut(),
+                    null_mut(),
                     8,
                     8,
                     buf.as_ptr(),
@@ -7099,17 +7155,14 @@ mod tests {
                 ),
                 -1
             );
+            assert_eq!(native_set_mode_avg_noise(null_mut(), buf.as_ptr(), 4), -1);
             assert_eq!(
-                native_set_mode_avg_noise(std::ptr::null_mut(), buf.as_ptr(), 4),
-                -1
-            );
-            assert_eq!(
-                native_set_mode_avg_noise_cplx(std::ptr::null_mut(), buf.as_ptr(), buf.as_ptr(), 4),
+                native_set_mode_avg_noise_cplx(null_mut(), buf.as_ptr(), buf.as_ptr(), 4),
                 -1
             );
             assert_eq!(
                 native_set_zdep_mode_avg_params(
-                    std::ptr::null_mut(),
+                    null_mut(),
                     2,
                     buf.as_ptr(),
                     buf.as_ptr(),
@@ -7135,32 +7188,16 @@ mod tests {
                 -1
             );
             assert_eq!(
-                native_set_plasma_params(
-                    std::ptr::null_mut(),
-                    std::ptr::null::<crate::ionization::PptIonizationRate>(),
-                    1.0,
-                    1.0,
-                    0.0,
-                    1e-15,
-                    1e25
-                ),
+                native_set_plasma_params(null_mut(), &ppt, 1.0, 1.0, 0.0, 1e-15, 1e25),
                 -1
             );
             assert_eq!(
-                native_set_plasma_params_adk(
-                    std::ptr::null_mut(),
-                    std::ptr::null::<crate::ionization::AdkIonizationRate>(),
-                    1.0,
-                    1.0,
-                    0.0,
-                    1e-15,
-                    1e25
-                ),
+                native_set_plasma_params_adk(null_mut(), &adk, 1.0, 1.0, 0.0, 1e-15, 1e25),
                 -1
             );
             assert_eq!(
                 native_set_radial_params(
-                    std::ptr::null_mut(),
+                    null_mut(),
                     8,
                     8,
                     2,
@@ -7174,17 +7211,14 @@ mod tests {
                 ),
                 -1
             );
+            assert_eq!(native_set_radial_noise(null_mut(), buf.as_ptr(), 4), -1);
             assert_eq!(
-                native_set_radial_noise(std::ptr::null_mut(), buf.as_ptr(), 4),
-                -1
-            );
-            assert_eq!(
-                native_set_radial_noise_cplx(std::ptr::null_mut(), buf.as_ptr(), buf.as_ptr(), 4),
+                native_set_radial_noise_cplx(null_mut(), buf.as_ptr(), buf.as_ptr(), 4),
                 -1
             );
             assert_eq!(
                 native_set_raman_params(
-                    std::ptr::null_mut(),
+                    null_mut(),
                     buf.as_ptr(),
                     buf.as_ptr(),
                     buf.as_ptr(),
@@ -7197,7 +7231,7 @@ mod tests {
             );
             assert_eq!(
                 native_set_raman_fft_params(
-                    std::ptr::null_mut(),
+                    null_mut(),
                     buf.as_ptr(),
                     buf.as_ptr(),
                     buf.as_ptr(),
@@ -7212,7 +7246,7 @@ mod tests {
             );
             assert_eq!(
                 native_set_modal_params(
-                    std::ptr::null_mut(),
+                    null_mut(),
                     8,
                     8,
                     4,
@@ -7238,7 +7272,7 @@ mod tests {
             );
             assert_eq!(
                 native_set_free_params(
-                    std::ptr::null_mut(),
+                    null_mut(),
                     8,
                     8,
                     2,
@@ -7253,7 +7287,7 @@ mod tests {
             );
             assert_eq!(
                 native_set_free_zdep_params(
-                    std::ptr::null_mut(),
+                    null_mut(),
                     1.0,
                     1.0,
                     2.0,
@@ -7275,7 +7309,7 @@ mod tests {
             );
             assert_eq!(
                 native_set_modal_zdep_params(
-                    std::ptr::null_mut(),
+                    null_mut(),
                     1.0,
                     1.0,
                     2,
@@ -7301,1044 +7335,583 @@ mod tests {
                 -1
             );
         }
+        assert_eq!(out, [-77.; 64]);
+        assert_eq!(stats, [99; 3]);
+        assert_eq!(beta, -3.);
     }
 
     #[test]
     fn field_lifecycle_rejects_length_mismatch_and_bad_index() {
-        let sim = tiny_sim();
-        assert!(!sim.is_null());
-        let mut buf = vec![0.0f64; 32];
+        let owner = Sim::tiny();
+        let sim = owner.0;
+        let initial = [C::new(1., -2.); 4];
+        let input = [C::new(7., 0.1); 5];
+        let src = input.as_ptr().cast();
+        let sentinel = C::new(-21., -17.);
+        let mut out = [sentinel; 5];
+        let dst = out.as_mut_ptr().cast();
         unsafe {
-            assert_eq!(set_field(sim, buf.as_ptr(), 3), -1);
-            assert_eq!(native_resync_field(sim, buf.as_ptr(), 100), -1);
-            assert_eq!(get_field(sim, buf.as_mut_ptr(), 0), -1);
-            // idx must be < 7 (7 RK stages, 0-indexed).
-            assert_eq!(get_ks_stage(sim, 7, buf.as_mut_ptr(), 4), -1);
-            assert_eq!(get_ks_stage(sim, 0, buf.as_mut_ptr(), 999), -1);
-            assert_eq!(native_apply_prop(sim, buf.as_mut_ptr(), 999, 0.0, 1.0), -1);
-            assert_eq!(native_debug_linop_at(sim, 0.0, buf.as_mut_ptr(), 999), -1);
-
-            // Null data/y buffer, with n matching sim.n == 4 (so the length
-            // check alone wouldn't reject it) — exercises the null guard
-            // specifically, not the length guard.
-            assert_eq!(set_field(sim, std::ptr::null(), 4), -1);
-            assert_eq!(native_resync_field(sim, std::ptr::null(), 4), -1);
-            assert_eq!(get_field(sim, std::ptr::null_mut(), 4), -1);
-            assert_eq!(get_ks_stage(sim, 0, std::ptr::null_mut(), 4), -1);
-            assert_eq!(
-                native_apply_prop(sim, std::ptr::null_mut(), 4, 0.0, 1.0),
-                -1
-            );
-            assert_eq!(native_debug_linop_at(sim, 0.0, std::ptr::null_mut(), 4), -1);
-            let mut one = 0.0f64;
-            assert_eq!(
-                native_debug_beta1_at(sim, 0.0, std::ptr::null_mut(), &mut one as *mut f64),
-                -1
-            );
-            assert_eq!(
-                native_debug_beta1_at(sim, 0.0, &mut one as *mut f64, std::ptr::null_mut()),
-                -1
-            );
+            assert_eq!(set_field(sim, initial.as_ptr().cast(), 4), 0);
+            for n in [0, 3, 5] {
+                assert_eq!(set_field(sim, src, n), -1);
+                assert_eq!(native_resync_field(sim, src, n), -1);
+                assert_eq!(get_field(sim, dst, n), -1);
+                assert_eq!(get_ks_stage(sim, 0, dst, n), -1);
+                assert_eq!(native_compute_extra_stages(sim, src, n, 0., 0.1), -1);
+                assert_eq!(get_extra_stage(sim, 0, dst, n), -1);
+                assert_eq!(native_apply_prop(sim, dst, n, 0., 1.), -1);
+                assert_eq!(native_debug_linop_at(sim, 0., dst, n), -1);
+            }
+            assert_eq!(get_ks_stage(sim, 7, dst, 4), -1);
+            assert_eq!(get_extra_stage(sim, 2, dst, 4), -1);
+            assert_eq!(set_field(sim, null(), 4), -1);
+            assert_eq!(native_resync_field(sim, null(), 4), -1);
+            assert_eq!(get_field(sim, null_mut(), 4), -1);
+            assert_eq!(get_ks_stage(sim, 0, null_mut(), 4), -1);
+            assert_eq!(native_compute_extra_stages(sim, null(), 4, 0., 0.1), -1);
+            assert_eq!(get_extra_stage(sim, 0, null_mut(), 4), -1);
+            assert_eq!(native_apply_prop(sim, null_mut(), 4, 0., 1.), -1);
+            assert_eq!(native_debug_linop_at(sim, 0., null_mut(), 4), -1);
+            let mut value = -71.;
+            assert_eq!(native_debug_beta1_at(sim, 0., null_mut(), &mut value), -1);
+            assert_eq!(native_debug_beta1_at(sim, 0., &mut value, null_mut()), -1);
+            let mut beta = -29.;
+            assert_eq!(native_debug_beta1_at(sim, 0., &mut value, &mut beta), -1);
+            assert_eq!(beta, -29.);
+            assert_eq!(value, -71.);
+            assert_eq!(out, [sentinel; 5]);
+            assert_eq!(get_field(sim, dst, 4), 0);
+            assert_eq!(&out[..4], &initial);
+            assert_eq!(native_apply_prop(sim, dst, 4, 0., 1.), 0);
+            assert_eq!(&out[..4], &initial);
+            assert_eq!(native_debug_linop_at(sim, 0., dst, 4), 0);
+            assert_eq!(&out[..4], &[C::default(); 4]);
+            assert_eq!(native_compute_extra_stages(sim, src, 4, 0., 0.1), 0);
+            assert_eq!(get_ks_stage(sim, 6, dst, 4), 0);
+            assert_eq!(get_extra_stage(sim, 1, dst, 4), 0);
+            assert_eq!(out[4], sentinel);
         }
-        unsafe { free_native_sim(sim) };
     }
 
     #[test]
     fn fftw_plans_rejects_unloadable_library_path() {
-        // A deterministic, environment-independent adversarial input: no real
-        // FFTW library needs to be present for this to exercise the load-
-        // failure path (`Library::load`'s `dlopen`/`LoadLibraryW` returning
-        // an error), unlike a success-path test would require.
-        let sim = tiny_sim();
-        let bad_path =
-            std::ffi::CString::new("/definitely/not/a/real/path/libfftw3_missing.so").unwrap();
-        let rc = unsafe {
-            native_set_fftw_plans(sim, bad_path.as_ptr(), 8, 8, 1, 1 << 6, std::ptr::null())
+        let sim = Sim::tiny();
+        // A regular executable cannot contain a child file on any host.
+        let missing = std::env::current_exe().unwrap().join("missing-fftw");
+        let path = std::ffi::CString::new(missing.to_string_lossy().as_bytes()).unwrap();
+        let load = |p| unsafe {
+            native_set_fftw_plans(sim.0, p, 6, 8, 1, crate::fftw::FFTW_ESTIMATE, null())
         };
-        assert_eq!(rc, -2);
-
-        // Null lib_path -> -1, checked before ever reaching `CStr::from_ptr`.
-        let rc = unsafe {
-            native_set_fftw_plans(sim, std::ptr::null(), 8, 8, 1, 1 << 6, std::ptr::null())
-        };
-        assert_eq!(rc, -1);
-
-        unsafe { free_native_sim(sim) };
+        assert_eq!(load(path.as_ptr()), -2);
+        assert_eq!(load(null()), -1);
+        assert_eq!(unsafe { native_export_fftw_wisdom(sim.0, null()) }, 1);
     }
 
     #[test]
     fn mode_avg_params_accepts_null_optional_arrays_as_defaults() {
-        // Unlike most setters, `native_set_mode_avg_params` treats a null
-        // towin/owin/sidx/pre/beta as "use the default" (all-ones/all-true/
-        // zero) rather than an error — documented behavior, asserted here so
-        // a future change can't silently flip it to `-1` unnoticed.
-        let sim = configured_mode_avg_sim();
-        let rc = unsafe {
-            native_set_mode_avg_params(
-                sim,
-                6,
-                8,
-                std::ptr::null(),
-                std::ptr::null(),
-                std::ptr::null(),
-                std::ptr::null(),
-                std::ptr::null(),
-                std::ptr::null(),
-                0.0,
-                1.0,
-                1.0,
-            )
-        };
-        assert_eq!(rc, 0);
-        unsafe { free_native_sim(sim) };
+        // No prefactor means exactly zero. Supply only the prefactor next
+        // to expose a missing mask, unit windows or unit beta.
+        for real in [false, true] {
+            let sim = Sim::configured(real);
+            let n = if real { 6 } else { 4 };
+            let mut field = [C::default(); 4];
+            field[0] = C::from(n as f64);
+            let stage = || unsafe {
+                let mut out = [C::new(f64::NAN, f64::NAN); 4];
+                assert_eq!(set_field(sim.0, field.as_ptr().cast(), 4), 0);
+                assert_eq!(get_ks_stage(sim.0, 0, out.as_mut_ptr().cast(), 4), 0);
+                out
+            };
+            assert_eq!(stage(), [C::default(); 4]);
+            let status = unsafe {
+                native_set_mode_avg_params(
+                    sim.0,
+                    n,
+                    8,
+                    null(),
+                    null(),
+                    null(),
+                    [1.; 4].as_ptr(),
+                    [0.; 4].as_ptr(),
+                    null(),
+                    1.,
+                    1.,
+                    1.,
+                )
+            };
+            assert_eq!(status, 0);
+            let value = stage();
+            // Kerr_env averages the cubic carrier term over a cycle.
+            let factor = if real { 1. } else { 3. / 4. };
+            assert!(
+                (value[0] - field[0] * factor).norm() < 1e-13,
+                "real={real}, got {value:?}"
+            );
+            assert!(value[1..].iter().all(|z| z.norm() < 1e-13));
+        }
     }
 
     #[test]
     fn mode_avg_params_rejects_missing_plans() {
-        let sim = tiny_sim();
-        assert_eq!(
-            unsafe {
-                native_set_mode_avg_params(
-                    sim,
-                    8,
-                    8,
-                    std::ptr::null(),
-                    std::ptr::null(),
-                    std::ptr::null(),
-                    std::ptr::null(),
-                    std::ptr::null(),
-                    std::ptr::null(),
-                    0.0,
-                    1.0,
-                    1.0,
-                )
-            },
-            -1
-        );
-        unsafe { free_native_sim(sim) };
+        // Both fixtures have four envelope bins. Only the second has plans.
+        assert_eq!(Sim::tiny().defaults(4, 8), -1);
+        assert_eq!(Sim::plans(false).defaults(4, 8), 0);
     }
 
     #[test]
     fn mode_avg_params_rejects_bad_dimensions_and_half_pre_pair() {
-        let sim = configured_mode_avg_sim();
-        let towin = vec![1.0f64; 8];
-        let spectral = vec![1.0f64; 4];
-        let sidx = vec![1u8; 4];
-        unsafe {
-            // `sim.n == 4` cannot describe a RealGrid with Nt=8.
-            assert_eq!(
-                native_set_mode_avg_params(
-                    sim,
-                    8,
-                    8,
-                    towin.as_ptr(),
-                    spectral.as_ptr(),
-                    sidx.as_ptr(),
-                    spectral.as_ptr(),
-                    spectral.as_ptr(),
-                    spectral.as_ptr(),
-                    0.0,
-                    1.0,
-                    1.0,
-                ),
-                -1
-            );
-            // A single half of the complex prefactor is never a default.
-            assert_eq!(
-                native_set_mode_avg_params(
-                    sim,
-                    6,
-                    8,
-                    towin.as_ptr(),
-                    spectral.as_ptr(),
-                    sidx.as_ptr(),
-                    spectral.as_ptr(),
-                    std::ptr::null(),
-                    spectral.as_ptr(),
-                    0.0,
-                    1.0,
-                    1.0,
-                ),
-                -1
-            );
+        for (real, n) in [(true, 6), (false, 4)] {
+            let sim = Sim::plans(real);
+            for (nt, no) in [(0, 8), (8, 8), (n, n - 1), (n, 10), (n, 9)] {
+                assert_eq!(sim.defaults(nt, no), -1, "real={real}, sizes {nt}/{no}");
+            }
+            let pre = [1.; 4];
+            for (re, im) in [(pre.as_ptr(), null()), (null(), pre.as_ptr())] {
+                assert_eq!(
+                    unsafe {
+                        native_set_mode_avg_params(
+                            sim.0,
+                            n,
+                            8,
+                            null(),
+                            null(),
+                            null(),
+                            re,
+                            im,
+                            null(),
+                            0.,
+                            1.,
+                            1.,
+                        )
+                    },
+                    -1
+                );
+            }
+            assert_eq!(sim.defaults(n, 8), 0);
         }
-        unsafe { free_native_sim(sim) };
     }
 
     #[test]
     fn mode_avg_params_rejects_nonfinite_active_coefficients() {
-        let sim = configured_mode_avg_sim();
-        let towin = vec![1.0; 8];
-        let sidx = vec![1u8; 4];
-        let good = vec![1.0; 4];
-        let mut bad = good.clone();
-        bad[0] = f64::NAN;
-        unsafe {
-            assert_eq!(
-                native_set_mode_avg_params(
-                    sim,
-                    6,
-                    8,
-                    towin.as_ptr(),
-                    good.as_ptr(),
-                    sidx.as_ptr(),
-                    bad.as_ptr(),
-                    good.as_ptr(),
-                    good.as_ptr(),
-                    0.0,
-                    1.0,
-                    1.0
-                ),
-                -1
-            );
-            assert_eq!(
-                native_set_mode_avg_params(
-                    sim,
-                    6,
-                    8,
-                    towin.as_ptr(),
-                    good.as_ptr(),
-                    sidx.as_ptr(),
-                    good.as_ptr(),
-                    good.as_ptr(),
-                    bad.as_ptr(),
-                    0.0,
-                    1.0,
-                    1.0
-                ),
-                -1
-            );
-            assert_eq!(
-                native_set_mode_avg_params(
-                    sim,
-                    6,
-                    8,
-                    towin.as_ptr(),
-                    good.as_ptr(),
-                    sidx.as_ptr(),
-                    good.as_ptr(),
-                    good.as_ptr(),
-                    good.as_ptr(),
-                    f64::INFINITY,
-                    1.0,
-                    1.0
-                ),
-                -1
-            );
-            let mut zero_beta = good.clone();
-            zero_beta[0] = 0.0;
-            assert_eq!(
-                native_set_mode_avg_params(
-                    sim,
-                    6,
-                    8,
-                    towin.as_ptr(),
-                    good.as_ptr(),
-                    sidx.as_ptr(),
-                    good.as_ptr(),
-                    good.as_ptr(),
-                    zero_beta.as_ptr(),
-                    0.0,
-                    1.0,
-                    1.0
-                ),
-                -1
-            );
+        let sim = Sim::plans(true);
+        let set = |mask: &[u8; 4], coeff: &[[f64; 4]; 3], k, scale, area| unsafe {
+            native_set_mode_avg_params(
+                sim.0,
+                6,
+                8,
+                null(),
+                null(),
+                mask.as_ptr(),
+                coeff[0].as_ptr(),
+                coeff[1].as_ptr(),
+                coeff[2].as_ptr(),
+                k,
+                scale,
+                area,
+            )
+        };
+        let good = [[1.; 4]; 3];
+        for index in [0, 3] {
+            let mut mask = [1; 4];
+            mask[index] = 0;
+            for column in 0..3 {
+                for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.] {
+                    let mut coeff = good;
+                    coeff[column][index] = bad;
+                    let valid = column != 2 && bad == 0.;
+                    assert_eq!(
+                        set(&[1; 4], &coeff, 1., 1., 1.),
+                        if valid { 0 } else { -1 },
+                        "column={column}, index={index}, value={bad}"
+                    );
+                    assert_eq!(set(&mask, &coeff, 1., 1., 1.), 0);
+                }
+            }
         }
-        unsafe { free_native_sim(sim) };
+        for bad in [f64::INFINITY, f64::NAN, 0.] {
+            assert_eq!(
+                set(&[1; 4], &good, bad, 1., 1.),
+                if bad == 0. { 0 } else { -1 }
+            );
+            assert_eq!(set(&[1; 4], &good, 1., bad, 1.), -1);
+            assert_eq!(set(&[1; 4], &good, 1., 1., bad), -1);
+        }
+        assert_eq!(set(&[1; 4], &good, 1., 1., 1.), 0);
     }
 
     #[test]
     fn native_step_rejects_null_outputs_and_contains_panics() {
-        let sim = configured_mode_avg_sim();
-        let mut yn = vec![Complex::new(0.0, 0.0); 4];
-        let mut result = std::mem::MaybeUninit::<NativeStepResult>::uninit();
-        unsafe {
-            assert_eq!(
-                native_step(
-                    std::ptr::null_mut(),
-                    yn.as_mut_ptr(),
-                    0.0,
-                    1.0,
-                    0.1,
-                    1e-6,
-                    1e-9,
-                    0.9,
-                    1.0,
-                    0.0,
-                    1.0,
-                    0,
-                    result.as_mut_ptr(),
-                ),
-                -1
-            );
-            assert_eq!(
-                native_step(
-                    sim,
-                    std::ptr::null_mut(),
-                    0.0,
-                    1.0,
-                    0.1,
-                    1e-6,
-                    1e-9,
-                    0.9,
-                    1.0,
-                    0.0,
-                    1.0,
-                    0,
-                    result.as_mut_ptr(),
-                ),
-                -1
-            );
-            assert_eq!(
-                native_step(
-                    sim,
-                    yn.as_mut_ptr(),
-                    0.0,
-                    1.0,
-                    0.1,
-                    1e-6,
-                    1e-9,
-                    0.9,
-                    1.0,
-                    0.0,
-                    1.0,
-                    0,
-                    std::ptr::null_mut(),
-                ),
-                -1
-            );
-            (*sim).force_step_panic = true;
-            assert_eq!(
-                native_step(
-                    sim,
-                    yn.as_mut_ptr(),
-                    0.0,
-                    1.0,
-                    0.1,
-                    1e-6,
-                    1e-9,
-                    0.9,
-                    1.0,
-                    0.0,
-                    1.0,
-                    0,
-                    result.as_mut_ptr(),
-                ),
-                -2
-            );
+        let sim = Sim::configured(true);
+        let mut yn = [C::new(7., -3.); 4];
+        let initial = [C::new(1., 0.); 4];
+        let mut result = NativeStepResult {
+            ok: -3,
+            dt: -1.,
+            t: -2.,
+            tn: -3.,
+            dtn: -4.,
+            err: -5.,
+            errlast: -6.,
+        };
+        let run =
+            |s, y, r| unsafe { native_step(s, y, 0., 0., 0.1, 1e-6, 1e-9, 0.9, 1., 0., 1., 0, r) };
+        assert_eq!(unsafe { set_field(sim.0, initial.as_ptr().cast(), 4) }, 0);
+        assert_eq!(run(null_mut(), yn.as_mut_ptr(), &mut result), -1);
+        assert_eq!(run(sim.0, null_mut(), &mut result), -1);
+        assert_eq!(run(sim.0, yn.as_mut_ptr(), null_mut()), -1);
+        unsafe { (*sim.0).force_step_panic = true };
+        assert_eq!(run(sim.0, yn.as_mut_ptr(), &mut result), -2);
+        assert_eq!(yn, [C::new(7., -3.); 4]);
+        assert_eq!(
+            (
+                result.ok,
+                result.dt,
+                result.t,
+                result.tn,
+                result.dtn,
+                result.err,
+                result.errlast
+            ),
+            (-3, -1., -2., -3., -4., -5., -6.)
+        );
+        yn = initial;
+        assert_eq!(run(sim.0, yn.as_mut_ptr(), &mut result), 0);
+        assert_eq!(
+            (result.ok, result.dt, result.tn, result.err),
+            (1, 0.1, 0.1, 0.)
+        );
+        assert_eq!(yn, initial);
+    }
+
+    fn check_noise(sim: &Sim, radial: bool, real: bool) {
+        let n = if radial { 16 } else { 8 };
+        let a = [0.3; 17];
+        let b = [-0.7; 17];
+        let call = |re, im, count| unsafe {
+            match (radial, real) {
+                (true, true) => native_set_radial_noise(sim.0, re, count),
+                (true, false) => native_set_radial_noise_cplx(sim.0, re, im, count),
+                (false, true) => native_set_mode_avg_noise(sim.0, re, count),
+                (false, false) => native_set_mode_avg_noise_cplx(sim.0, re, im, count),
+            }
+        };
+        assert_eq!(call(null(), b.as_ptr(), n), -1);
+        if !real {
+            assert_eq!(call(a.as_ptr(), null(), n), -1);
         }
-        unsafe { free_native_sim(sim) };
+        assert_eq!(call(a.as_ptr(), b.as_ptr(), 0), -1);
+        for bad in [3, n - 1, n + 1] {
+            assert_eq!(call(a.as_ptr(), b.as_ptr(), bad), -2);
+        }
+        assert_eq!(call(a.as_ptr(), b.as_ptr(), n), 0);
     }
 
     #[test]
     fn mode_avg_noise_rejects_null_and_length_mismatch() {
-        let sim = configured_mode_avg_sim();
-        let towin = vec![1.0f64; 8];
-        let owin = vec![1.0f64; 4];
-        let sidx = vec![1u8; 4];
-        let pre = vec![0.0f64; 4];
-        let beta = vec![1.0f64; 4];
-        unsafe {
-            let rc = native_set_mode_avg_params(
-                sim,
-                6,
-                8,
-                towin.as_ptr(),
-                owin.as_ptr(),
-                sidx.as_ptr(),
-                pre.as_ptr(),
-                pre.as_ptr(),
-                beta.as_ptr(),
-                0.0,
-                1.0,
-                1.0,
-            );
-            assert_eq!(rc, 0);
-
-            assert_eq!(native_set_mode_avg_noise(sim, std::ptr::null(), 8), -1);
-            assert_eq!(native_set_mode_avg_noise(sim, towin.as_ptr(), 0), -1);
-            let wrong_len = vec![0.0f64; 3];
-            assert_eq!(native_set_mode_avg_noise(sim, wrong_len.as_ptr(), 3), -2);
-
-            assert_eq!(
-                native_set_mode_avg_noise_cplx(sim, std::ptr::null(), towin.as_ptr(), 8),
-                -1
-            );
-            assert_eq!(
-                native_set_mode_avg_noise_cplx(sim, towin.as_ptr(), std::ptr::null(), 8),
-                -1
-            );
-            assert_eq!(
-                native_set_mode_avg_noise_cplx(sim, wrong_len.as_ptr(), wrong_len.as_ptr(), 3),
-                -2
-            );
+        for real in [true, false] {
+            check_noise(&Sim::configured(real), false, real);
         }
-        unsafe { free_native_sim(sim) };
     }
 
     #[test]
     fn zdep_mode_avg_rejects_wrong_call_order_and_short_gradient() {
-        let sim = tiny_sim(); // s.sidx starts empty; s.n == 4 -> length mismatch.
-        let dummy = vec![0.0f64; 8];
-        unsafe {
-            let rc = native_set_zdep_mode_avg_params(
-                sim,
-                2,
-                dummy.as_ptr(),
-                dummy.as_ptr(),
-                4,
-                dummy.as_ptr(),
-                dummy.as_ptr(),
-                dummy.as_ptr(),
-                dummy.as_ptr(),
-                dummy.as_ptr(),
-                dummy.as_ptr(),
-                dummy.as_ptr(),
-                0,
-                0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-            );
-            assert_eq!(rc, -3, "must be called after native_set_mode_avg_params");
-        }
-        unsafe { free_native_sim(sim) };
-
-        let sim = configured_mode_avg_sim();
-        let towin = vec![1.0f64; 8];
-        let owin = vec![1.0f64; 4];
-        let sidx = vec![1u8; 4];
-        let pre = vec![0.0f64; 4];
-        let beta = vec![1.0f64; 4];
-        unsafe {
-            let rc = native_set_mode_avg_params(
-                sim,
-                6,
-                8,
-                towin.as_ptr(),
-                owin.as_ptr(),
-                sidx.as_ptr(),
-                pre.as_ptr(),
-                pre.as_ptr(),
-                beta.as_ptr(),
-                0.0,
-                1.0,
-                1.0,
-            );
-            assert_eq!(rc, 0);
-            assert_eq!(
+        let z = [0., 1.];
+        let p = [1., 3.];
+        let knots = [0., 1., 2., 3.];
+        let ones = [1.; 4];
+        let zeros = [0.; 4];
+        let frequencies = [1e15, 1.1e15, 1.2e15, 1.3e15];
+        let set = |sim: &Sim, n, missing: Option<usize>| {
+            let mut args = [
+                z.as_ptr(),
+                p.as_ptr(),
+                knots.as_ptr(),
+                knots.as_ptr(),
+                ones.as_ptr(),
+                zeros.as_ptr(),
+                zeros.as_ptr(),
+                zeros.as_ptr(),
+                frequencies.as_ptr(),
+            ];
+            if let Some(i) = missing {
+                args[i] = null();
+            }
+            unsafe {
                 native_set_zdep_mode_avg_params(
-                    sim,
-                    1,
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    4,
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    0,
-                    0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                ),
-                -4
-            );
-            assert_eq!(
-                native_set_zdep_mode_avg_params(
-                    sim,
-                    2,
-                    std::ptr::null(),
-                    dummy.as_ptr(),
-                    4,
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    0,
-                    0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                ),
-                -1
-            );
+                    sim.0, n, args[0], args[1], 4, args[2], args[3], args[4], args[5], args[6],
+                    args[7], args[8], 0, 0, 0., 1e15, 0., 0., 0., 0., 0., 0.,
+                )
+            }
+        };
+        assert_eq!(set(&Sim::tiny(), 2, None), -3);
+        let sim = Sim::configured(true);
+        for n in [0, 1] {
+            assert_eq!(set(&sim, n, None), -4);
         }
-        unsafe { free_native_sim(sim) };
+        for i in 0..9 {
+            assert_eq!(set(&sim, 2, Some(i)), -1, "pointer {i}");
+        }
+        assert_eq!(set(&sim, 2, None), 0);
+        for (at, expected) in [
+            (-0.1, 1.),
+            (0., 1.),
+            (0.5, 5_f64.sqrt()),
+            (1., 3.),
+            (2., 3.),
+        ] {
+            let (mut dens, mut beta) = (f64::NAN, f64::NAN);
+            assert_eq!(
+                unsafe { native_debug_beta1_at(sim.0, at, &mut dens, &mut beta) },
+                0
+            );
+            assert!((dens - expected).abs() < 1e-14);
+            assert_eq!(beta, 1. / 299_792_458.);
+        }
     }
 
     #[test]
-    fn plasma_params_rejects_zero_length_before_touching_the_handle_pointer() {
-        let sim = tiny_sim();
-        // Before any of native_set_mode_avg_params/native_set_radial_params/
-        // native_set_free_params, s.n_time_over == 0 and is_radial/is_free
-        // are both false. The FFI now rejects the null handle before any
-        // geometry-dependent sizing work.
-        unsafe {
-            assert_eq!(
-                native_set_plasma_params(
-                    sim,
-                    std::ptr::null::<crate::ionization::PptIonizationRate>(),
-                    1.0,
-                    1.0,
-                    0.0,
-                    1e-15,
-                    1e25
-                ),
-                -1
-            );
-            assert_eq!(
-                native_set_plasma_params_adk(
-                    sim,
-                    std::ptr::null::<crate::ionization::AdkIonizationRate>(),
-                    1.0,
-                    1.0,
-                    0.0,
-                    1e-15,
-                    1e25
-                ),
-                -1
-            );
+    fn plasma_params_require_configured_grid_and_nonnull_handles() {
+        // Keep both owners alive until after every borrowed handle is freed.
+        let (ppt, adk) = rates();
+        for ready in [false, true] {
+            let sim = if ready {
+                Sim::configured(true)
+            } else {
+                Sim::tiny()
+            };
+            let set_ppt =
+                |rate| unsafe { native_set_plasma_params(sim.0, rate, 1., 1., 0., 0.02, 1.) };
+            let set_adk =
+                |rate| unsafe { native_set_plasma_params_adk(sim.0, rate, 1., 1., 0., 0.02, 1.) };
+            assert_eq!(set_ppt(null()), -1);
+            assert_eq!(set_adk(null()), -1);
+            let expected = if ready { 0 } else { -2 };
+            assert_eq!(set_ppt(&ppt), expected);
+            assert_eq!(set_adk(&adk), expected);
         }
-        unsafe { free_native_sim(sim) };
-    }
-
-    #[test]
-    fn plasma_params_reject_null_handles_after_mode_avg_setup() {
-        let sim = configured_mode_avg_sim();
-        let towin = vec![1.0f64; 8];
-        let owin = vec![1.0f64; 4];
-        let sidx = vec![1u8; 4];
-        let pre = vec![0.0f64; 4];
-        let beta = vec![1.0f64; 4];
-        unsafe {
-            let rc = native_set_mode_avg_params(
-                sim,
-                6,
-                8,
-                towin.as_ptr(),
-                owin.as_ptr(),
-                sidx.as_ptr(),
-                pre.as_ptr(),
-                pre.as_ptr(),
-                beta.as_ptr(),
-                0.0,
-                1.0,
-                1.0,
-            );
-            assert_eq!(rc, 0);
-            let rc = native_set_plasma_params(
-                sim,
-                std::ptr::null::<crate::ionization::PptIonizationRate>(),
-                1.0,
-                1.0,
-                0.0,
-                1e-15,
-                1e25,
-            );
-            assert_eq!(rc, -1);
-            assert_eq!(
-                native_set_plasma_params_adk(
-                    sim,
-                    std::ptr::null::<crate::ionization::AdkIonizationRate>(),
-                    1.0,
-                    1.0,
-                    0.0,
-                    1e-15,
-                    1e25,
-                ),
-                -1
-            );
-        }
-        unsafe { free_native_sim(sim) };
     }
 
     #[test]
     fn raman_params_rejects_wrong_call_order() {
-        let sim = tiny_sim(); // n_time_over == 0 before any *_params setter runs.
-        let dummy = vec![0.0f64; 4];
-        unsafe {
-            assert_eq!(
-                native_set_raman_params(
-                    sim,
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    4,
-                    1e-15,
-                    1e25,
-                    1
-                ),
-                -2
-            );
-        }
-        unsafe { free_native_sim(sim) };
+        let sim = Sim::tiny();
+        let data = [1.; 4];
+        let p = data.as_ptr();
+        assert_eq!(
+            unsafe { native_set_raman_params(sim.0, p, p, p, 4, 0.1, 1., 1) },
+            -2
+        );
+        assert_eq!(
+            unsafe { native_set_raman_fft_params(sim.0, p, p, p, p, 4, 1., 0.1, 8, 1.) },
+            -2
+        );
+        assert_eq!(
+            unsafe { native_set_raman_fft_samples(sim.0, p, 4, 0.1, 1.) },
+            -2
+        );
     }
 
     #[test]
     fn raman_params_rejects_null_oscillator_arrays() {
-        let sim = configured_mode_avg_sim();
-        let towin = vec![1.0f64; 8];
-        let owin = vec![1.0f64; 4];
-        let sidx = vec![1u8; 4];
-        let pre = vec![0.0f64; 4];
-        let beta = vec![1.0f64; 4];
-        let dummy = vec![0.0f64; 4];
-        unsafe {
-            let rc = native_set_mode_avg_params(
-                sim,
-                6,
-                8,
-                towin.as_ptr(),
-                owin.as_ptr(),
-                sidx.as_ptr(),
-                pre.as_ptr(),
-                pre.as_ptr(),
-                beta.as_ptr(),
-                0.0,
-                1.0,
-                1.0,
-            );
-            assert_eq!(rc, 0);
-            assert_eq!(
-                native_set_raman_params(
-                    sim,
-                    std::ptr::null(),
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    4,
-                    1e-15,
-                    1e25,
-                    1
-                ),
-                -1
-            );
-            assert_eq!(
-                native_set_raman_params(
-                    sim,
-                    dummy.as_ptr(),
-                    std::ptr::null(),
-                    dummy.as_ptr(),
-                    4,
-                    1e-15,
-                    1e25,
-                    1
-                ),
-                -1
-            );
-            assert_eq!(
-                native_set_raman_params(
-                    sim,
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    std::ptr::null(),
-                    4,
-                    1e-15,
-                    1e25,
-                    1
-                ),
-                -1
-            );
+        let sim = Sim::configured(true);
+        let data = [1., 2., 3., 4.];
+        let set =
+            |[w, g, a]: [_; 3]| unsafe { native_set_raman_params(sim.0, w, g, a, 4, 0.1, 1., 1) };
+        for i in 0..3 {
+            let mut args = [data.as_ptr(); 3];
+            args[i] = null();
+            assert_eq!(set(args), -1, "pointer {i}");
         }
-        unsafe { free_native_sim(sim) };
+        assert_eq!(set([data.as_ptr(); 3]), 0);
     }
 
     #[test]
     fn raman_fft_params_rejects_null_arrays_zero_count_and_wrong_n_time() {
-        let sim = configured_mode_avg_sim();
-        let towin = vec![1.0f64; 8];
-        let owin = vec![1.0f64; 4];
-        let sidx = vec![1u8; 4];
-        let pre = vec![0.0f64; 4];
-        let beta = vec![1.0f64; 4];
-        let dummy = vec![0.0f64; 4];
-        unsafe {
-            let rc = native_set_mode_avg_params(
-                sim,
-                6,
-                8,
-                towin.as_ptr(),
-                owin.as_ptr(),
-                sidx.as_ptr(),
-                pre.as_ptr(),
-                pre.as_ptr(),
-                beta.as_ptr(),
-                0.0,
-                1.0,
-                1.0,
-            );
-            assert_eq!(rc, 0);
-            assert_eq!(
-                native_set_raman_fft_params(
-                    sim,
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    4,
-                    1.0,
-                    1e-15,
-                    3,
-                    1e25,
-                ),
-                -2
-            );
-            assert_eq!(
-                native_set_raman_fft_params(
-                    sim,
-                    std::ptr::null(),
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    4,
-                    1.0,
-                    1e-15,
-                    8,
-                    1e25
-                ),
-                -1
-            );
-            assert_eq!(
-                native_set_raman_fft_params(
-                    sim,
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    0,
-                    1.0,
-                    1e-15,
-                    8,
-                    1e25
-                ),
-                -1
-            );
-            assert_eq!(
-                native_set_raman_fft_params(
-                    sim,
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    4,
-                    1.0,
-                    1e-15,
-                    8,
-                    1e25
-                ),
-                -2
-            );
+        let sim = Sim::configured(true);
+        let data = [1., 2., 3., 4.];
+        let p = data.as_ptr();
+        let set = |[w, a, g, l]: [_; 4], count, n| unsafe {
+            native_set_raman_fft_params(sim.0, w, a, g, l, count, 1., 0.1, n, 1.)
+        };
+        for n in [0, 3, 9] {
+            assert_eq!(set([p; 4], 4, n), -2);
         }
-        unsafe { free_native_sim(sim) };
+        for i in 0..4 {
+            let mut args = [p; 4];
+            args[i] = null();
+            assert_eq!(set(args, 4, 8), -1, "pointer {i}");
+        }
+        assert_eq!(set([p; 4], 0, 8), -1);
+        assert_eq!(set([p; 4], 4, 8), 0);
+
+        // A radial grid sets n_time_over, but cannot supply a missing FFT.
+        let unplanned = Sim::tiny();
+        assert_eq!(set_radial(&unplanned, 2, None), 0);
+        assert_eq!(
+            unsafe { native_set_raman_fft_params(unplanned.0, p, p, p, p, 4, 1., 0.1, 8, 1.) },
+            -2
+        );
+    }
+
+    #[test]
+    fn raman_samples_require_finite_envelope_input_and_single_setup() {
+        let h = [0., 0.3, 0.4, 0.2, 0., -0.1, -0.1, 0.];
+        let real = Sim::configured(true);
+        assert_eq!(
+            unsafe { native_set_raman_fft_samples(real.0, h.as_ptr(), 8, 1., 1.) },
+            -2
+        );
+        let sim = Sim::configured(false);
+        let set = |samples, n, dt, density| unsafe {
+            native_set_raman_fft_samples(sim.0, samples, n, dt, density)
+        };
+        assert_eq!(set(null(), 8, 1., 1.), -1);
+        for n in [0, 4, 7] {
+            assert_eq!(set(h.as_ptr(), n, 1., 1.), -2);
+        }
+        for bad in [0., -1., f64::NAN, f64::INFINITY] {
+            assert_eq!(set(h.as_ptr(), 8, bad, 1.), -2);
+            if bad != 0. {
+                assert_eq!(set(h.as_ptr(), 8, 1., bad), -2);
+            }
+        }
+        let mut invalid = h;
+        invalid[7] = f64::NAN;
+        assert_eq!(set(invalid.as_ptr(), 8, 1., 1.), -2);
+        assert_eq!(set(h.as_ptr(), 8, 1., 1.), 0);
+        assert_eq!(set(h.as_ptr(), 8, 1., 1.), -2);
+    }
+
+    fn set_radial(sim: &Sim, nr: usize, missing: Option<usize>) -> i32 {
+        let transform = [1., 0., 0., 1., 0., 0., 0., 0., 1.];
+        let real = [0.1; 4];
+        let imaginary = [0.2; 4];
+        let mut args = [transform.as_ptr(), real.as_ptr(), imaginary.as_ptr()];
+        if let Some(i) = missing {
+            args[i] = null();
+        }
+        unsafe {
+            native_set_radial_params(
+                sim.0,
+                2,
+                8,
+                nr,
+                args[0],
+                1.,
+                1.,
+                null(),
+                0.2,
+                args[1],
+                args[2],
+            )
+        }
     }
 
     #[test]
     fn radial_params_rejects_zero_or_non_dividing_n_r() {
-        let sim = tiny_sim(); // s.n == 4
-        let dummy = vec![0.0f64; 64];
-        unsafe {
+        let sim = Sim::portable(true, 2);
+        for nr in [0, 3] {
+            assert_eq!(set_radial(&sim, nr, None), -1);
+        }
+        for i in 0..3 {
+            assert_eq!(set_radial(&sim, 2, Some(i)), -1, "pointer {i}");
+        }
+        assert_eq!(unsafe { native_set_deterministic(sim.0, 1) }, 0);
+        assert_eq!(set_radial(&sim, 2, None), 0);
+        for mode in [-1, 0, 1, 2, 3] {
             assert_eq!(
-                native_set_radial_params(
-                    sim,
-                    8,
-                    8,
-                    0,
-                    dummy.as_ptr(),
-                    1.0,
-                    1.0,
-                    std::ptr::null(),
-                    0.0,
-                    dummy.as_ptr(),
-                    dummy.as_ptr()
-                ),
-                -1
-            );
-            // n_r = 3 does not divide s.n = 4.
-            assert_eq!(
-                native_set_radial_params(
-                    sim,
-                    8,
-                    8,
-                    3,
-                    dummy.as_ptr(),
-                    1.0,
-                    1.0,
-                    std::ptr::null(),
-                    0.0,
-                    dummy.as_ptr(),
-                    dummy.as_ptr()
-                ),
-                -1
-            );
-            // n_r = 2 (valid, divides s.n = 4), but t_matrix/m_re/m_im null.
-            assert_eq!(
-                native_set_radial_params(
-                    sim,
-                    8,
-                    8,
-                    2,
-                    std::ptr::null(),
-                    1.0,
-                    1.0,
-                    std::ptr::null(),
-                    0.0,
-                    dummy.as_ptr(),
-                    dummy.as_ptr()
-                ),
-                -1
-            );
-            assert_eq!(
-                native_set_radial_params(
-                    sim,
-                    8,
-                    8,
-                    2,
-                    dummy.as_ptr(),
-                    1.0,
-                    1.0,
-                    std::ptr::null(),
-                    0.0,
-                    std::ptr::null(),
-                    dummy.as_ptr()
-                ),
-                -1
-            );
-            assert_eq!(
-                native_set_radial_params(
-                    sim,
-                    8,
-                    8,
-                    2,
-                    dummy.as_ptr(),
-                    1.0,
-                    1.0,
-                    std::ptr::null(),
-                    0.0,
-                    dummy.as_ptr(),
-                    std::ptr::null()
-                ),
-                -1
+                unsafe { native_set_qdht_blas_mode(sim.0, mode) },
+                if (0..=2).contains(&mode) { 0 } else { -1 }
             );
         }
-        unsafe { free_native_sim(sim) };
+        assert_eq!(unsafe { native_set_deterministic(sim.0, 0) }, 0);
     }
 
     #[test]
     fn radial_noise_rejects_null_and_length_mismatch() {
-        let sim = tiny_sim(); // s.n == 4
-        let n_r = 2;
-        let t_matrix = vec![0.0f64; n_r * n_r];
-        let m = vec![0.0f64; 4]; // n_spec * n_r = (s.n/n_r)*n_r = s.n = 4
-        unsafe {
-            let rc = native_set_radial_params(
-                sim,
-                8,
-                8,
-                n_r,
-                t_matrix.as_ptr(),
-                1.0,
-                1.0,
-                std::ptr::null(),
-                0.0,
-                m.as_ptr(),
-                m.as_ptr(),
-            );
-            assert_eq!(rc, 0); // n_time_over*n_r = 8*2 = 16
-
-            assert_eq!(native_set_radial_noise(sim, std::ptr::null(), 8), -1);
-            assert_eq!(native_set_radial_noise(sim, m.as_ptr(), 0), -1);
-            let wrong = vec![0.0f64; 3];
-            assert_eq!(native_set_radial_noise(sim, wrong.as_ptr(), 3), -2);
-
-            assert_eq!(
-                native_set_radial_noise_cplx(sim, std::ptr::null(), m.as_ptr(), 8),
-                -1
-            );
-            assert_eq!(
-                native_set_radial_noise_cplx(sim, m.as_ptr(), std::ptr::null(), 8),
-                -1
-            );
-            assert_eq!(
-                native_set_radial_noise_cplx(sim, wrong.as_ptr(), wrong.as_ptr(), 3),
-                -2
-            );
+        for real in [true, false] {
+            let sim = Sim::portable(real, 2);
+            assert_eq!(set_radial(&sim, 2, None), 0);
+            check_noise(&sim, true, real);
         }
-        unsafe { free_native_sim(sim) };
     }
 
     #[test]
     fn modal_params_rejects_zero_or_invalid_npol_and_non_dividing_n_modes() {
-        let sim = tiny_sim(); // s.n == 4
-        let dummy = vec![0.0f64; 64];
-        let dummy_u8 = vec![0u8; 64];
-        let dummy_i32 = vec![0i32; 64];
-        let lib_path = std::ffi::CString::new("libcubature.so").unwrap();
-        unsafe {
-            assert_eq!(
+        let sim = Sim::portable(true, 2);
+        let data = [1.; 4];
+        let order = [0_i32; 4];
+        let kind = [0_u8; 4];
+        let pol = [0_u8, 1, 0];
+        let missing = std::env::current_exe().unwrap().join("missing-cubature");
+        let path = std::ffi::CString::new(missing.to_string_lossy().as_bytes()).unwrap();
+        let set = |modes, npol, omit: Option<usize>| {
+            let p = |i| {
+                if omit == Some(i) {
+                    null()
+                } else {
+                    data.as_ptr()
+                }
+            };
+            unsafe {
                 native_set_modal_params(
-                    sim,
+                    sim.0,
+                    2,
                     8,
-                    8,
-                    0, // n_modes == 0
-                    1,
-                    1.0,
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    dummy_i32.as_ptr(),
-                    dummy_u8.as_ptr(),
-                    dummy.as_ptr(),
+                    modes,
+                    npol,
+                    1.,
+                    p(0),
+                    p(1),
+                    if omit == Some(2) {
+                        null()
+                    } else {
+                        order.as_ptr()
+                    },
+                    if omit == Some(3) {
+                        null()
+                    } else {
+                        kind.as_ptr()
+                    },
+                    p(4),
                     0,
-                    dummy_u8.as_ptr(),
-                    std::ptr::null(),
-                    0.0,
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    lib_path.as_ptr(),
+                    if omit == Some(5) {
+                        null()
+                    } else {
+                        pol.as_ptr()
+                    },
+                    null(),
+                    0.1,
+                    p(6),
+                    p(7),
+                    if omit == Some(8) {
+                        null()
+                    } else {
+                        path.as_ptr()
+                    },
                     1e-6,
                     1e-9,
-                    1000
-                ),
-                -1
-            );
-            assert_eq!(
-                native_set_modal_params(
-                    sim,
-                    8,
-                    8,
-                    4,
-                    3, // npol invalid (only 1 or 2 are valid)
-                    1.0,
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    dummy_i32.as_ptr(),
-                    dummy_u8.as_ptr(),
-                    dummy.as_ptr(),
-                    0,
-                    dummy_u8.as_ptr(),
-                    std::ptr::null(),
-                    0.0,
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    lib_path.as_ptr(),
-                    1e-6,
-                    1e-9,
-                    1000
-                ),
-                -1
-            );
-            assert_eq!(
-                native_set_modal_params(
-                    sim,
-                    8,
-                    8,
-                    3, // n_modes = 3 does not divide s.n = 4
-                    1,
-                    1.0,
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    dummy_i32.as_ptr(),
-                    dummy_u8.as_ptr(),
-                    dummy.as_ptr(),
-                    0,
-                    dummy_u8.as_ptr(),
-                    std::ptr::null(),
-                    0.0,
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    lib_path.as_ptr(),
-                    1e-6,
-                    1e-9,
-                    1000
-                ),
-                -1
-            );
-            // n_modes = 4 (valid, divides s.n = 4), npol = 1 (valid), but unm
-            // is null -> -1, checked before lib_path is even loaded.
-            assert_eq!(
-                native_set_modal_params(
-                    sim,
-                    8,
-                    8,
-                    4,
-                    1,
-                    1.0,
-                    std::ptr::null(),
-                    dummy.as_ptr(),
-                    dummy_i32.as_ptr(),
-                    dummy_u8.as_ptr(),
-                    dummy.as_ptr(),
-                    0,
-                    dummy_u8.as_ptr(),
-                    std::ptr::null(),
-                    0.0,
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    lib_path.as_ptr(),
-                    1e-6,
-                    1e-9,
-                    1000
-                ),
-                -1
-            );
-            // Everything else valid, but lib_path itself is null.
-            assert_eq!(
-                native_set_modal_params(
-                    sim,
-                    8,
-                    8,
-                    4,
-                    1,
-                    1.0,
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    dummy_i32.as_ptr(),
-                    dummy_u8.as_ptr(),
-                    dummy.as_ptr(),
-                    0,
-                    dummy_u8.as_ptr(),
-                    std::ptr::null(),
-                    0.0,
-                    dummy.as_ptr(),
-                    dummy.as_ptr(),
-                    std::ptr::null(),
-                    1e-6,
-                    1e-9,
-                    1000
-                ),
-                -1
-            );
+                    1000,
+                )
+            }
+        };
+        for (nm, np) in [(0, 1), (2, 0), (4, 3), (3, 1)] {
+            assert_eq!(set(nm, np, None), -1);
         }
-        unsafe { free_native_sim(sim) };
+        for i in 0..9 {
+            assert_eq!(set(2, 1, Some(i)), -1, "pointer {i}");
+        }
+        // Valid shapes and pointers reach the distinct library-load error.
+        for np in [1, 2] {
+            assert_eq!(set(2, np, None), -2);
+        }
     }
 
     #[test]
     fn modal_zdep_rejects_wrong_call_order() {
-        let sim = tiny_sim(); // s.n_spec == 0, s.n_modes == 0 before native_set_modal_params.
-        let dummy = vec![0.0f64; 8];
-        let dummy_u8 = vec![0u8; 8];
+        let owner = Sim::tiny();
+        let sim = owner.0; // s.n_spec == 0, s.n_modes == 0 before native_set_modal_params.
+        let dummy = [1., 2., 3., 4., 5., 6., 7., 8.];
+        let dummy_u8 = [1u8; 8];
         unsafe {
             let rc = native_set_modal_zdep_params(
                 sim,
@@ -8372,101 +7945,42 @@ mod tests {
             // null-pointer guard is verified by direct code inspection
             // instead (same pattern as the other `*_zdep_params` setters).
         }
-        unsafe { free_native_sim(sim) };
     }
 
     #[test]
     fn free_params_rejects_zero_transverse_dims_and_non_dividing_size() {
-        let sim = tiny_sim(); // s.n == 4
-        let dummy = vec![0.0f64; 64];
-        unsafe {
-            assert_eq!(
-                native_set_free_params(
-                    sim,
-                    8,
-                    8,
-                    0, // n_y == 0
-                    2,
-                    1 << 6,
-                    std::ptr::null(),
-                    0.0,
-                    dummy.as_ptr(),
-                    dummy.as_ptr()
-                ),
-                -1
-            );
-            assert_eq!(
-                native_set_free_params(
-                    sim,
-                    8,
-                    8,
-                    2,
-                    0, // n_x == 0
-                    1 << 6,
-                    std::ptr::null(),
-                    0.0,
-                    dummy.as_ptr(),
-                    dummy.as_ptr()
-                ),
-                -1
-            );
-            assert_eq!(
-                native_set_free_params(
-                    sim,
-                    8,
-                    8,
-                    3,
-                    3, // n_y*n_x = 9 does not divide s.n = 4
-                    1 << 6,
-                    std::ptr::null(),
-                    0.0,
-                    dummy.as_ptr(),
-                    dummy.as_ptr()
-                ),
-                -1
-            );
-            // n_y = n_x = 2 (valid, divides s.n = 4), but m_re/m_im are null.
-            // This is checked before the `is_real`/`fftw_api` branch, so it
-            // doesn't require a real FFTW library to be loadable.
-            assert_eq!(
-                native_set_free_params(
-                    sim,
-                    8,
-                    8,
-                    2,
-                    2,
-                    1 << 6,
-                    std::ptr::null(),
-                    0.0,
-                    std::ptr::null(),
-                    dummy.as_ptr()
-                ),
-                -1
-            );
-            assert_eq!(
-                native_set_free_params(
-                    sim,
-                    8,
-                    8,
-                    2,
-                    2,
-                    1 << 6,
-                    std::ptr::null(),
-                    0.0,
-                    dummy.as_ptr(),
-                    std::ptr::null()
-                ),
-                -1
-            );
+        let sim = Sim::new(&[C::default(); 8]);
+        let m = [1.; 8];
+        let p = m.as_ptr();
+        let set = |ny, nx, re, im| unsafe {
+            native_set_free_params(
+                sim.0,
+                2,
+                8,
+                ny,
+                nx,
+                crate::fftw::FFTW_ESTIMATE,
+                null(),
+                0.1,
+                re,
+                im,
+            )
+        };
+        for (ny, nx) in [(0, 2), (2, 0), (3, 3)] {
+            assert_eq!(set(ny, nx, p, p), -1);
         }
-        unsafe { free_native_sim(sim) };
+        assert_eq!(set(2, 2, null(), p), -1);
+        assert_eq!(set(2, 2, p, null()), -1);
+        // A valid shape reaches the separate missing-FFTW guard.
+        assert_eq!(set(2, 2, p, p), -2);
     }
 
     #[test]
     fn free_zdep_rejects_wrong_call_order() {
-        let sim = tiny_sim(); // s.n_spec/n_y/n_x all still 0 before native_set_free_params.
-        let dummy = vec![0.0f64; 8];
-        let dummy_u8 = vec![0u8; 8];
+        let owner = Sim::tiny();
+        let sim = owner.0; // s.n_spec/n_y/n_x all still 0 before native_set_free_params.
+        let dummy = [1., 2., 3., 4., 5., 6., 7., 8.];
+        let dummy_u8 = [1u8; 8];
         unsafe {
             let rc = native_set_free_zdep_params(
                 sim,
@@ -8498,7 +8012,6 @@ mod tests {
             // inspection: the guard is the same `is_null()` pattern already
             // exercised for `native_set_zdep_mode_avg_params` above.
         }
-        unsafe { free_native_sim(sim) };
     }
 }
 

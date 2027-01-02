@@ -25,10 +25,13 @@ pub mod stepper;
 pub mod transforms;
 
 #[cfg(test)]
+mod test_directory;
+
+#[cfg(test)]
 mod tests {
     use super::diffraction::Qdht;
     use super::dispatch::{HardwarePath, SimulationEngine};
-    use super::dispersion::{ChebyshevDispersion, SellmeierGas, ZeisbergerNeff};
+    use super::dispersion::{ChebyshevDispersion, ZeisbergerNeff};
     use super::ffi::process_field_inplace;
     use super::integrator::integrate_integrating_factor;
     use super::io::{H5P_DEFAULT, H5S_ALL, Hdf5Api, Hdf5Writer, get_hdf5_api};
@@ -36,6 +39,7 @@ mod tests {
     use super::raman::{RamanOscillator, TimeDomainRamanSolver};
     use super::scans::ScanQueue;
     use super::stepper::Dopri5Stepper;
+    use super::test_directory::TestDirectory;
     use num_complex::Complex;
 
     // A discovered HDF5 library need not have been built with thread safety.
@@ -55,89 +59,16 @@ mod tests {
         }
     }
 
-    struct Hdf5TestDirectory(std::path::PathBuf);
-
-    impl Hdf5TestDirectory {
-        fn new() -> Self {
-            static NEXT_DIRECTORY: std::sync::atomic::AtomicU64 =
-                std::sync::atomic::AtomicU64::new(0);
-            loop {
-                let id = NEXT_DIRECTORY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let path =
-                    std::env::temp_dir().join(format!("amalthea-hdf5-{}-{id}", std::process::id()));
-                match std::fs::create_dir(&path) {
-                    Ok(()) => return Self(path),
-                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                    Err(err) => panic!("Failed to create HDF5 test directory: {err}"),
-                }
-            }
-        }
-    }
-
-    impl Drop for Hdf5TestDirectory {
-        fn drop(&mut self) {
-            if let Err(err) = std::fs::remove_dir_all(&self.0) {
-                eprintln!("Failed to remove HDF5 test directory {:?}: {err}", self.0);
-            }
-        }
-    }
-
-    fn cuda_available_or_skip(test_name: &str) -> bool {
-        if let Err(err) = crate::cuda::init_gpu_context() {
-            assert!(
-                !crate::cuda::tests_require_cuda(),
-                "{test_name}: CUDA is required but unavailable: {err}"
-            );
-            println!("Skipping {test_name}: GPU context not available: {err}");
-            return false;
-        }
-        true
-    }
-
     #[test]
     fn test_inplace_processing() {
-        let mut data = vec![Complex::new(1.0, 2.0), Complex::new(3.0, 4.0)];
-
+        let mut data = [1., 2., 3., -4., 99., -79.];
         unsafe {
-            process_field_inplace(data.as_mut_ptr() as *mut f64, data.len(), 2.0);
+            process_field_inplace(data.as_mut_ptr(), 0, 2.0);
+            assert_eq!(data, [1., 2., 3., -4., 99., -79.]);
+            process_field_inplace(data.as_mut_ptr(), 2, -2.0);
+            process_field_inplace(std::ptr::null_mut(), 2, -2.0);
         }
-
-        assert_eq!(data[0], Complex::new(2.0, 4.0));
-        assert_eq!(data[1], Complex::new(6.0, 8.0));
-    }
-
-    #[test]
-    fn test_sellmeier_gas_derivatives() {
-        // Dummy parameters for a Sellmeier gas
-        let gas = SellmeierGas { b1: 0.1, c1: 100.0 };
-
-        let ω = 2.0; // test frequency
-        let h = 1e-5; // finite difference step
-
-        let n = gas.refractive_index(ω);
-        let dn_exact = gas.dn_dω(ω);
-        let d2n_exact = gas.d2n_dω2(ω);
-
-        let n_plus = gas.refractive_index(ω + h);
-        let n_minus = gas.refractive_index(ω - h);
-
-        // Finite difference approximations
-        let dn_fd = (n_plus - n_minus) / (2.0 * h);
-        let d2n_fd = (n_plus - 2.0 * n + n_minus) / (h * h);
-
-        // Assert exact matches finite difference up to some numerical tolerance
-        assert!(
-            (dn_exact - dn_fd).abs() < 1e-8,
-            "First derivative mismatch: exact {}, fd {}",
-            dn_exact,
-            dn_fd
-        );
-        assert!(
-            (d2n_exact - d2n_fd).abs() < 1e-5,
-            "Second derivative mismatch: exact {}, fd {}",
-            d2n_exact,
-            d2n_fd
-        );
+        assert_eq!(data, [-2., -4., -6., 8., 99., -79.]);
     }
 
     #[test]
@@ -153,13 +84,29 @@ mod tests {
         let cheb =
             ChebyshevDispersion::fit(ω_min, ω_max, degree, |ω| 3.0 * ω * ω - 4.0 * ω + 5.0);
 
-        let test_ω = 5.5;
-        let (val, deriv1, deriv2) = cheb.evaluate_derivatives(test_ω);
+        for x in [ω_min, 2.25, 5.5, 8.75, ω_max] {
+            let (value, first, second) = cheb.evaluate_derivatives(x);
+            assert!(
+                (value - (3. * x * x - 4. * x + 5.)).abs() < 1e-12,
+                "value at {x}: {value}"
+            );
+            assert!(
+                (first - (6. * x - 4.)).abs() < 1e-12,
+                "first at {x}: {first}"
+            );
+            assert!((second - 6.).abs() < 1e-12, "second at {x}: {second}");
+        }
+    }
 
-        // Assert value and derivatives are accurate to within machine epsilon scale
-        assert!((val - (3.0 * test_ω * test_ω - 4.0 * test_ω + 5.0)).abs() < 1e-12);
-        assert!((deriv1 - (6.0 * test_ω - 4.0)).abs() < 1e-12);
-        assert!((deriv2 - 6.0).abs() < 1e-12);
+    fn check_projection(qdht: &Qdht, input: &[Complex<f64>], actual: &[Complex<f64>]) {
+        assert_eq!(input.len(), qdht.n_r);
+        assert_eq!(actual.len(), qdht.n_r);
+        assert_eq!(qdht.t_matrix.len(), qdht.n_r * qdht.n_r);
+        for (i, row) in qdht.t_matrix.chunks_exact(qdht.n_r).enumerate() {
+            let expected: Complex<f64> = row.iter().zip(input).map(|(a, x)| x * a).sum();
+            assert!((actual[i] - expected).norm() < 1e-12, "projection at {i}");
+        }
+        assert!(actual.iter().zip(input).any(|(a, b)| (a - b).norm() > 0.1));
     }
 
     #[test]
@@ -170,12 +117,14 @@ mod tests {
 
         let n_grid = qdht.n_r;
 
-        // Define a simple input: Gaussian profile f(r) = exp(-r^2)
-        let mut input = vec![Complex::new(0.0, 0.0); n_grid];
-        for i in 0..n_grid {
-            let r = qdht.r[i];
-            input[i] = Complex::new((-r * r).exp(), 0.0);
-        }
+        assert_eq!(n_grid, 63);
+        assert_eq!(qdht.r.len(), n_grid);
+        assert_eq!(qdht.k.len(), n_grid);
+        let input: Vec<_> = qdht
+            .r
+            .iter()
+            .map(|&r| Complex::new((-r * r).exp(), 0.0))
+            .collect();
 
         let mut forward = vec![Complex::new(0.0, 0.0); n_grid];
         let mut backward = vec![Complex::new(0.0, 0.0); n_grid];
@@ -186,20 +135,24 @@ mod tests {
         // Run backward transform
         qdht.transform(&forward, &mut backward);
 
-        // Find maximum difference
-        let mut max_diff = 0.0;
-        for i in 0..n_grid {
-            let diff = (backward[i].re - input[i].re).abs();
-            if diff > max_diff {
-                max_diff = diff;
-            }
-        }
-        println!("Max QDHT reconstruction difference: {:.2e}", max_diff);
-
-        // Assert against a safe bounds check
-        assert!(max_diff < 0.05); // ensure it is reasonably close
-        for i in 0..n_grid {
-            assert!(backward[i].im.abs() < 1e-12);
+        assert!((qdht.k[0] * radius - 2.4048255576957724).abs() < 1e-13);
+        assert!(qdht.r.windows(2).all(|pair| pair[1] > pair[0]));
+        assert!(qdht.r[0] > 0. && qdht.r[n_grid - 1] < radius);
+        check_projection(&qdht, &input, &forward);
+        // Higher roots and the corresponding radial weights affect both
+        // passes. Check every element, including the dark outer rings.
+        let worst = backward
+            .iter()
+            .zip(&input)
+            .map(|(actual, expected)| (actual.re - expected.re).abs())
+            .fold(0.0, f64::max);
+        println!("QDHT maximum reconstruction error {worst:e}");
+        for (i, (actual, expected)) in backward.iter().zip(&input).enumerate() {
+            assert!(
+                (actual.re - expected.re).abs() < 1e-12,
+                "reconstruction at {i}"
+            );
+            assert!(actual.im.abs() < 1e-12);
         }
     }
 
@@ -212,284 +165,233 @@ mod tests {
             free_ppt_ionization_lut, init_ppt_ionization_lut, ppt_ionization_rate_vector,
         };
 
-        let e_min = 1.0e8_f64;
-        let e_max = 5.0e9_f64;
-        let n_points = 64_usize;
-        let rate_fn = |e: f64| 1.2_f64 * (e / 1.0e9).exp();
-
-        // Build reference via closure constructor
-        let reference = PptIonizationRate::new(e_min, e_max, n_points, rate_fn);
-
-        // Build the same LUT via from_samples — simulates what Julia will pass
-        let h = (e_max - e_min) / ((n_points - 1) as f64);
-        let e_vals: Vec<f64> = (0..n_points).map(|i| e_min + i as f64 * h).collect();
-        let rate_vals: Vec<f64> = e_vals.iter().map(|&e| rate_fn(e)).collect();
-
-        let lut = PptIonizationRate::from_samples(e_min, e_max, &e_vals, &rate_vals);
-
-        // Both should agree at mid-range points
-        let test_fields: Vec<f64> = (0..20)
-            .map(|i| e_min + (i as f64 + 0.5) * (e_max - e_min) / 20.0)
+        let (lo, hi) = (1.0e8_f64, 5.0e9_f64);
+        // A log-linear rate has an analytic interpolant on both regular and
+        // irregular grids. Vary the sampling independently of the probes.
+        let rate = |e: f64| 1.2 * (e / 1.0e9).exp();
+        let mut fields: Vec<_> = (0..20)
+            .map(|i| lo + (i as f64 + 0.5) * (hi - lo) / 20.)
             .collect();
-        for &ef in &test_fields {
-            let r_ref = reference.rate(ef).unwrap();
-            let r_new = lut.rate(ef).unwrap();
-            let rel_err = (r_ref - r_new).abs() / r_ref;
-            assert!(
-                rel_err < 1e-4,
-                "from_samples vs new mismatch at E={:.2e}: ref={:.6e} new={:.6e} rel_err={:.2e}",
-                ef,
-                r_ref,
-                r_new,
-                rel_err
-            );
+        fields.extend([
+            0.,
+            lo * 0.1,
+            5e7,
+            lo.next_down(),
+            lo,
+            -lo,
+            2.5e9,
+            -2.5e9,
+            hi,
+            6e9,
+            -6e9,
+        ]);
+        for count in [64, 128] {
+            let reference = PptIonizationRate::new(lo, hi, count, rate);
+            let knots: Vec<_> = (0..count)
+                .map(|i| {
+                    let t = i as f64 / (count - 1) as f64;
+                    lo + (hi - lo) * if count == 64 { t } else { t * t }
+                })
+                .collect();
+            let values: Vec<_> = knots.iter().copied().map(rate).collect();
+            let lut = PptIonizationRate::from_samples(lo, hi, &knots, &values);
+            let mut output = vec![f64::NAN; fields.len()];
+            unsafe {
+                use std::ptr::{null, null_mut};
+                let init = |x, y, n| init_ppt_ionization_lut(lo, hi, n, x, y);
+                let x = knots.as_ptr();
+                let y = values.as_ptr();
+                assert!(init(x, y, 2).is_null());
+                assert!(init(null(), y, count).is_null());
+                assert!(init(x, null(), count).is_null());
+                let handle = init(x, y, count);
+                assert!(!handle.is_null());
+                let eval = |h, f, out| ppt_ionization_rate_vector(h, f, out, fields.len());
+                let input = fields.as_ptr();
+                let out = output.as_mut_ptr();
+                let statuses = [
+                    eval(null(), input, out),
+                    eval(handle, null(), out),
+                    eval(handle, input, null_mut()),
+                    eval(handle, input, out),
+                ];
+                free_ppt_ionization_lut(handle);
+                free_ppt_ionization_lut(null_mut());
+                assert_eq!(statuses, [-1, -1, -1, 0]);
+            }
+            for (&field, ffi) in fields.iter().zip(output) {
+                for actual in [
+                    ffi,
+                    lut.rate(field).unwrap(),
+                    reference.rate(field).unwrap(),
+                ] {
+                    if field.abs() < lo {
+                        assert_eq!(actual, 0.);
+                    } else {
+                        let expected = rate(field.abs().min(hi));
+                        assert!(
+                            (actual / expected - 1.).abs() < 1e-12,
+                            "{count} knots, E={field}, rate={actual}"
+                        );
+                    }
+                }
+            }
+            assert_eq!(reference.rate(6e9).unwrap(), reference.rate(hi).unwrap());
+            assert!(reference.strict(true).rate(6e9).is_err());
         }
-
-        // --- Test FFI entry points ---
-        let ptr = unsafe {
-            init_ppt_ionization_lut(e_min, e_max, n_points, e_vals.as_ptr(), rate_vals.as_ptr())
-        };
-        assert!(!ptr.is_null(), "init_ppt_ionization_lut returned null");
-
-        let mut out_rates = vec![0.0_f64; test_fields.len()];
-        let ret = unsafe {
-            ppt_ionization_rate_vector(
-                ptr as *const _,
-                test_fields.as_ptr(),
-                out_rates.as_mut_ptr(),
-                test_fields.len(),
-            )
-        };
-        assert_eq!(ret, 0, "ppt_ionization_rate_vector returned error {}", ret);
-
-        for (i, (&ef, &r_ffi)) in test_fields.iter().zip(out_rates.iter()).enumerate() {
-            let r_ref = reference.rate(ef).unwrap();
-            let rel_err = (r_ffi - r_ref).abs() / r_ref;
-            assert!(
-                rel_err < 1e-4,
-                "FFI rate mismatch at index {} E={:.2e}: ref={:.6e} ffi={:.6e}",
-                i,
-                ef,
-                r_ref,
-                r_ffi
-            );
-        }
-
-        // Below-cutoff must return 0.0
-        let low_field = vec![e_min * 0.1];
-        let mut low_out = vec![-1.0_f64];
-        let ret2 = unsafe {
-            ppt_ionization_rate_vector(ptr as *const _, low_field.as_ptr(), low_out.as_mut_ptr(), 1)
-        };
-        assert_eq!(ret2, 0);
-        assert_eq!(low_out[0], 0.0, "Below-cutoff rate must be exactly 0.0");
-
-        // Null-pointer guard must return -1
-        let ret3 = unsafe {
-            ppt_ionization_rate_vector(
-                std::ptr::null(),
-                test_fields.as_ptr(),
-                out_rates.as_mut_ptr(),
-                1,
-            )
-        };
-        assert_eq!(ret3, -1);
-
-        unsafe {
-            free_ppt_ionization_lut(ptr);
-        }
-    }
-
-    #[test]
-    fn test_ppt_ionization_cutoff() {
-        let e_min = 1.0e8; // 100 MV/m
-        let e_max = 5.0e9; // 5 GV/m
-        let n_points = 128;
-
-        // Define a simple mock PPT rate function: w(E) = 1.2 * exp(E / 1.0e9)
-        let rate_fn = |e: f64| 1.2 * (e / 1.0e9).exp();
-
-        let ppt = PptIonizationRate::new(e_min, e_max, n_points, rate_fn);
-
-        // Below cutoff: rate must be strictly 0.0
-        let low_rate = ppt.rate(5.0e7).unwrap();
-        assert_eq!(low_rate, 0.0);
-
-        // Within range: rate should interpolate accurately
-        let mid_e = 2.5e9;
-        let mid_rate = ppt.rate(mid_e).unwrap();
-        let expected = rate_fn(mid_e);
-        assert!((mid_rate - expected).abs() / expected < 1e-3); // within spline accuracy
-
-        // Out of bounds (non-strict, the default): clamps to rate(e_max),
-        // matching Julia's IonRatePPTAccel rather than erroring — the
-        // adaptive stepper legitimately probes rejected trial points above
-        // e_max, so a hard error there is a usability bug (BACKLOG Phase B.2).
-        let hi_rate = ppt.rate(6.0e9).unwrap();
-        let e_max_rate = ppt.rate(e_max).unwrap();
-        assert_eq!(hi_rate, e_max_rate);
-
-        // Strict mode (opt-in, for debugging) restores the hard error.
-        let ppt_strict = PptIonizationRate::new(e_min, e_max, n_points, rate_fn).strict(true);
-        assert!(ppt_strict.rate(6.0e9).is_err());
     }
 
     #[test]
     fn test_raman_ade_solver() {
-        // Define a single oscillator transition (e.g. He Raman model)
         let osc = RamanOscillator {
-            omega: 1e12, // 1 THz
-            gamma: 2e11, // 200 GHz dephasing
+            omega: 1e12,
+            gamma: 2e11,
             coupling: 0.1,
         };
-
-        let dt = 1e-14; // 10 fs step size
+        let dt = 1e-14;
         let mut solver = TimeDomainRamanSolver::new(vec![osc], dt);
-
-        // Simple step intensity profile
-        let mut intensity = vec![0.0; 100];
-        for i in 10..100 {
-            intensity[i] = 1e15; // 1 PW/cm^2 drive
+        let mut intensity = [0.; 100];
+        intensity[10..].fill(1e15);
+        let mut output = [f64::NAN; 100];
+        solver.solve(&intensity, &mut output);
+        assert_eq!(output[..10], [0.; 10]);
+        // Exact convolution with a one-sample ramp from sample 9 to
+        // sample 10 and constant drive thereafter, in units of dt.
+        let k = Complex::new(-osc.gamma, osc.omega) * dt;
+        for (i, &value) in output[10..].iter().enumerate() {
+            let integral = ((k.exp() - 1.) * (k * i as f64).exp() / k - 1.) / k;
+            let expected = osc.coupling * intensity[10] * dt * integral.im;
+            assert!(
+                expected > 1e-5 && (value - expected).abs() < 1e-12,
+                "sample {}: {value} vs {expected}",
+                i + 10
+            );
         }
-
-        let mut raman_pol = vec![0.0; 100];
-        solver.solve(&intensity, &mut raman_pol);
-
-        // Verification: check that polarization stays 0 before intensity starts
-        assert_eq!(raman_pol[0], 0.0);
-        assert_eq!(raman_pol[9], 0.0);
-
-        // check that polarization is excited and non-zero after step starts
-        assert!(raman_pol[11] > 0.0);
+        // Previous nonzero state must not contaminate an inactive drive.
+        solver.solve(&[0.; 100], &mut output);
+        assert_eq!(output, [0.; 100]);
     }
 
     #[test]
     fn test_raman_solver_ffi() {
         use super::ffi::{free_raman_solver, init_raman_solver, raman_solve};
+        use std::ptr::{null, null_mut};
 
-        let omega = 1e13_f64; // 10 THz oscillator
-        let gamma = 1e12_f64; // 1 THz damping (τ2 = 1 ps)
-        let coupling = 1.0_f64;
-        let dt = 1e-14_f64; // 10 fs time step
-        let n_t = 256_usize;
-
-        // n_osc=0 must return null
-        let ptr_zero = unsafe { init_raman_solver(&omega, &gamma, &coupling, 0, dt) };
-        assert!(ptr_zero.is_null(), "n_osc=0 should return null");
-
-        // null omega must return null
-        let ptr_null = unsafe { init_raman_solver(std::ptr::null(), &gamma, &coupling, 1, dt) };
-        assert!(ptr_null.is_null(), "null omega should return null");
-
-        // Normal init
-        let ptr = unsafe { init_raman_solver(&omega, &gamma, &coupling, 1, dt) };
-        assert!(!ptr.is_null(), "init_raman_solver returned null");
-
-        // Null ptr to raman_solve → -1
-        let mut dummy_out = [0.0_f64; 1];
-        let dummy_in = [0.0_f64; 1];
-        let ret_null = unsafe {
-            raman_solve(
-                std::ptr::null_mut(),
-                dummy_in.as_ptr(),
-                dummy_out.as_mut_ptr(),
-                1,
-            )
-        };
-        assert_eq!(ret_null, -1, "null ptr should return -1");
-
-        // Zero intensity → zero polarization (solver resets state each call)
-        let intensity_zero = vec![0.0_f64; n_t];
-        let mut polar = vec![9.9_f64; n_t]; // pre-fill non-zero
-        let ret = unsafe { raman_solve(ptr, intensity_zero.as_ptr(), polar.as_mut_ptr(), n_t) };
-        assert_eq!(ret, 0);
-        assert!(
-            polar.iter().all(|&x| x == 0.0),
-            "zero intensity must give zero polarization"
-        );
-
-        // Non-zero intensity → non-zero polarization
-        let intensity_step: Vec<f64> = vec![1e14_f64; n_t];
-        let mut polar_step = vec![0.0_f64; n_t];
-        let ret2 =
-            unsafe { raman_solve(ptr, intensity_step.as_ptr(), polar_step.as_mut_ptr(), n_t) };
-        assert_eq!(ret2, 0);
-        assert!(
-            polar_step.iter().any(|&x| x.abs() > 0.0),
-            "non-zero drive must yield non-zero response"
-        );
-
-        // FFI output must exactly match a direct TimeDomainRamanSolver::solve call
-        let oscs = vec![RamanOscillator {
+        let (omega, gamma, coupling, dt) = (1e13, 1e12, 1., 1e-14);
+        let input = [1e14; 256];
+        let mut actual = [f64::NAN; 256];
+        let mut off = [9.9; 256];
+        unsafe {
+            let init = |w, g, c, n| init_raman_solver(w, g, c, n, dt);
+            assert!(init(&omega, &gamma, &coupling, 0).is_null());
+            assert!(init(null(), &gamma, &coupling, 1).is_null());
+            assert!(init(&omega, null(), &coupling, 1).is_null());
+            assert!(init(&omega, &gamma, null(), 1).is_null());
+            let handle = init(&omega, &gamma, &coupling, 1);
+            assert!(!handle.is_null());
+            let solve = |h, src, dst| raman_solve(h, src, dst, input.len());
+            let statuses = [
+                solve(null_mut(), input.as_ptr(), actual.as_mut_ptr()),
+                solve(handle, null(), actual.as_mut_ptr()),
+                solve(handle, input.as_ptr(), null_mut()),
+                solve(handle, input.as_ptr(), actual.as_mut_ptr()),
+                solve(handle, [0.; 256].as_ptr(), off.as_mut_ptr()),
+            ];
+            free_raman_solver(handle);
+            free_raman_solver(null_mut());
+            assert_eq!(statuses, [-1, -1, -1, 0, 0]);
+        }
+        assert_eq!(off, [0.; 256]);
+        assert_eq!(actual[0], 0.);
+        let osc = RamanOscillator {
             omega,
             gamma,
             coupling,
-        }];
-        let mut ref_solver = TimeDomainRamanSolver::new(oscs, dt);
-        let mut ref_polar = vec![0.0_f64; n_t];
-        ref_solver.solve(&intensity_step, &mut ref_polar);
-        for i in 0..n_t {
-            assert_eq!(
-                polar_step[i], ref_polar[i],
-                "FFI vs direct mismatch at step {}: {} vs {}",
-                i, polar_step[i], ref_polar[i]
+        };
+        let mut solver = TimeDomainRamanSolver::new(vec![osc], dt);
+        let mut direct = [f64::NAN; 256];
+        solver.solve(&input, &mut direct);
+        // Another test may initialize CUDA between these two calls.
+        // Both paths must independently follow the damped step response.
+        for (i, (&ffi, &native)) in actual.iter().zip(&direct).enumerate() {
+            let t = i as f64 * dt;
+            let (sin, cos) = (omega * t).sin_cos();
+            let expected =
+                input[i] * coupling * (omega - (-gamma * t).exp() * (omega * cos + gamma * sin))
+                    / (omega * omega + gamma * gamma);
+            assert!((ffi - native).abs() < 2e-13, "ABI difference at {i}");
+            assert!(
+                (ffi - expected).abs() < 2e-12,
+                "sample {i}: {ffi} vs {expected}"
             );
         }
-
-        unsafe {
-            free_raman_solver(ptr);
-        }
+        assert!(actual[255] > 1.);
     }
 
     #[test]
     fn test_integrating_factor_quadrature() {
-        let z_n = 0.0;
-        let h = 2.0;
-
-        // Define grid frequencies
-        let omega = vec![1.0, 2.0, 3.0];
-
-        // Simple z-dependent operator: L(z, ω) = -i * ω * z^2
-        // Integral over [0, 2] is:
-        // \int_0^2 (-i * ω * z^2) dz = -i * ω * [z^3/3]_0^2 = -i * ω * 8/3
-        // Exact Integrating Factor: exp(-i * ω * 8/3)
-        let factors =
-            integrate_integrating_factor(z_n, h, &omega, |z, ω| Complex::new(0.0, -ω * z * z));
-
-        for i in 0..omega.len() {
-            let ω = omega[i];
-            let exact = Complex::new(0.0, -ω * 8.0 / 3.0).exp();
-
-            assert!((factors[i].re - exact.re).abs() < 1e-12);
-            assert!((factors[i].im - exact.im).abs() < 1e-12);
+        let omega = [1.0, 2.0, 3.0];
+        for (a, b, degree) in [
+            (0.0, 2.0, 2),
+            (0.25, 1.25, 7),
+            (1.25, 0.25, 7),
+            (0.5, 0.5, 7),
+        ] {
+            let factors = integrate_integrating_factor(a, b - a, &omega, |z, w| {
+                Complex::new(if degree == 2 { 0. } else { -0.2 * z }, -w * z.powi(degree))
+            });
+            assert_eq!(factors.len(), omega.len());
+            let integral = (b.powi(degree + 1) - a.powi(degree + 1)) / f64::from(degree + 1);
+            let loss = if degree == 2 {
+                0.
+            } else {
+                -0.1 * (b * b - a * a)
+            };
+            for (actual, w) in factors.iter().zip(omega) {
+                let expected = Complex::new(loss, -w * integral).exp();
+                assert!(
+                    (actual - expected).norm() < 1e-12,
+                    "interval {a}..{b}, w={w}"
+                );
+            }
         }
     }
 
     #[test]
     fn test_dopri5_stepper_basic() {
-        let size = 4;
-        let mut stepper = Dopri5Stepper::new(size, 1e-4, 1e-6);
-        let mut y = vec![Complex::new(1.0, 0.0); size];
-        let mut fsal_active = false;
-
-        // dy/dz = -0.5 * y
-        // exact solution y(z) = y0 * exp(-0.5 * z)
-        let lin_op = |_z1: f64, _z2: f64, y_in: &[Complex<f64>], y_out: &mut [Complex<f64>]| {
-            y_out.copy_from_slice(y_in);
-        };
-        let rhs = |_z: f64, y_in: &[Complex<f64>], dy_out: &mut [Complex<f64>]| {
-            for i in 0..y_in.len() {
-                dy_out[i] = -0.5 * y_in[i];
+        let initial = [
+            Complex::new(1., 0.),
+            Complex::new(0., -1.),
+            Complex::new(-1., 2.),
+            Complex::new(3., -0.7),
+        ];
+        let mut y = initial;
+        let mut stepper = Dopri5Stepper::new(y.len(), 1e-4, 1e-6);
+        let mut fsal = false;
+        for (z, calls) in [(0., 7), (0.1, 6)] {
+            let mut evaluations = 0;
+            let (next, accepted) = stepper
+                .step(
+                    &mut y,
+                    z,
+                    0.1,
+                    |_, _, input, output| output.copy_from_slice(input),
+                    |_, input, output| {
+                        evaluations += 1;
+                        for (dy, x) in output.iter_mut().zip(input) {
+                            *dy = -0.5 * x;
+                        }
+                    },
+                    &mut fsal,
+                )
+                .unwrap();
+            assert!(accepted && fsal);
+            assert!(next > 0.1 && next <= 0.5);
+            assert_eq!(evaluations, calls);
+            let decay = (-0.5 * (z + 0.1)).exp();
+            for (actual, start) in y.iter().zip(initial) {
+                assert!((actual - start * decay).norm() < 1e-11 * start.norm());
             }
-        };
-
-        let res = stepper.step(&mut y, 0.0, 0.1, lin_op, rhs, &mut fsal_active);
-        assert!(res.is_ok());
-        let (h_next, accepted) = res.unwrap();
-        assert!(accepted);
-        assert!(h_next > 0.0);
-        for val in y.iter() {
-            assert!((val.re - (-0.05f64).exp()).abs() < 1e-3);
         }
     }
 
@@ -498,117 +400,183 @@ mod tests {
         use crate::cuda_native::CudaNativeSim;
         use crate::native::NativeBackend;
 
-        let n = 256;
-        let linop = vec![Complex::new(0.0, 0.0); n];
-        let mut sim = match CudaNativeSim::new(n, &linop) {
-            Ok(sim) => sim,
-            Err(err) => {
-                assert!(
-                    !crate::cuda::tests_require_cuda(),
-                    "CUDA native simulation test requires CUDA: {err}"
-                );
-                println!("Skipping CUDA native simulation test: {err}");
-                return;
-            }
+        let Some(_) = crate::cuda::test_gpu_context("CUDA native simulation") else {
+            return;
         };
-
-        let initial_field = vec![Complex::new(1.0, 0.0); n];
-        unsafe {
-            sim.set_field(initial_field.as_ptr() as *const libc::c_double, n);
-
-            // Dummy step call
-            let mut yn = vec![Complex::new(0.0, 0.0); n];
+        let n = 256;
+        let input: Vec<_> = (0..n)
+            .map(|i| Complex::new(i as f64 / n as f64, -0.25))
+            .collect();
+        for linear in [Complex::new(0., 0.), Complex::new(-0.3, 0.6)] {
+            let mut sim = CudaNativeSim::new(n, &vec![linear; n]).unwrap();
+            let mut output = vec![Complex::new(f64::NAN, f64::NAN); n];
             let mut result = crate::native::NativeStepResult {
                 ok: 0,
-                dt: 0.0,
-                t: 0.0,
-                tn: 0.0,
-                dtn: 0.0,
-                err: 0.0,
-                errlast: 0.0,
+                dt: f64::NAN,
+                t: f64::NAN,
+                tn: f64::NAN,
+                dtn: f64::NAN,
+                err: f64::NAN,
+                errlast: f64::NAN,
             };
-
-            sim.step(
-                yn.as_mut_ptr(),
-                0.0,
-                1.0,
-                1.0,
-                1e-4,
-                1e-4,
-                0.9,
-                1.0,
-                1e-3,
-                0.0,
-                0,
-                &mut result as *mut _,
-            );
-
-            // The step does actual GPU integration now.
-            // Since kerr_fac is 0 and linop is 0, the step will just be an identity mapping
-            // But we can check that it didn't crash and ok=1.
+            unsafe {
+                assert_eq!(sim.set_field(input.as_ptr().cast(), n), 0);
+                assert_eq!(
+                    sim.step(
+                        output.as_mut_ptr(),
+                        0.,
+                        0.,
+                        1.,
+                        1e-4,
+                        1e-4,
+                        0.9,
+                        1.,
+                        1e-3,
+                        0.,
+                        0,
+                        &mut result
+                    ),
+                    0
+                );
+            }
             assert_eq!(result.ok, 1);
-            assert_eq!(result.dtn, 1.0);
+            assert_eq!(
+                [result.t, result.dt, result.tn, result.dtn],
+                [0., 1., 1., 1.]
+            );
+            assert_eq!([result.err, result.errlast], [0., 0.]);
+            for (i, (y, x)) in output.iter().zip(&input).enumerate() {
+                assert!(
+                    (y - x * linear.exp()).norm() < 1e-13,
+                    "linear propagation at {i}"
+                );
+            }
         }
     }
 
     #[test]
     fn test_cuda_native_sim_ffi_gated_by_env_var() {
-        // Serialize with other env-var-mutating tests in this process.
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _guard = LOCK.lock().unwrap();
-
-        let n = 256;
-        let linop = vec![Complex::new(0.0, 0.0); n];
-        let linop_ptr = linop.as_ptr() as *const libc::c_double;
-
-        unsafe {
-            std::env::remove_var("AMALTHEA_USE_RUST_CUDA_NATIVE");
-        }
-        let p = unsafe { crate::native::init_cuda_native_sim(linop_ptr, n) };
-        assert!(
-            p.is_null(),
-            "init_cuda_native_sim must refuse without the opt-in env var"
-        );
-
-        unsafe {
-            std::env::set_var("AMALTHEA_USE_RUST_CUDA_NATIVE", "1");
-        }
-        // Null if this machine genuinely has no GPU/CUDA toolkit; must not panic or crash
-        // either way now that opt-in is granted.
-        let p2 = unsafe { crate::native::init_cuda_native_sim(linop_ptr, n) };
-        assert!(
-            !crate::cuda::tests_require_cuda() || !p2.is_null(),
-            "CUDA native FFI test requires a usable CUDA backend"
-        );
-        if !p2.is_null() {
+        use std::process::Command;
+        const CHILD: &str = "AMALTHEA_TEST_CUDA_OPT_IN_CHILD";
+        const OPT_IN: &str = "AMALTHEA_USE_RUST_CUDA_NATIVE";
+        if std::env::var_os(CHILD).is_some() {
+            use crate::native::{free_native_sim, init_cuda_native_sim};
+            let opt_in = std::env::var(OPT_IN).ok();
+            let linop = [Complex::new(0_f64, 0.); 256];
+            let ptr = linop.as_ptr().cast();
+            let handle = unsafe { init_cuda_native_sim(ptr, linop.len()) };
+            let allocated = !handle.is_null();
             unsafe {
-                crate::native::free_native_sim(p2);
+                free_native_sim(handle);
+                assert!(init_cuda_native_sim(std::ptr::null(), linop.len()).is_null());
+                assert!(init_cuda_native_sim(ptr, 0).is_null());
             }
+            if opt_in.as_deref() == Some("1") {
+                let ready = crate::cuda::test_gpu_context("CUDA opt-in").is_some();
+                assert_eq!(allocated, ready);
+            } else {
+                assert!(!allocated);
+                assert!(crate::cuda::GPU_CONTEXT.get().is_none());
+            }
+            println!("verified opt-in {opt_in:?}");
+            return;
         }
-        unsafe {
-            std::env::remove_var("AMALTHEA_USE_RUST_CUDA_NATIVE");
+
+        // Only child environments change. A test-local mutex cannot
+        // protect unrelated Rust and C readers of the process environment.
+        let original = std::env::var_os(OPT_IN);
+        for value in [None, Some("0"), Some("true"), Some("1")] {
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--exact",
+                    "tests::test_cuda_native_sim_ffi_gated_by_env_var",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env_remove(OPT_IN);
+            if let Some(v) = value {
+                child.env(OPT_IN, v);
+            }
+            let result = child.output().unwrap();
+            let stdout = String::from_utf8_lossy(&result.stdout);
+            assert!(
+                result.status.success() && stdout.contains(&format!("verified opt-in {value:?}")),
+                "child {value:?}: {stdout}\n{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
         }
+        assert_eq!(std::env::var_os(OPT_IN), original);
     }
 
     #[test]
     fn test_simulation_engine_dispatch() {
-        let engine = SimulationEngine::initialize(HardwarePath::Auto);
-        println!("Auto-selected hardware path: {:?}", engine.active_path);
+        use super::dispatch::{
+            free_simulation_engine, get_active_hardware_path, init_simulation_engine,
+        };
+        use HardwarePath::*;
+        let supports = |path| match path {
+            GpuCuda => SimulationEngine::try_init_cuda().is_ok(),
+            GpuVulkan => SimulationEngine::try_init_vulkan().is_ok(),
+            CpuArmAMX => cfg!(all(target_arch = "aarch64", target_vendor = "apple")),
+            CpuArmNeon => cfg!(target_arch = "aarch64"),
+            #[cfg(target_arch = "x86_64")]
+            CpuX86AVX512 => is_x86_feature_detected!("avx512f"),
+            #[cfg(target_arch = "x86_64")]
+            CpuX86AVX2 => is_x86_feature_detected!("avx2"),
+            #[cfg(not(target_arch = "x86_64"))]
+            CpuX86AVX512 | CpuX86AVX2 => false,
+            CpuPortable => true,
+            Auto => unreachable!(),
+        };
         if crate::cuda::tests_require_cuda() {
-            let cuda = SimulationEngine::initialize(HardwarePath::GpuCuda);
-            assert_eq!(
-                cuda.active_path,
-                HardwarePath::GpuCuda,
-                "strict CUDA tests must not accept dispatch fallback"
-            );
+            assert!(supports(GpuCuda));
         }
-
-        let portable = SimulationEngine::initialize(HardwarePath::CpuPortable);
-        assert_eq!(portable.active_path, HardwarePath::CpuPortable);
-        assert_eq!(portable.thread_pool_size, 1);
-
-        let avx2_engine = SimulationEngine::initialize(HardwarePath::CpuX86AVX2);
-        assert!(avx2_engine.thread_pool_size >= 1);
+        let priority = [
+            GpuCuda,
+            GpuVulkan,
+            CpuArmAMX,
+            CpuX86AVX512,
+            CpuX86AVX2,
+            CpuArmNeon,
+            CpuPortable,
+        ];
+        for (code, request, candidates) in [
+            (0, Auto, &priority[..]),
+            (
+                1,
+                CpuX86AVX512,
+                &[CpuX86AVX512, CpuX86AVX2, CpuPortable][..],
+            ),
+            (2, CpuX86AVX2, &[CpuX86AVX2, CpuPortable][..]),
+            (3, CpuArmNeon, &[CpuArmNeon, CpuPortable][..]),
+            (4, CpuArmAMX, &[CpuArmAMX, CpuArmNeon, CpuPortable][..]),
+            (5, GpuCuda, &priority[..]),
+            (6, GpuVulkan, &priority[1..]),
+            (7, CpuPortable, &[CpuPortable][..]),
+            (-1, CpuPortable, &[CpuPortable][..]),
+            (99, CpuPortable, &[CpuPortable][..]),
+        ] {
+            let expected = candidates.iter().copied().find(|&p| supports(p)).unwrap();
+            let engine = SimulationEngine::initialize(request);
+            assert_eq!(engine.active_path, expected, "preference {request:?}");
+            match expected {
+                CpuPortable | GpuCuda | GpuVulkan => assert_eq!(engine.thread_pool_size, 1),
+                CpuArmAMX => assert_eq!(engine.thread_pool_size, 4),
+                _ => assert!(engine.thread_pool_size >= 1),
+            }
+            unsafe {
+                let handle = init_simulation_engine(code);
+                assert!(!handle.is_null());
+                let actual = get_active_hardware_path(handle);
+                free_simulation_engine(handle);
+                assert_eq!(actual, expected as i32, "hardware code {code}");
+            }
+        }
+        unsafe {
+            assert_eq!(get_active_hardware_path(std::ptr::null()), -1);
+            free_simulation_engine(std::ptr::null_mut());
+        }
     }
 
     #[test]
@@ -619,7 +587,7 @@ mod tests {
         let Some(_) = hdf5_api_or_skip("HDF5 close errors") else {
             return;
         };
-        let directory = Hdf5TestDirectory::new();
+        let directory = TestDirectory::new();
         let path = directory.0.join("point.h5");
         let writer = Hdf5Writer::open_or_create(path.to_str().unwrap()).unwrap();
         assert!(writer.close_dataset(-1).is_err());
@@ -631,32 +599,58 @@ mod tests {
         let point = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
         let path = directory.0.join("queue.h5");
         let queue = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        let write_point = || unsafe {
+            super::ffi::scan_write_point_ffi(
+                point.as_ptr(),
+                c"field".as_ptr(),
+                [Complex::new(1., 2.)].as_ptr(),
+                [1].as_ptr(),
+                1,
+                c"z".as_ptr(),
+                [0.].as_ptr(),
+                1,
+                std::ptr::null(),
+            )
+        };
+        assert_eq!(write_point(), 0);
+        FAIL_NEXT_FILE_CLOSE.set(true);
+        assert_eq!(write_point(), -2);
+        assert!(!FAIL_NEXT_FILE_CLOSE.get());
+        assert_eq!(write_point(), 0);
+
+        struct Queue(*mut ScanQueue);
+        impl Drop for Queue {
+            fn drop(&mut self) {
+                unsafe { free_scan_queue(self.0) };
+            }
+        }
+        let open = || Queue(unsafe { init_scan_queue(queue.as_ptr(), 2) });
+        FAIL_NEXT_FILE_CLOSE.set(true);
+        assert!(open().0.is_null());
+        assert!(!FAIL_NEXT_FILE_CLOSE.get());
+        let q = open();
+        assert!(!q.0.is_null());
         unsafe {
             FAIL_NEXT_FILE_CLOSE.set(true);
-            assert_eq!(
-                super::ffi::scan_write_point_ffi(
-                    point.as_ptr(),
-                    c"field".as_ptr(),
-                    [Complex::new(1., 2.)].as_ptr(),
-                    [1].as_ptr(),
-                    1,
-                    c"z".as_ptr(),
-                    [0.].as_ptr(),
-                    1,
-                    std::ptr::null()
-                ),
-                -2
-            );
+            assert_eq!(checkout_next_index(q.0), -2);
+            assert!(!FAIL_NEXT_FILE_CLOSE.get());
+            // The injected error follows a real flush. The first claim persists.
+            assert_eq!(checkout_next_index(q.0), 1);
             FAIL_NEXT_FILE_CLOSE.set(true);
-            assert!(init_scan_queue(queue.as_ptr(), 2).is_null());
-            let q = init_scan_queue(queue.as_ptr(), 2);
-            assert!(!q.is_null());
-            FAIL_NEXT_FILE_CLOSE.set(true);
-            assert_eq!(checkout_next_index(q), -2);
-            FAIL_NEXT_FILE_CLOSE.set(true);
-            assert_eq!(mark_completed(q, 0, 1), -2);
-            free_scan_queue(q);
+            assert_eq!(mark_completed(q.0, 0, 1), -2);
+            assert!(!FAIL_NEXT_FILE_CLOSE.get());
+            assert_eq!(mark_completed(q.0, 1, 0), 0);
+            assert_eq!(checkout_next_index(q.0), -1);
         }
+        let reader = Hdf5Writer::open_existing(path.to_str().unwrap()).unwrap();
+        let mut progress = [-1; 2];
+        reader
+            .with_existing_int_dataset_2d("qdata", &mut progress, |r, id, data| {
+                r.read_dataset_int(id, data)
+            })
+            .unwrap();
+        reader.close().unwrap();
+        assert_eq!(progress, [2, 3]);
     }
 
     #[test]
@@ -665,7 +659,7 @@ mod tests {
         let Some(api) = hdf5_api_or_skip("HDF5 independent files") else {
             return;
         };
-        let directory = Hdf5TestDirectory::new();
+        let directory = TestDirectory::new();
         let start = std::sync::Barrier::new(4);
         std::thread::scope(|scope| {
             for worker in 0..4 {
@@ -704,13 +698,38 @@ mod tests {
         });
     }
 
+    // Independent reference read. Limit the memory extent even if a
+    // writer regression accidentally changes the file dimensions.
+    // Safety: dtype must describe T and id must be an open dataset.
+    unsafe fn read_persisted<T>(api: &Hdf5Api, id: i64, dtype: i64, destination: &mut [T]) {
+        let dims = [destination.len() as u64];
+        unsafe {
+            let memory = (api.H5Screate_simple)(1, dims.as_ptr(), std::ptr::null());
+            assert!(memory >= 0);
+            let status = (api.H5Dread)(
+                id,
+                dtype,
+                memory,
+                H5S_ALL,
+                H5P_DEFAULT,
+                destination.as_mut_ptr().cast(),
+            );
+            assert!((api.H5Sclose)(memory) >= 0);
+            assert!(
+                status >= 0,
+                "Could not read {} elements from dataset {id}",
+                dims[0]
+            );
+        }
+    }
+
     #[test]
     fn test_hdf5_io_basic() {
         let _guard = HDF5_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
         let Some(api) = hdf5_api_or_skip("HDF5 IO test") else {
             return;
         };
-        let directory = Hdf5TestDirectory::new();
+        let directory = TestDirectory::new();
         let path = directory.0.join("test_io_out.h5");
         let test_file = path.to_str().unwrap();
         let energy = [1.0, 2.0, 3.0, 4.0, 5.0];
@@ -732,7 +751,7 @@ mod tests {
         writer.close_dataset(dset_c_id).unwrap();
 
         writer.close_group(group_id).unwrap();
-        drop(writer);
+        writer.close().unwrap();
 
         // Reopen the file to check persisted real and compound-complex values.
         let reader = Hdf5Writer::open_existing(test_file).unwrap();
@@ -740,37 +759,18 @@ mod tests {
             .open_dataset_2d(reader.file_id, "stats/energy")
             .unwrap();
         let mut energy_read = [0.0; 5];
-        let status = unsafe {
-            (api.H5Dread)(
-                dset_id,
-                api.h5t_native_double,
-                H5S_ALL,
-                H5S_ALL,
-                H5P_DEFAULT,
-                energy_read.as_mut_ptr() as *mut libc::c_void,
-            )
-        };
+        unsafe { read_persisted(api, dset_id, api.h5t_native_double, &mut energy_read) };
         reader.close_dataset(dset_id).unwrap();
-        assert!(status >= 0, "Failed to read persisted double dataset");
         assert_eq!(energy_read, energy);
 
         let dset_id = reader
             .open_dataset_2d(reader.file_id, "stats/field")
             .unwrap();
         let mut field_read = [Complex::new(0.0, 0.0); 2];
-        let status = unsafe {
-            (api.H5Dread)(
-                dset_id,
-                api.h5t_complex,
-                H5S_ALL,
-                H5S_ALL,
-                H5P_DEFAULT,
-                field_read.as_mut_ptr() as *mut libc::c_void,
-            )
-        };
+        unsafe { read_persisted(api, dset_id, api.h5t_complex, &mut field_read) };
         reader.close_dataset(dset_id).unwrap();
-        assert!(status >= 0, "Failed to read persisted complex dataset");
         assert_eq!(field_read, field);
+        reader.close().unwrap();
     }
 
     #[test]
@@ -779,7 +779,7 @@ mod tests {
         let Some(api) = hdf5_api_or_skip("HDF5 buffer bounds test") else {
             return;
         };
-        let directory = Hdf5TestDirectory::new();
+        let directory = TestDirectory::new();
         let path = directory.0.join("buffer_bounds.h5");
         let writer = Hdf5Writer::open_or_create(path.to_str().unwrap()).unwrap();
         let double_id = writer
@@ -816,29 +816,20 @@ mod tests {
         let double_source = [99.0; 5];
         let complex_source = [Complex::new(99.0, -99.0); 5];
         let int_source = [99; 5];
-        for len in [0, 2, 5] {
-            assert!(
-                writer
-                    .write_dataset_f64(double_id, &double_source[..len])
-                    .is_err()
-            );
-            assert!(
-                writer
-                    .write_dataset_complex(complex_id, &complex_source[..len])
-                    .is_err()
-            );
-            assert!(
-                writer
-                    .write_dataset_int(int_id, &int_source[..len])
-                    .is_err()
-            );
+        for len in [0, 2, 3, 5] {
             let mut destination = [-101, -202, -303, -404, -505];
             let sentinels = destination;
-            assert!(
-                writer
-                    .read_dataset_int(int_id, &mut destination[..len])
-                    .is_err()
-            );
+            for result in [
+                writer.write_dataset_f64(double_id, &double_source[..len]),
+                writer.write_dataset_complex(complex_id, &complex_source[..len]),
+                writer.write_dataset_int(int_id, &int_source[..len]),
+                writer.read_dataset_int(int_id, &mut destination[..len]),
+            ] {
+                assert_eq!(
+                    result.unwrap_err(),
+                    format!("Dataset has 4 elements but buffer has {len}")
+                );
+            }
             assert_eq!(
                 destination, sentinels,
                 "Rejected reads must not change any element"
@@ -847,30 +838,10 @@ mod tests {
 
         let mut doubles_read = [0.0; 4];
         let mut complexes_read = [Complex::new(0.0, 0.0); 4];
-        // These raw reads use the known, exact dataset size and independently
-        // verify that none of the rejected writes modified persisted values.
-        let double_status = unsafe {
-            (api.H5Dread)(
-                double_id,
-                api.h5t_native_double,
-                H5S_ALL,
-                H5S_ALL,
-                H5P_DEFAULT,
-                doubles_read.as_mut_ptr() as *mut libc::c_void,
-            )
-        };
-        let complex_status = unsafe {
-            (api.H5Dread)(
-                complex_id,
-                api.h5t_complex,
-                H5S_ALL,
-                H5S_ALL,
-                H5P_DEFAULT,
-                complexes_read.as_mut_ptr() as *mut libc::c_void,
-            )
-        };
-        assert!(double_status >= 0);
-        assert!(complex_status >= 0);
+        unsafe {
+            read_persisted(api, double_id, api.h5t_native_double, &mut doubles_read);
+            read_persisted(api, complex_id, api.h5t_complex, &mut complexes_read);
+        }
         assert_eq!(doubles_read, doubles);
         assert_eq!(complexes_read, complexes);
         let mut ints_read = [0; 4];
@@ -899,6 +870,7 @@ mod tests {
             }
             writer.close_dataset(dset_id).unwrap();
         }
+        writer.close().unwrap();
     }
 
     #[test]
@@ -907,43 +879,23 @@ mod tests {
         let Some(api) = hdf5_api_or_skip("HDF5 dataset extent validation test") else {
             return;
         };
-        let directory = Hdf5TestDirectory::new();
+        let directory = TestDirectory::new();
         let path = directory.0.join("dataset_extents.h5");
         let writer = Hdf5Writer::open_or_create(path.to_str().unwrap()).unwrap();
         let dims = [2, 2];
-        assert!(
-            writer
-                .create_dataset_2d(
-                    writer.file_id,
-                    "short_maxdims",
-                    api.h5t_native_int,
-                    &dims,
-                    &dims[..1]
-                )
-                .is_err()
-        );
-        assert!(
-            writer
-                .create_dataset_2d(
-                    writer.file_id,
-                    "long_maxdims",
-                    api.h5t_native_int,
-                    &dims[..1],
-                    &dims
-                )
-                .is_err()
-        );
-        assert!(
-            writer
-                .create_dataset_2d(
-                    writer.file_id,
-                    "excessive_rank",
-                    api.h5t_native_int,
-                    &[1; 33],
-                    &[1; 33]
-                )
-                .is_err()
-        );
+        for (name, shape, maxdims) in [
+            ("short_maxdims", &dims[..], &dims[..1]),
+            ("long_maxdims", &dims[..1], &dims[..]),
+            ("excessive_rank", &[1; 33][..], &[1; 33][..]),
+        ] {
+            assert_eq!(
+                writer
+                    .create_dataset_2d(writer.file_id, name, api.h5t_native_int, shape, maxdims)
+                    .unwrap_err(),
+                "Invalid dataspace dimension-array lengths"
+            );
+            assert!(!writer.dataset_exists(name).unwrap());
+        }
 
         let scalar_id = writer
             .create_dataset_2d(writer.file_id, "scalar", api.h5t_native_int, &[], &[])
@@ -1004,29 +956,55 @@ mod tests {
             &extent_backing[..1],
             &extent_backing[..3],
         ] {
-            assert!(writer.set_dataset_extent(dset_id, invalid_rank).is_err());
+            assert_eq!(
+                writer
+                    .set_dataset_extent(dset_id, invalid_rank)
+                    .unwrap_err(),
+                "Dataset resize dimensions have the wrong rank"
+            );
         }
         let mut persisted = [0; 4];
         writer.read_dataset_int(dset_id, &mut persisted).unwrap();
         assert_eq!(persisted, [11, 22, 33, 44]);
         writer.close_dataset(dset_id).unwrap();
 
-        let overflow_path = directory.0.join("overflow_output.h5");
+        writer.close().unwrap();
+        let output = directory.0.join("invalid_output.h5");
+        let lock = directory.0.join("invalid_output.lock");
         let original = b"Existing output must survive invalid dimensions";
-        std::fs::write(&overflow_path, original).unwrap();
-        assert!(
-            super::io::scan_write_point(
-                overflow_path.to_str().unwrap(),
-                "field",
-                &[Complex::new(1.0, 0.0)],
-                &[u64::MAX, u64::MAX, 1],
-                "z",
-                &[0.0],
-                None,
-            )
-            .is_err()
-        );
-        assert_eq!(std::fs::read(&overflow_path).unwrap(), original);
+        for preexisting in [false, true] {
+            if preexisting {
+                std::fs::write(&output, original).unwrap();
+            }
+            for (shape, reason) in [
+                (&[u64::MAX, u64::MAX, 1][..], "dimension product overflow"),
+                (&[2, 1][..], "y length 1 != product of dims"),
+                (&[1, 1][..], "last y dim 1 != z length 2"),
+            ] {
+                let z = if shape == [1, 1] {
+                    &[0.0, 0.5][..]
+                } else {
+                    &[0.0][..]
+                };
+                let err = super::io::scan_write_point(
+                    output.to_str().unwrap(),
+                    "field",
+                    &[Complex::new(1.0, 0.0)],
+                    shape,
+                    "z",
+                    z,
+                    Some(lock.to_str().unwrap()),
+                )
+                .unwrap_err();
+                assert!(err.contains(reason), "{err}");
+                assert!(!lock.exists());
+                if preexisting {
+                    assert_eq!(std::fs::read(&output).unwrap(), original);
+                } else {
+                    assert!(!output.exists());
+                }
+            }
+        }
     }
 
     #[test]
@@ -1035,7 +1013,7 @@ mod tests {
         let Some(api) = hdf5_api_or_skip("HDF5 queue extent validation test") else {
             return;
         };
-        let directory = Hdf5TestDirectory::new();
+        let directory = TestDirectory::new();
         let existing_states = [2, 3, 1, 0];
         for (name, dims, total_points) in [
             ("wrong_length.h5", &[4][..], 5),
@@ -1050,6 +1028,7 @@ mod tests {
                     .unwrap();
                 writer.write_dataset_int(dset_id, &existing_states).unwrap();
                 writer.close_dataset(dset_id).unwrap();
+                writer.close().unwrap();
             }
             let queue = ScanQueue::new(qfile, total_points);
             assert!(queue.checkout_next_index().is_err());
@@ -1066,6 +1045,7 @@ mod tests {
             let mut persisted = [0; 4];
             reader.read_dataset_int(dset_id, &mut persisted).unwrap();
             reader.close_dataset(dset_id).unwrap();
+            reader.close().unwrap();
             assert_eq!(persisted, existing_states);
         }
 
@@ -1083,6 +1063,7 @@ mod tests {
             assert_eq!(initialized, [0; 4]);
             writer.write_dataset_int(dset_id, &existing_states).unwrap();
             writer.close_dataset(dset_id).unwrap();
+            writer.close().unwrap();
         }
         let queue_ptr = unsafe { super::scans::init_scan_queue(c_path.as_ptr(), 4) };
         assert!(!queue_ptr.is_null(), "A matching queue must reopen");
@@ -1093,6 +1074,7 @@ mod tests {
             let mut persisted = [0; 4];
             reader.read_dataset_int(dset_id, &mut persisted).unwrap();
             reader.close_dataset(dset_id).unwrap();
+            reader.close().unwrap();
             assert_eq!(
                 persisted, existing_states,
                 "Reopening must preserve progress"
@@ -1133,7 +1115,7 @@ mod tests {
         let Some(api) = hdf5_api_or_skip("HDF5 ScanQueue flock test") else {
             return;
         };
-        let directory = Hdf5TestDirectory::new();
+        let directory = TestDirectory::new();
         let path = directory.0.join("test_queue.h5");
         let qfile = path.to_str().unwrap();
         // ScanQueue operates on an existing queue; its caller owns creation.
@@ -1144,6 +1126,7 @@ mod tests {
                 .unwrap();
             writer.write_dataset_int(dset_id, &[0; 4]).unwrap();
             writer.close_dataset(dset_id).unwrap();
+            writer.close().unwrap();
         }
         let queue = ScanQueue::new(qfile, 4);
 
@@ -1178,691 +1161,270 @@ mod tests {
                 reader.read_dataset_int(dset_id, qdata)
             })
             .unwrap();
+        reader.close().unwrap();
         assert_eq!(qdata, [2, 3, 2, 2]);
+        unsafe {
+            use super::scans::{
+                checkout_next_index, free_scan_queue, init_scan_queue, mark_completed,
+            };
+            let null = std::ptr::null_mut();
+            assert!(init_scan_queue(std::ptr::null(), 4).is_null());
+            assert_eq!(checkout_next_index(null), -1);
+            assert_eq!(mark_completed(null, 0, 1), -1);
+            free_scan_queue(null);
+        }
     }
 
     #[test]
     fn test_gpu_qdht_numerical_equivalence() {
-        if !cuda_available_or_skip("GPU QDHT test") {
+        let Some(_) = crate::cuda::test_gpu_context("GPU QDHT test") else {
             return;
-        }
-
-        let n_zeros = 64;
-        let radius = 10.0;
-        let qdht = Qdht::new(n_zeros, radius);
-
-        let n_grid = qdht.n_r;
-        let mut input = vec![Complex::new(0.0, 0.0); n_grid];
-        for i in 0..n_grid {
-            let r = qdht.r[i];
-            input[i] = Complex::new((-r * r).exp(), 0.0);
-        }
-
-        let mut gpu_output = vec![Complex::new(0.0, 0.0); n_grid];
-        qdht.transform(&input, &mut gpu_output);
-
-        let mut cpu_output = vec![Complex::new(0.0, 0.0); n_grid];
-        for i in 0..n_grid {
-            let mut sum_re = 0.0;
-            let mut sum_im = 0.0;
-            let row_offset = i * n_grid;
-            for j in 0..n_grid {
-                let t_val = qdht.t_matrix[row_offset + j];
-                let val = input[j];
-                sum_re += t_val * val.re;
-                sum_im += t_val * val.im;
-            }
-            cpu_output[i] = Complex::new(sum_re, sum_im);
-        }
-
-        for i in 0..n_grid {
-            assert!((gpu_output[i].re - cpu_output[i].re).abs() < 1e-12);
-            assert!((gpu_output[i].im - cpu_output[i].im).abs() < 1e-12);
-        }
-    }
-
-    #[test]
-    fn test_gpu_raman_numerical_equivalence() {
-        if !cuda_available_or_skip("GPU Raman test") {
-            return;
-        }
-
-        let osc = RamanOscillator {
-            omega: 1e12,
-            gamma: 2e11,
-            coupling: 0.1,
         };
+        let qdht = Qdht::new(64, 10.);
+        let input: Vec<_> = qdht
+            .r
+            .iter()
+            .map(|&r| Complex::new((-r * r).exp(), r.sin()))
+            .collect();
+        let mut output = vec![Complex::new(f64::NAN, f64::NAN); qdht.n_r];
+        qdht.transform(&input, &mut output);
+        check_projection(&qdht, &input, &output);
 
-        let dt = 1e-14;
-        let mut solver = TimeDomainRamanSolver::new(vec![osc], dt);
-
-        let mut intensity = vec![0.0; 100];
-        for i in 10..100 {
-            intensity[i] = 1e15;
-        }
-
-        let mut gpu_pol = vec![0.0; 100];
-        solver.solve(&intensity, &mut gpu_pol);
-
-        let mut cpu_pol = vec![0.0; 100];
-        let mut states = vec![(0.0, 0.0); solver.oscillators.len()];
-        cpu_pol[0] = 0.0;
-        for n in 0..99 {
-            let i_n = intensity[n];
-            let i_np1 = intensity[n + 1];
-            let mut total_q = 0.0;
-            for i in 0..solver.oscillators.len() {
-                let coeffs = &solver.gpu_step_coeffs[i];
-                let (q, dq) = states[i];
-                let q_new =
-                    coeffs.a11 * q + coeffs.a12 * dq + coeffs.b0_1 * i_n + coeffs.b1_1 * i_np1;
-                let dq_new =
-                    coeffs.a21 * q + coeffs.a22 * dq + coeffs.b0_2 * i_n + coeffs.b1_2 * i_np1;
-                states[i] = (q_new, dq_new);
-                total_q += q_new;
-            }
-            cpu_pol[n + 1] = total_q;
-        }
-
-        for i in 0..100 {
-            assert!((gpu_pol[i] - cpu_pol[i]).abs() < 1e-12);
+        // Read the actual cuBLAS destinations. An automatic Rayon fallback
+        // could otherwise pass for GPU execution.
+        let buffers = qdht.gpu_buffers.get().unwrap().as_ref().unwrap();
+        let mut re = vec![f64::NAN; qdht.n_r];
+        let mut im = re.clone();
+        buffers.d_output_re.copy_to_host(&mut re).unwrap();
+        buffers.d_output_im.copy_to_host(&mut im).unwrap();
+        for (i, &value) in output.iter().enumerate() {
+            assert_eq!(Complex::new(re[i], im[i]), value, "device output {i}");
         }
     }
 
-    /// Verify that the Zeisberger FFI trio (`init_zeisberger_neff` /
-    /// `free_zeisberger_neff` / `zeisberger_neff_vector`) produces results that
-    /// match a direct `ZeisbergerNeff::neff_one` call to within ~1e-13.
-    ///
-    /// Covers all four kind codes (0=HE, 1=EH, 2=TE, 3=TM) and all three loss
-    /// encodings (Val{true}, Val{false}, Number).
     #[test]
     fn test_zeisberger_neff_ffi() {
         use super::ffi::{free_zeisberger_neff, init_zeisberger_neff, zeisberger_neff_vector};
-        use num_complex::Complex;
-
-        // Physically realistic hollow-core fibre parameters
-        let radius = 150e-6_f64; // 150 µm core radius
-        let wallthickness = 550e-9_f64; // 550 nm strut thickness
-        let unm_he11 = 2.404_825_56_f64; // first zero of J0
-
-        // Sellmeier-like gas (He): nco ≈ 1 + tiny correction
-        let nco_re_val = 1.000_035_f64;
-        let nco_im_val = 0.0_f64;
-        // SiO2 glass cladding at ~800 nm: ncl ≈ 1.453
-        let ncl_re_val = 1.453_f64;
-        let ncl_im_val = 0.0_f64;
-
-        // Test grid: a few representative frequencies
-        let omegas: Vec<f64> = vec![2.0e15, 2.35e15, 2.7e15, 3.0e15];
-        let n = omegas.len();
-        let nco_re: Vec<f64> = vec![nco_re_val; n];
-        let nco_im: Vec<f64> = vec![nco_im_val; n];
-        let ncl_re: Vec<f64> = vec![ncl_re_val; n];
-        let ncl_im: Vec<f64> = vec![ncl_im_val; n];
-
-        // ── helper to run one (kind, loss_on, loss_scale) combination ──────────
-        let run_case = |kind: u32, loss_on: u32, loss_scale: f64, m_az: f64| {
-            let ptr = unsafe {
-                init_zeisberger_neff(unm_he11, m_az, kind, wallthickness, loss_on, loss_scale)
-            };
-            assert!(
-                !ptr.is_null(),
-                "init_zeisberger_neff returned null for kind={}",
-                kind
-            );
-
-            let mut re_out = vec![0.0_f64; n];
-            let mut im_out = vec![0.0_f64; n];
-            let ret = unsafe {
-                zeisberger_neff_vector(
-                    ptr as *const _,
-                    omegas.as_ptr(),
-                    nco_re.as_ptr(),
-                    nco_im.as_ptr(),
-                    ncl_re.as_ptr(),
-                    ncl_im.as_ptr(),
-                    radius,
-                    re_out.as_mut_ptr(),
-                    im_out.as_mut_ptr(),
-                    n,
-                )
-            };
-            assert_eq!(
-                ret, 0,
-                "zeisberger_neff_vector returned {} for kind={}",
-                ret, kind
-            );
-
-            // Compare FFI output against direct ZeisbergerNeff::neff_one
-            let handle = ZeisbergerNeff::new(
-                unm_he11,
-                m_az,
-                kind as u8,
-                wallthickness,
-                loss_on != 0,
-                loss_scale,
-            );
-            for i in 0..n {
-                let nco = Complex::new(nco_re[i], nco_im[i]);
-                let ncl = Complex::new(ncl_re[i], ncl_im[i]);
-                let ref_ne = handle.neff_one(omegas[i], nco, ncl, radius);
-                let diff_re = (re_out[i] - ref_ne.re).abs();
-                let diff_im = (im_out[i] - ref_ne.im).abs();
-                assert!(
-                    diff_re < 1e-13,
-                    "Re(neff) FFI vs direct mismatch at i={}: FFI={} ref={} diff={}",
-                    i,
-                    re_out[i],
-                    ref_ne.re,
-                    diff_re
-                );
-                assert!(
-                    diff_im < 1e-13,
-                    "Im(neff) FFI vs direct mismatch at i={}: FFI={} ref={} diff={}",
-                    i,
-                    im_out[i],
-                    ref_ne.im,
-                    diff_im
-                );
-            }
-
+        let radius = 150e-6;
+        let wall = 550e-9;
+        let frequencies = [2e15, 2.35e15, 2.7e15, 3e15];
+        let core = [1.000035, 1.000040, 1.000048, 1.00005];
+        let core_im = [0., 0., 2e-8, 1e-8];
+        let clad = [1.453, 1.454, 1.456, 1.459];
+        let clad_im = [0., 0., 1e-5, 3e-5];
+        let calculate = |kind: u32, root: f64, enabled: u32, scale: f64| {
+            let m = if kind < 2 { 1. } else { 0. };
+            let mut re = [f64::NAN; 4];
+            let mut im = re;
             unsafe {
-                free_zeisberger_neff(ptr);
+                let h = init_zeisberger_neff(root, m, kind, wall, enabled, scale);
+                assert!(!h.is_null());
+                let eval = |handle, out_re, out_im| {
+                    zeisberger_neff_vector(
+                        handle,
+                        frequencies.as_ptr(),
+                        core.as_ptr(),
+                        core_im.as_ptr(),
+                        clad.as_ptr(),
+                        clad_im.as_ptr(),
+                        radius,
+                        out_re,
+                        out_im,
+                        frequencies.len(),
+                    )
+                };
+                let codes = [
+                    eval(std::ptr::null(), re.as_mut_ptr(), im.as_mut_ptr()),
+                    eval(h, std::ptr::null_mut(), im.as_mut_ptr()),
+                    eval(h, re.as_mut_ptr(), std::ptr::null_mut()),
+                    eval(h, re.as_mut_ptr(), im.as_mut_ptr()),
+                ];
+                free_zeisberger_neff(h);
+                assert_eq!(codes, [-1, -1, -1, 0]);
             }
-        };
-
-        // ── HE11 (kind=0), all three loss modes ───────────────────────────────
-        run_case(0, 1, 1.0, 1.0); // Val{true}
-        run_case(0, 0, 0.0, 1.0); // Val{false}
-        run_case(0, 1, 0.5, 1.0); // Number(0.5)
-
-        // ── EH11 (kind=1) ─────────────────────────────────────────────────────
-        let unm_eh11 = 3.831_705_97_f64; // first zero of J1'
-        let run_eh = |loss_on: u32, loss_scale: f64| {
-            let ptr = unsafe {
-                init_zeisberger_neff(unm_eh11, 1.0, 1, wallthickness, loss_on, loss_scale)
-            };
-            assert!(!ptr.is_null());
-            let mut re_out = vec![0.0_f64; n];
-            let mut im_out = vec![0.0_f64; n];
-            let ret = unsafe {
-                zeisberger_neff_vector(
-                    ptr as *const _,
-                    omegas.as_ptr(),
-                    nco_re.as_ptr(),
-                    nco_im.as_ptr(),
-                    ncl_re.as_ptr(),
-                    ncl_im.as_ptr(),
+            let direct = ZeisbergerNeff::new(root, m, kind as u8, wall, enabled != 0, scale);
+            for i in 0..frequencies.len() {
+                let expected = direct.neff_one(
+                    frequencies[i],
+                    Complex::new(core[i], core_im[i]),
+                    Complex::new(clad[i], clad_im[i]),
                     radius,
-                    re_out.as_mut_ptr(),
-                    im_out.as_mut_ptr(),
-                    n,
-                )
-            };
-            assert_eq!(ret, 0);
-            let handle =
-                ZeisbergerNeff::new(unm_eh11, 1.0, 1, wallthickness, loss_on != 0, loss_scale);
-            for i in 0..n {
-                let nco = Complex::new(nco_re[i], nco_im[i]);
-                let ncl = Complex::new(ncl_re[i], ncl_im[i]);
-                let ref_ne = handle.neff_one(omegas[i], nco, ncl, radius);
-                assert!((re_out[i] - ref_ne.re).abs() < 1e-13);
-                assert!((im_out[i] - ref_ne.im).abs() < 1e-13);
+                );
+                assert!((re[i] - expected.re).abs() < 1e-13, "kind {kind}, real {i}");
+                assert!((im[i] - expected.im).abs() < 1e-20, "kind {kind}, imag {i}");
+                if enabled == 0 {
+                    assert_eq!(im[i], 0.);
+                }
             }
-            unsafe {
-                free_zeisberger_neff(ptr);
-            }
+            Complex::new(re[0], im[0])
         };
-        run_eh(1, 1.0);
-        run_eh(0, 0.0);
-
-        // ── TE01 (kind=2, m_az irrelevant) ────────────────────────────────────
-        let unm_te01 = 3.831_705_97_f64;
-        run_case(2, 1, 1.0, 0.0); // m_az=0 ok for TE/TM
-        run_case(2, 0, 0.0, 0.0);
-
-        // ── TM01 (kind=3) ─────────────────────────────────────────────────────
-        run_case(3, 1, 1.0, 0.0);
-        let _ = unm_te01; // silence unused warning
-
-        // ── Null-pointer guards ────────────────────────────────────────────────
-        let ptr = unsafe { init_zeisberger_neff(unm_he11, 1.0, 0, wallthickness, 1, 1.0) };
-        assert!(!ptr.is_null());
-
-        // null ptr → -1
-        let mut re_dummy = [0.0_f64; 1];
-        let mut im_dummy = [0.0_f64; 1];
-        let omega_dummy = [2.0e15_f64];
-        let nco_re_d = [1.0_f64];
-        let nco_im_d = [0.0_f64];
-        let ncl_re_d = [1.45_f64];
-        let ncl_im_d = [0.0_f64];
-        let ret_null = unsafe {
-            zeisberger_neff_vector(
-                std::ptr::null(),
-                omega_dummy.as_ptr(),
-                nco_re_d.as_ptr(),
-                nco_im_d.as_ptr(),
-                ncl_re_d.as_ptr(),
-                ncl_im_d.as_ptr(),
-                radius,
-                re_dummy.as_mut_ptr(),
-                im_dummy.as_mut_ptr(),
-                1,
-            )
-        };
-        assert_eq!(ret_null, -1, "null ptr should return -1");
-
-        unsafe {
-            free_zeisberger_neff(ptr);
+        // Amalthea.Antiresonant._neff at the first sample. The synthetic
+        // EH branch accepts the supplied root directly, as does Rust.
+        let j0 = 2.40482556;
+        let j1 = 3.83170597;
+        for (kind, root, index, loss) in [
+            (0, j0, 1.0000320933153133, 7.723904980074767e-11),
+            (1, j1, 1.0000276206120233, 3.124371817168593e-10),
+            (2, j1, 1.0000276615383985, 1.1451759565333586e-10),
+            (3, j1, 1.0000276527275624, 5.103567677803825e-10),
+        ] {
+            let full = calculate(kind, root, 1, 1.);
+            let half = calculate(kind, root, 1, 0.5);
+            let off = calculate(kind, root, 0, 0.);
+            assert!((full.re - index).abs() < 1e-13);
+            assert!((full.im / loss - 1.).abs() < 1e-12);
+            assert_eq!(half.im, 0.5 * full.im);
+            assert_eq!(full.re, off.re);
         }
-
-        // null free is a no-op (must not crash)
-        unsafe {
-            free_zeisberger_neff(std::ptr::null_mut());
-        }
+        let he = calculate(0, j1, 1, 1.);
+        let eh = calculate(1, j1, 1, 1.);
+        assert!(he.re - eh.re > 1e-13);
+        assert_eq!(he.im, eh.im);
+        unsafe { free_zeisberger_neff(std::ptr::null_mut()) };
     }
 
     #[test]
     fn test_marcatili_neff_ffi() {
-        use super::dispersion::MarcatiliNeff;
         use super::ffi::{free_marcatili_neff, init_marcatili_neff, marcatili_neff_vector};
-
-        // Physically realistic parameters for a hollow capillary
-        let unm_he11 = 2.404_825_56_f64; // first zero of J0
-        let radius = 150e-6_f64; // 150 µm core radius
-
-        // Precomputed nwg from SiO2 cladding at a few representative frequencies.
-        // nwg = (unm/(k*a))^2 * (1 − i*vn/(k*a))^2 (full model, HE11)
-        // For the test we just use plausible small complex values.
-        let n = 4_usize;
-        let nwg_re: Vec<f64> = vec![1.2e-5, 1.3e-5, 1.4e-5, 1.5e-5];
-        let nwg_im: Vec<f64> = vec![2.0e-9, 2.1e-9, 2.2e-9, 2.3e-9];
-
-        // Gas refractive index (He at 1 bar, nearly 1.0 at optical frequencies)
-        let nco_re: Vec<f64> = vec![1.000_035_f64; n];
-        let nco_im: Vec<f64> = vec![0.0_f64; n];
-
-        // ── helper: run FFI and compare with MarcatiliNeff::neff_vector directly ──
-        let run_case = |model: u32, loss_on: u32| {
-            let ptr =
-                unsafe { init_marcatili_neff(nwg_re.as_ptr(), nwg_im.as_ptr(), n, model, loss_on) };
-            assert!(
-                !ptr.is_null(),
-                "init_marcatili_neff returned null (model={}, loss_on={})",
-                model,
-                loss_on
-            );
-
-            let mut re_out = vec![0.0_f64; n];
-            let mut im_out = vec![0.0_f64; n];
-            let ret = unsafe {
-                marcatili_neff_vector(
-                    ptr as *const _,
-                    nco_re.as_ptr(),
-                    nco_im.as_ptr(),
-                    re_out.as_mut_ptr(),
-                    im_out.as_mut_ptr(),
-                    n,
-                )
-            };
-            assert_eq!(
-                ret, 0,
-                "marcatili_neff_vector returned {} (model={}, loss_on={})",
-                ret, model, loss_on
-            );
-
-            // Compare against direct in-process call
-            let handle =
-                MarcatiliNeff::new(nwg_re.clone(), nwg_im.clone(), model as u8, loss_on != 0);
-            let mut ref_re = vec![0.0_f64; n];
-            let mut ref_im = vec![0.0_f64; n];
-            handle.neff_vector(&nco_re, &nco_im, &mut ref_re, &mut ref_im);
-
-            for i in 0..n {
-                let diff_re = (re_out[i] - ref_re[i]).abs();
-                let diff_im = (im_out[i] - ref_im[i]).abs();
-                assert!(
-                    diff_re < 1e-15,
-                    "Re(neff) FFI vs direct at i={}: FFI={} ref={} diff={}",
-                    i,
-                    re_out[i],
-                    ref_re[i],
-                    diff_re
-                );
-                assert!(
-                    diff_im < 1e-15,
-                    "Im(neff) FFI vs direct at i={}: FFI={} ref={} diff={}",
-                    i,
-                    im_out[i],
-                    ref_im[i],
-                    diff_im
-                );
+        use std::ptr::{null, null_mut};
+        let nwg_re = [1.2e-5, 1.3e-5, 1.4e-5, 1.5e-5];
+        let nwg_im = [2.0e-9, 2.1e-9, 2.2e-9, 2.3e-9];
+        let nco_re = [1.000035, 1.000038, 1.000043, 1.000051];
+        let nco_im = [0., 0., 7e-9, 1e-8];
+        let n = nwg_re.len();
+        let init = |x, y, len, model, loss| unsafe { init_marcatili_neff(x, y, len, model, loss) };
+        let x = nwg_re.as_ptr();
+        let y = nwg_im.as_ptr();
+        assert!(init(null(), y, n, 0, 1).is_null());
+        assert!(init(x, null(), n, 0, 1).is_null());
+        assert!(init(x, y, 0, 0, 1).is_null());
+        unsafe { free_marcatili_neff(null_mut()) };
+        for model in [0, 1] {
+            let mut full = [Complex::new(0., 0.); 4];
+            for loss in [1, 0] {
+                let h = init(x, y, n, model, loss);
+                assert!(!h.is_null());
+                let mut re = [f64::NAN; 4];
+                let mut im = re;
+                unsafe {
+                    let eval = |handle, a, b| {
+                        marcatili_neff_vector(handle, nco_re.as_ptr(), nco_im.as_ptr(), a, b, n)
+                    };
+                    let codes = [
+                        eval(null(), re.as_mut_ptr(), im.as_mut_ptr()),
+                        eval(h, null_mut(), im.as_mut_ptr()),
+                        eval(h, re.as_mut_ptr(), null_mut()),
+                        eval(h, re.as_mut_ptr(), im.as_mut_ptr()),
+                    ];
+                    free_marcatili_neff(h);
+                    assert_eq!(codes, [-1, -1, -1, 0]);
+                }
+                for i in 0..n {
+                    if loss == 0 {
+                        assert_eq!(im[i], 0.);
+                        assert_eq!(re[i], full[i].re);
+                        continue;
+                    }
+                    let core = Complex::new(nco_re[i], nco_im[i]);
+                    let guide = Complex::new(nwg_re[i], nwg_im[i]);
+                    let value = Complex::new(re[i], im[i]);
+                    // Check the equation for the supplied waveguide term.
+                    // The sign convention used to construct it is separate.
+                    let residual = if model == 0 {
+                        value * value + guide - core * core
+                    } else {
+                        value + guide - (core * core + 1.) / 2.
+                    };
+                    assert!(re[i] > 0. && im[i].abs() > 1e-11);
+                    assert!(
+                        residual.norm() < 1e-15,
+                        "model {model}, sample {i}: {residual}"
+                    );
+                    full[i] = value;
+                }
             }
-
-            unsafe {
-                free_marcatili_neff(ptr);
-            }
-        };
-
-        // :full model (0), loss_on=1 (Val{true})
-        run_case(0, 1);
-        // :full model (0), loss_on=0 (Val{false}) — Im(neff) must be zero
-        run_case(0, 0);
-        // :reduced model (1), loss_on=1
-        run_case(1, 1);
-        // :reduced model (1), loss_on=0
-        run_case(1, 0);
-
-        // loss_on=0 must zero out imaginary part
-        let ptr = unsafe { init_marcatili_neff(nwg_re.as_ptr(), nwg_im.as_ptr(), n, 0, 0) };
-        assert!(!ptr.is_null());
-        let mut re_out = vec![0.0_f64; n];
-        let mut im_out = vec![0.0_f64; n];
-        let ret = unsafe {
-            marcatili_neff_vector(
-                ptr as *const _,
-                nco_re.as_ptr(),
-                nco_im.as_ptr(),
-                re_out.as_mut_ptr(),
-                im_out.as_mut_ptr(),
-                n,
-            )
-        };
-        assert_eq!(ret, 0);
-        for i in 0..n {
-            assert_eq!(
-                im_out[i], 0.0,
-                "Im(neff) must be 0 when loss_on=0 at i={}",
-                i
-            );
         }
-        unsafe {
-            free_marcatili_neff(ptr);
-        }
-
-        // null-pointer guard: init with null nwg → null return
-        let null_ptr = unsafe { init_marcatili_neff(std::ptr::null(), nwg_im.as_ptr(), n, 0, 1) };
-        assert!(null_ptr.is_null(), "init with null nwg_re must return null");
-
-        // n=0 → null
-        let zero_ptr = unsafe { init_marcatili_neff(nwg_re.as_ptr(), nwg_im.as_ptr(), 0, 0, 1) };
-        assert!(zero_ptr.is_null(), "init with n=0 must return null");
-
-        // null ptr to vector → -1
-        let mut re_d = [0.0_f64; 1];
-        let mut im_d = [0.0_f64; 1];
-        let nc_r = [1.0_f64];
-        let nc_i = [0.0_f64];
-        let ret_null = unsafe {
-            marcatili_neff_vector(
-                std::ptr::null(),
-                nc_r.as_ptr(),
-                nc_i.as_ptr(),
-                re_d.as_mut_ptr(),
-                im_d.as_mut_ptr(),
-                1,
-            )
-        };
-        assert_eq!(ret_null, -1, "null handle ptr should return -1");
-
-        // free(null) is a no-op (must not crash)
-        unsafe {
-            free_marcatili_neff(std::ptr::null_mut());
-        }
-
-        let _ = (unm_he11, radius); // suppress unused-variable warnings
     }
 
-    /// Verify the QDHT FFI batch-transform functions against a direct reference implementation.
-    ///
-    /// Uses a small arbitrary symmetric matrix as T (not a true QDHT matrix, but sufficient
-    /// to exercise all code paths).  Checks: real mul!, real ldiv!, complex mul!, complex ldiv!,
-    /// null-pointer guards, n_r mismatch guard, and that free(null) is a no-op.
     #[test]
     fn test_qdht_ffi() {
         use super::ffi::{
             free_qdht_ffi, init_qdht_ffi, qdht_ffi_ldiv_cplx, qdht_ffi_ldiv_real,
             qdht_ffi_mul_cplx, qdht_ffi_mul_real, qdht_ffi_set_blas_mode,
+            qdht_ffi_set_deterministic,
         };
-
-        let n_r = 8_usize;
-        let n_time = 16_usize;
-
-        // Build a symmetric n_r×n_r test matrix (col-major Julia layout: T[r,s] at r + n_r*s)
-        let mut t_col = vec![0.0f64; n_r * n_r];
-        for r in 0..n_r {
-            for s in 0..n_r {
-                let val = 1.0 / (1.0 + ((r as f64) - (s as f64)).powi(2));
-                t_col[r + n_r * s] = val;
-            }
-        }
-
-        let scale_fwd = 2.5_f64;
-        let scale_inv = 1.0 / scale_fwd;
-
-        // ── initialise handle ──────────────────────────────────────────────────
-        let ptr = unsafe { init_qdht_ffi(t_col.as_ptr(), n_r, scale_fwd, scale_inv, n_time) };
-        assert!(!ptr.is_null(), "init_qdht_ffi returned null");
-        assert_eq!(unsafe { qdht_ffi_set_blas_mode(ptr, 0) }, 0);
-        assert_eq!(unsafe { qdht_ffi_set_blas_mode(ptr, 1) }, 0);
-        assert_eq!(unsafe { qdht_ffi_set_blas_mode(ptr, 2) }, 0);
-        assert_eq!(unsafe { qdht_ffi_set_blas_mode(ptr, -1) }, -1);
-        assert_eq!(unsafe { qdht_ffi_set_blas_mode(ptr, 3) }, -1);
-        assert_eq!(
-            unsafe { qdht_ffi_set_blas_mode(std::ptr::null_mut(), 1) },
-            -1
-        );
-
-        // ── reference: B[t,r] = scale × Σ_s T[r,s] × A[t,s] ─────────────────
-        // T[r,s] = t_col[r + n_r*s]  (Julia col-major)
-        // data layout: col-major (n_time, n_r): data[t + n_time*r]
-        let compute_ref_real = |data: &[f64], scale: f64| -> Vec<f64> {
-            let mut out = vec![0.0f64; n_time * n_r];
-            for r in 0..n_r {
-                for t in 0..n_time {
-                    let mut sum = 0.0;
-                    for s in 0..n_r {
-                        sum += t_col[r + n_r * s] * data[t + n_time * s];
-                    }
-                    out[t + n_time * r] = scale * sum;
-                }
-            }
-            out
-        };
-
-        // ── real mul! ─────────────────────────────────────────────────────────
-        let mut data_real: Vec<f64> = (0..n_time * n_r).map(|i| (i as f64).sin()).collect();
-        let ref_fwd = compute_ref_real(&data_real, scale_fwd);
-        let ret = unsafe { qdht_ffi_mul_real(ptr, data_real.as_mut_ptr(), n_time, n_r) };
-        assert_eq!(ret, 0, "qdht_ffi_mul_real returned {}", ret);
-        for (i, (&got, &exp)) in data_real.iter().zip(ref_fwd.iter()).enumerate() {
-            let diff = (got - exp).abs();
-            assert!(
-                diff < 1e-14,
-                "mul_real mismatch at i={}: got={} exp={} diff={}",
-                i,
-                got,
-                exp,
-                diff
-            );
-        }
-
-        // ── real ldiv! ────────────────────────────────────────────────────────
-        let data_orig: Vec<f64> = (0..n_time * n_r).map(|i| (i as f64).cos()).collect();
-        let ref_inv = compute_ref_real(&data_orig, scale_inv);
-        let mut data_inv = data_orig.clone();
-        let ret2 = unsafe { qdht_ffi_ldiv_real(ptr, data_inv.as_mut_ptr(), n_time, n_r) };
-        assert_eq!(ret2, 0, "qdht_ffi_ldiv_real returned {}", ret2);
-        for (i, (&got, &exp)) in data_inv.iter().zip(ref_inv.iter()).enumerate() {
-            let diff = (got - exp).abs();
-            assert!(
-                diff < 1e-14,
-                "ldiv_real mismatch at i={}: got={} exp={} diff={}",
-                i,
-                got,
-                exp,
-                diff
-            );
-        }
-
-        // ── complex mul! ─────────────────────────────────────────────────────
-        // Interleaved layout: data[2*t + 2*n_time*r] = Re, data[2*t+1 + ...] = Im
-        let mut data_cplx: Vec<f64> = (0..2 * n_time * n_r).map(|i| (i as f64) * 0.1).collect();
-
-        // Reference for complex mul! (same T, applied to re and im separately)
-        let mut ref_cre = vec![0.0f64; n_time * n_r];
-        let mut ref_cim = vec![0.0f64; n_time * n_r];
-        for r in 0..n_r {
-            for t in 0..n_time {
-                let mut sr = 0.0f64;
-                let mut si = 0.0f64;
-                for s in 0..n_r {
-                    let tv = t_col[r + n_r * s];
-                    sr += tv * data_cplx[2 * t + 2 * n_time * s];
-                    si += tv * data_cplx[2 * t + 1 + 2 * n_time * s];
-                }
-                ref_cre[t + n_time * r] = scale_fwd * sr;
-                ref_cim[t + n_time * r] = scale_fwd * si;
-            }
-        }
-
-        let ret3 = unsafe { qdht_ffi_mul_cplx(ptr, data_cplx.as_mut_ptr(), n_time, n_r) };
-        assert_eq!(ret3, 0, "qdht_ffi_mul_cplx returned {}", ret3);
-        for r in 0..n_r {
-            for t in 0..n_time {
-                let got_re = data_cplx[2 * t + 2 * n_time * r];
-                let got_im = data_cplx[2 * t + 1 + 2 * n_time * r];
-                let exp_re = ref_cre[t + n_time * r];
-                let exp_im = ref_cim[t + n_time * r];
-                assert!(
-                    (got_re - exp_re).abs() < 1e-14,
-                    "cplx mul! Re mismatch t={} r={}: got={} exp={}",
-                    t,
-                    r,
-                    got_re,
-                    exp_re
-                );
-                assert!(
-                    (got_im - exp_im).abs() < 1e-14,
-                    "cplx mul! Im mismatch t={} r={}: got={} exp={}",
-                    t,
-                    r,
-                    got_im,
-                    exp_im
-                );
-            }
-        }
-
-        // ── complex ldiv! ────────────────────────────────────────────────────
-        let data_cplx_orig = data_cplx.clone(); // already transformed by mul_cplx
-        let mut data_cplx2: Vec<f64> = (0..2 * n_time * n_r).map(|i| (i as f64) * 0.05).collect();
-        let ret4 = unsafe { qdht_ffi_ldiv_cplx(ptr, data_cplx2.as_mut_ptr(), n_time, n_r) };
-        assert_eq!(ret4, 0, "qdht_ffi_ldiv_cplx returned {}", ret4);
-        // Verify ldiv uses scale_inv (not scale_fwd): check against reference with scale_inv
-        let mut ref_cre_inv = vec![0.0f64; n_time * n_r];
-        let mut ref_cim_inv = vec![0.0f64; n_time * n_r];
-        let data_cplx2_orig: Vec<f64> = (0..2 * n_time * n_r).map(|i| (i as f64) * 0.05).collect();
-        for r in 0..n_r {
-            for t in 0..n_time {
-                let mut sr = 0.0f64;
-                let mut si = 0.0f64;
-                for s in 0..n_r {
-                    let tv = t_col[r + n_r * s];
-                    sr += tv * data_cplx2_orig[2 * t + 2 * n_time * s];
-                    si += tv * data_cplx2_orig[2 * t + 1 + 2 * n_time * s];
-                }
-                ref_cre_inv[t + n_time * r] = scale_inv * sr;
-                ref_cim_inv[t + n_time * r] = scale_inv * si;
-            }
-        }
-        for r in 0..n_r {
-            for t in 0..n_time {
-                let got_re = data_cplx2[2 * t + 2 * n_time * r];
-                let got_im = data_cplx2[2 * t + 1 + 2 * n_time * r];
-                let exp_re = ref_cre_inv[t + n_time * r];
-                let exp_im = ref_cim_inv[t + n_time * r];
-                assert!(
-                    (got_re - exp_re).abs() < 1e-14,
-                    "cplx ldiv! Re mismatch t={} r={}: got={} exp={}",
-                    t,
-                    r,
-                    got_re,
-                    exp_re
-                );
-                assert!(
-                    (got_im - exp_im).abs() < 1e-14,
-                    "cplx ldiv! Im mismatch t={} r={}: got={} exp={}",
-                    t,
-                    r,
-                    got_im,
-                    exp_im
-                );
-            }
-        }
-
-        // ── null-pointer guards ───────────────────────────────────────────────
-        let mut dummy = vec![0.0f64; n_time * n_r];
-        let ret_n1 =
-            unsafe { qdht_ffi_mul_real(std::ptr::null_mut(), dummy.as_mut_ptr(), n_time, n_r) };
-        assert_eq!(ret_n1, -1, "null ptr must return -1");
-        let ret_n2 = unsafe { qdht_ffi_mul_real(ptr, std::ptr::null_mut(), n_time, n_r) };
-        assert_eq!(ret_n2, -1, "null data must return -1");
-        let ret_n3 =
-            unsafe { qdht_ffi_ldiv_real(std::ptr::null_mut(), dummy.as_mut_ptr(), n_time, n_r) };
-        assert_eq!(ret_n3, -1);
-        let ret_n4 =
-            unsafe { qdht_ffi_mul_cplx(std::ptr::null_mut(), dummy.as_mut_ptr(), n_time, n_r) };
-        assert_eq!(ret_n4, -1);
-        let ret_n5 = unsafe { qdht_ffi_ldiv_cplx(ptr, std::ptr::null_mut(), n_time, n_r) };
-        assert_eq!(ret_n5, -1);
-
-        // ── n_r mismatch → -1 ────────────────────────────────────────────────
-        let ret_mm = unsafe { qdht_ffi_mul_real(ptr, dummy.as_mut_ptr(), n_time, n_r + 1) };
-        assert_eq!(ret_mm, -1, "n_r mismatch must return -1");
-
-        // ── init guards ──────────────────────────────────────────────────────
-        let null_ptr =
-            unsafe { init_qdht_ffi(std::ptr::null(), n_r, scale_fwd, scale_inv, n_time) };
-        assert!(null_ptr.is_null(), "null t_matrix must return null");
-        let zero_ptr = unsafe { init_qdht_ffi(t_col.as_ptr(), 0, scale_fwd, scale_inv, n_time) };
-        assert!(zero_ptr.is_null(), "n_r=0 must return null");
-
-        // ── free(null) is a no-op ─────────────────────────────────────────────
+        use std::ptr::{null, null_mut};
+        const R: usize = 8;
+        let forward = 2.5;
+        let inverse = 1. / forward;
+        // Julia supplies column-major data. A symmetric matrix would
+        // conceal a transposed coefficient read in any of the four paths.
+        let coeff = |r: usize, s: usize| (1. + r as f64 - 0.25 * s as f64) / 32.;
+        let matrix: Vec<_> = (0..R * R).map(|i| coeff(i % R, i / R)).collect();
+        let init = |ptr, n| unsafe { init_qdht_ffi(ptr, n, forward, inverse, 2) };
+        assert!(init(null(), R).is_null());
+        assert!(init(matrix.as_ptr(), 0).is_null());
+        let handle = init(matrix.as_ptr(), R);
+        assert!(!handle.is_null());
         unsafe {
-            free_qdht_ffi(std::ptr::null_mut());
+            assert_eq!(qdht_ffi_set_blas_mode(null_mut(), 1), -1);
+            assert_eq!(qdht_ffi_set_deterministic(null_mut(), 1), -1);
+            for invalid in [-1, 3] {
+                assert_eq!(qdht_ffi_set_blas_mode(handle, invalid), -1);
+            }
         }
-
+        // Request each policy, including a deterministic override, and
+        // grow then reuse the same scratch allocation at a smaller size.
+        for (mode, deterministic, times) in [(0, 0, 16), (1, 0, 65), (2, 0, 16), (2, 1, 3)] {
+            assert_eq!(unsafe { qdht_ffi_set_blas_mode(handle, mode) }, 0);
+            assert_eq!(
+                unsafe { qdht_ffi_set_deterministic(handle, deterministic) },
+                0
+            );
+            for (apply, width, scale) in [
+                (
+                    qdht_ffi_mul_real as unsafe extern "C" fn(_, _, _, _) -> _,
+                    1,
+                    forward,
+                ),
+                (qdht_ffi_ldiv_real, 1, inverse),
+                (qdht_ffi_mul_cplx, 2, forward),
+                (qdht_ffi_ldiv_cplx, 2, inverse),
+            ] {
+                let initial: Vec<_> = (0..width * times * (R + 1))
+                    .map(|i| {
+                        if i % width == 0 {
+                            (i as f64).sin()
+                        } else {
+                            (0.3 * i as f64).cos()
+                        }
+                    })
+                    .collect();
+                let mut data = initial.clone();
+                unsafe {
+                    assert_eq!(apply(null_mut(), data.as_mut_ptr(), times, R), -1);
+                    assert_eq!(apply(handle, null_mut(), times, R), -1);
+                    assert_eq!(apply(handle, data.as_mut_ptr(), times, R + 1), -1);
+                    assert_eq!(data, initial);
+                    assert_eq!(apply(handle, data.as_mut_ptr(), times, R), 0);
+                }
+                let stride = width * times;
+                for (i, value) in data[..stride * R].iter().enumerate() {
+                    let expected = scale
+                        * (0..R)
+                            .map(|s| coeff(i / stride, s) * initial[i % stride + s * stride])
+                            .sum::<f64>();
+                    assert!(
+                        (value - expected).abs() < 1e-14,
+                        "mode={mode} width={width} scale={scale} sample={i}"
+                    );
+                }
+                assert_eq!(data[stride * R..], initial[stride * R..]);
+            }
+        }
         unsafe {
-            free_qdht_ffi(ptr);
-        }
-        let _ = data_cplx_orig; // suppress unused warning
-    }
-
-    #[test]
-    fn test_gpu_ionization_numerical_equivalence() {
-        if !cuda_available_or_skip("GPU ionization test") {
-            return;
-        }
-
-        let e_min = 1.0e8;
-        let e_max = 5.0e9;
-        let n_points = 128;
-        let rate_fn = |e: f64| 1.2 * (e / 1.0e9).exp();
-
-        let ppt = PptIonizationRate::new(e_min, e_max, n_points, rate_fn);
-
-        let mut fields = vec![0.0; 100];
-        for i in 0..100 {
-            fields[i] = e_min + (i as f64) * (e_max - e_min) / 101.0;
-        }
-
-        let mut gpu_rates = vec![0.0; 100];
-        ppt.rate_vector(&fields, &mut gpu_rates).unwrap();
-
-        for i in 0..100 {
-            let cpu_rate = ppt.rate(fields[i]).unwrap();
-            assert!((gpu_rates[i] - cpu_rate).abs() / cpu_rate < 1e-12);
+            free_qdht_ffi(handle);
+            free_qdht_ffi(null_mut());
         }
     }
 }

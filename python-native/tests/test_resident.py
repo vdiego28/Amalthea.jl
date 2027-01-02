@@ -1,12 +1,16 @@
 """Resident lifecycle and complete-path checks, independent of its implementation."""
-import copy
+from functools import partial
 
 import numpy as np
 import pytest
 
+from _checks import check_scalar_backend, gnlse_inputs, relative
+from _resident import check_adaptive, check_config, run
 from amalthea_native import _native, prop_gnlse, solve_precon
 from amalthea_native.gnlse import _Gnlse
-from test_gnlse import BASE, BETAS, relative
+
+BASE, BETAS = gnlse_inputs()
+native_run = partial(run, _native.solve_envelope)
 
 
 def setup(windows=False):
@@ -25,22 +29,19 @@ def setup(windows=False):
     return initial, linop, config, rhs, window
 
 
-def native_run(initial, linop, config, positions, *, fifth=True, dt=.01,
-               min_dt=1e-14, max_dt=.1, rtol=1e-10, max_attempts=10000, repeat_limit=10):
-    samples, accepted, rejected, endpoints = _native.solve_envelope(
-        linop.tolist(), initial.tolist(), config, list(positions), dt, rtol, 1e-12,
-        .9, min_dt, max_dt, fifth, max_attempts, repeat_limit)
-    return np.array(samples).T, accepted, rejected, np.array(endpoints)
-
-
 @pytest.mark.parametrize('fifth',[False,True])
 @pytest.mark.parametrize('dt',[.001,.2])
 def test_resident_initial_step_outside_subsequent_bounds(fifth,dt):
-    initial,linop,config,rhs,window=setup()
+    initial,linop,config,rhs,_=setup()
     options=dict(dt=dt,min_dt=.01,max_dt=.01,rtol=1e-9)
     expected=solve_precon(rhs,linop,initial,.25,**options,atol=1e-12,saveN=21,locextrap=fifth)
     actual,accepted,rejected,positions=native_run(initial,linop,config,expected.z,**options,fifth=fifth)
     assert relative(actual,expected.field)<1e-13
+    if dt < .01:
+        assert rejected == 0 and positions[0] == dt
+    else:
+        assert rejected == 1 and positions[0] == .01
+    np.testing.assert_allclose(np.diff(positions), .01, rtol=1e-13, atol=0)
     np.testing.assert_allclose(positions,expected.metadata['accepted_positions'],rtol=1e-12,atol=1e-14)
     assert accepted==expected.metadata['accepted_steps'] and rejected==expected.metadata['rejected_steps']
 
@@ -69,19 +70,7 @@ def test_native_rejection_retry_restart_and_stopping(fifth):
     initial, linop, config, rhs, window = setup()
     expected = solve_precon(rhs, linop, initial, .3, dt=.3, max_dt=.3, saveN=19,
                             rtol=1e-10, atol=1e-12, locextrap=fifth, step_filter=window)
-    actual, accepted, rejected, endpoints = native_run(initial, linop, config, expected.z,
-        fifth=fifth, dt=.3, max_dt=.3)
-    error = relative(actual, expected.field)
-    print(f'resident adaptive fifth={fifth}: {error:.3e}, rejected={rejected}')
-    assert error < 1e-6 and rejected > 0 and accepted > 2
-    # At least one additional accepted endpoint beyond the last requested output.
-    assert endpoints[-1] > expected.z[-1]
-    restarted = native_run(actual[:, 9], linop, config, expected.z[9:], fifth=fifth)[0]
-    assert relative(restarted, actual[:, 9:]) < 1e-6
-    with pytest.raises(RuntimeError, match='maximum step attempts'):
-        native_run(initial, linop, config, [0, 1], max_attempts=1)
-    with pytest.raises(RuntimeError, match='repetition limit'):
-        native_run(initial, linop, config, [0, 1], dt=1., max_dt=1., repeat_limit=0)
+    check_adaptive(native_run, initial, linop, config, expected, fifth)
 
 
 @pytest.mark.parametrize('fifth,min_ratio', [(False, 20), (True, 35)])
@@ -98,8 +87,12 @@ def test_native_dense_convergence_against_analytic(fifth, min_ratio):
         reference = initial[:,None]*np.exp(a*positions+1j*(b*positions+
                           abs(amplitude)**2*np.expm1(2*a*positions)/(2*a)))
         errors.append(relative(actual, reference))
+        linear = initial[:, None] * np.exp((a + 1j*b) * positions)
+        assert relative(linear, reference) > 1e-3
     ratios = np.array(errors[:-1])/errors[1:]
     print(f'resident analytic dense fifth={fifth}: errors={errors}, ratios={ratios}')
+    assert errors[0] > errors[1] > errors[2] > 0
+    assert errors[-1] < (1e-9 if fifth else 2e-8)
     assert np.all(ratios > min_ratio)
 
 
@@ -112,26 +105,10 @@ def test_native_backend_selection_and_no_python_stages(monkeypatch):
     for backend in ['native', 'auto']:
         for _ in range(3):
             actual = prop_gnlse(.01, .03, BETAS, **BASE, backend=backend)
-            assert actual.metadata['backend'] == 'native'
-            assert actual.metadata['stepper'] == 'rust-resident'
-            assert actual.metadata['rhs'] == 'rust'
-            assert actual.metadata['fft'] == 'rustfft/realfft'
+            check_scalar_backend(actual, 'native', requested=backend)
             assert relative(actual.field, expected.field) < 1e-6
 
 
 def test_native_private_config_validation_and_ownership():
     initial, linop, config, _, _ = setup()
-    preserved = copy.deepcopy(config)
-    for index, value in [(0,[1j]), (1,[1.]), (2,[1.]), (3,[1.]),
-                         (4,float('nan')), (5,0.), (6,[1.]*7)]:
-        bad = list(config); bad[index] = value
-        with pytest.raises(ValueError):
-            native_run(initial, linop, tuple(bad), [0, .1])
-    for value in [np.full(8, np.nan), np.ones(7)]:
-        with pytest.raises(ValueError):
-            native_run(value, linop, config, [0, .1])
-    for controls in [dict(dt=0),dict(min_dt=.2,max_dt=.1),dict(rtol=float('nan'))]:
-        with pytest.raises(ValueError):
-            native_run(initial, linop, config, [0, .1], **controls)
-    actual = native_run(initial, linop, config, [0, .1])[0]
-    assert config == preserved and np.all(np.isfinite(actual))
+    check_config(native_run, initial, linop, config)

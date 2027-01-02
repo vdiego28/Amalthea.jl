@@ -1,14 +1,12 @@
 """Carrier resident lifecycle, including independently solvable cubic dynamics."""
-import copy
+from functools import partial
 
 import numpy as np
 import pytest
 
+from _checks import relative
+from _resident import check_adaptive, check_config, run
 from amalthea_native import _native, solve_precon
-
-
-def relative(a,b):
-    return np.linalg.norm(a-b)/max(np.linalg.norm(b),1e-300)
 
 
 def setup(windows=False):
@@ -24,12 +22,7 @@ def setup(windows=False):
     return initial,linop,config,rhs,window
 
 
-def native_run(initial,linop,config,positions,*,fifth=True,dt=.01,min_dt=1e-14,
-               max_dt=.1,rtol=1e-10,max_attempts=10000,repeat_limit=10):
-    samples,accepted,rejected,endpoints=_native.solve_real(
-        linop.tolist(),initial.tolist(),config,list(positions),dt,rtol,1e-12,
-        .9,min_dt,max_dt,fifth,max_attempts,repeat_limit)
-    return np.array(samples).T,accepted,rejected,np.array(endpoints)
+native_run = partial(run, _native.solve_real)
 
 
 @pytest.mark.parametrize('fifth',[False,True])
@@ -55,18 +48,7 @@ def test_real_resident_rejection_restart_stopping(fifth):
     initial,linop,config,rhs,window=setup()
     expected=solve_precon(rhs,linop,initial,.3,dt=.3,max_dt=.3,saveN=19,
                          rtol=1e-10,atol=1e-12,locextrap=fifth,step_filter=window)
-    actual,accepted,rejected,endpoints=native_run(initial,linop,config,expected.z,
-                                                fifth=fifth,dt=.3,max_dt=.3)
-    error=relative(actual,expected.field)
-    print('carrier adaptive',fifth,error,'rejected',rejected)
-    assert error<1e-6 and rejected>0 and accepted>2
-    assert endpoints[-1]>expected.z[-1]
-    restarted=native_run(actual[:,9],linop,config,expected.z[9:],fifth=fifth)[0]
-    assert relative(restarted,actual[:,9:])<1e-6
-    with pytest.raises(RuntimeError,match='maximum step attempts'):
-        native_run(initial,linop,config,[0,1],max_attempts=1)
-    with pytest.raises(RuntimeError,match='repetition limit'):
-        native_run(initial,linop,config,[0,1],dt=1.,max_dt=1.,repeat_limit=0)
+    check_adaptive(native_run, initial, linop, config, expected, fifth)
 
 
 @pytest.mark.parametrize('fifth,min_ratio',[(False,20),(True,35)])
@@ -83,20 +65,11 @@ def test_real_resident_analytic_dense(fifth,min_ratio):
         assert relative(reference,initial[:,None]*np.exp(a*positions))>1e-3
     ratios=np.array(errors[:-1])/errors[1:]
     print('carrier analytic dense',fifth,'errors',errors,'ratios',ratios)
-    assert np.all(ratios>min_ratio)
+    assert errors[0] > errors[1] > errors[2] > 0
+    assert errors[-1] < (1e-10 if fifth else 3e-9)
+    assert np.all(ratios > min_ratio)
 
 
 def test_real_resident_invalid_configs_and_ownership():
     initial,linop,config,_,_=setup()
-    preserved=copy.deepcopy(config)
-    for index,value in [(0,[1j]),(1,[1.]),(1,[1.]*17),(2,[1.]),(2,[1.]*15),
-                        (3,[1.]),(4,float('nan')),(5,0.),(6,[1.]*15)]:
-        bad=list(config);bad[index]=value
-        with pytest.raises(ValueError): native_run(initial,linop,tuple(bad),[0,.1])
-    for value in [np.full(9,np.nan),np.ones(8)]:
-        with pytest.raises(ValueError): native_run(value,linop,config,[0,.1])
-    for controls in [dict(dt=0),dict(min_dt=.2,max_dt=.1),dict(rtol=float('nan'))]:
-        with pytest.raises(ValueError): native_run(initial,linop,config,[0,.1],**controls)
-    for _ in range(4):
-        assert np.all(np.isfinite(native_run(initial,linop,config,[0,.1])[0]))
-    assert config==preserved
+    check_config(native_run, initial, linop, config, extra=[(1, [1.] * 17), (2, [1.] * 15)])

@@ -6,27 +6,51 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
-import math
 import os
 import pathlib
-import struct
 import subprocess
+
+from audit_checks import WORK, check_sample, relative_error, sample_field
 
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 
 
-def read_field(path: pathlib.Path) -> list[complex]:
-    raw = path.read_bytes()
-    values = struct.unpack(f"={len(raw) // 8}d", raw)
-    return [complex(values[i], values[i + 1]) for i in range(0, len(values), 2)]
+# Kerr projection for a first-mode launch, divided by the first column.
+# See README.md for the radial integral and independent quadrature checks.
+PROJECTION_RATIOS = {
+    "modal_real_scalar": (
+        1.0, 0.47854228941890203, 0.022134603556455065, -0.0023723438196181627,
+        0.0005840989255763611, -0.0002025334946029737, 8.571432655012528e-05, -4.143832060280274e-05,
+    ),
+    "modal_real_general_modes": (
+        1.0, 0.1607441195895528, -0.30116987653796845, -0.019648056133470336,
+        0.0032483208651704794, -0.0010148540517176223, 0.00041388021386637734, -0.00019743720804553955,
+    ),
+}
 
 
-def relative_error(actual: list[complex], expected: list[complex]) -> float:
-    numerator = math.sqrt(sum(abs(a - b) ** 2 for a, b in zip(actual, expected)))
-    denominator = math.sqrt(sum(abs(value) ** 2 for value in expected))
-    return numerator / denominator if denominator else numerator
+def compare_rhs(fixture: str, shape: list[int], julia: list[complex], rust: list[complex]) -> dict:
+    """Separate an overall change in the first mode from projection errors."""
+    if (len(shape) != 2 or shape[0] <= 0 or shape[1] not in (2, 4, 8)
+            or len(julia) != shape[0] * shape[1] or len(rust) != len(julia)):
+        raise ValueError(f"invalid modal field shape for {fixture}")
+    frequencies, modes = shape
+    ratios = PROJECTION_RATIOS[fixture][:modes]
+
+    def projection_error(field):
+        # Julia writes the entire spectrum of each mode contiguously.
+        first = field[:frequencies]
+        expected = [factor * value for factor in ratios for value in first]
+        return relative_error(field, expected)
+
+    return {
+        "rhs_relative_error": relative_error(rust, julia),
+        "first_mode_relative_error": relative_error(rust[:frequencies], julia[:frequencies]),
+        "julia_projection_relative_error": projection_error(julia),
+        "rust_projection_relative_error": projection_error(rust),
+    }
 
 
 def sample(
@@ -36,7 +60,6 @@ def sample(
     env = os.environ.copy()
     env.update(
         {
-            "JULIA_DEPOT_PATH": "/tmp/luna-julia-depot:/home/diego/.julia",
             "JULIA_NUM_THREADS": "1",
             "OPENBLAS_NUM_THREADS": "1",
             "OMP_NUM_THREADS": "1",
@@ -56,7 +79,10 @@ def sample(
     )
     if proc.returncode:
         raise RuntimeError(f"{fixture}/{size}/{backend} failed:\n{proc.stderr}")
-    return json.loads(destination.read_text(encoding="utf-8"))
+    result = json.loads(destination.read_text(encoding="utf-8"))
+    check_sample(result, destination, fixture=fixture, size=size, backend=backend,
+                 measurement="fixed_rhs", julia_threads=1)
+    return result
 
 
 def main() -> int:
@@ -64,7 +90,7 @@ def main() -> int:
     parser.add_argument("--timeout", type=int, default=1800)
     parser.add_argument(
         "--output", type=pathlib.Path,
-        default=HERE / "results" / "modal-cubature-diagnostic.json",
+        default=WORK / "modal-cubature-diagnostic.json",
     )
     args = parser.parse_args()
     sample_root = args.output.with_suffix("")
@@ -83,9 +109,11 @@ def main() -> int:
                     cell[backend] = sample(
                         fixture, size, backend, rtol, maxevals, path, args.timeout
                     )
-                error = relative_error(
-                    read_field(pathlib.Path(cell["rust"]["field_path"])),
-                    read_field(pathlib.Path(cell["julia"]["field_path"])),
+                if cell["rust"]["field_shape"] != cell["julia"]["field_shape"]:
+                    raise ValueError(f"shape mismatch for {fixture}/{size}")
+                errors = compare_rhs(
+                    fixture, cell["julia"]["field_shape"],
+                    sample_field(cell["julia"]), sample_field(cell["rust"]),
                 )
                 results.append(
                     {
@@ -93,7 +121,7 @@ def main() -> int:
                         "size": size,
                         "rtol": rtol,
                         "maxevals": maxevals,
-                        "rhs_relative_error": error,
+                        **errors,
                         "julia_seconds": cell["julia"]["elapsed_seconds"],
                         "rust_seconds": cell["rust"]["elapsed_seconds"],
                     }

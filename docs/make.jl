@@ -3,6 +3,9 @@ using Amalthea
 
 modulesdir = joinpath(Amalthea.Utils.lunadir(), "docs", "src", "modules")
 
+# The manual does not include every module docstring.
+Documenter.doctest(Amalthea; manual=false)
+
 makedocs(
     sitename = "Amalthea.jl Documentation",
     authors = "Diego Andrés Valenzuela Berríos, Christian Brahms, and John C. Travers",

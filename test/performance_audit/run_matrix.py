@@ -11,11 +11,12 @@ import pathlib
 import random
 import select
 import statistics
-import struct
 import subprocess
 import sys
 import time
 import tomllib
+
+from audit_checks import MEASUREMENTS, WORK, check_sample, gate_records, relative_error, sample_field
 
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -58,36 +59,6 @@ def cell_converged(values: list[float], minimum_samples: int, seed: int) -> bool
     )
 
 
-def read_complex_field(path: pathlib.Path) -> list[complex]:
-    raw = path.read_bytes()
-    values = struct.unpack(f"={len(raw) // 8}d", raw)
-    return [complex(values[i], values[i + 1]) for i in range(0, len(values), 2)]
-
-
-def relative_error(actual: list[complex], expected: list[complex]) -> float:
-    if len(actual) != len(expected):
-        return math.inf
-    numerator = math.sqrt(sum(abs(a - b) ** 2 for a, b in zip(actual, expected)))
-    denominator = math.sqrt(sum(abs(value) ** 2 for value in expected))
-    return numerator / denominator if denominator else numerator
-
-
-def latest_existing_field(
-    sample_root: pathlib.Path, fixture: str, backend: str
-) -> pathlib.Path:
-    candidates = sorted(
-        sample_root.glob(f"*-{fixture}-{backend}.json"), reverse=True
-    )
-    for candidate in candidates:
-        result = json.loads(candidate.read_text(encoding="utf-8"))
-        field = pathlib.Path(result["field_path"])
-        if field.is_file():
-            return field
-    raise FileNotFoundError(
-        f"no retained field for {fixture}/{backend} under {sample_root}"
-    )
-
-
 def physical_cpu_set(start_cpu: int, threads: int) -> str:
     """Choose one logical CPU from each physical core, rotating at start_cpu."""
     topology = subprocess.run(
@@ -117,7 +88,6 @@ def sample_environment(threads: int, upstream: bool = False) -> dict[str, str]:
     env = os.environ.copy()
     env.update(
         {
-            "JULIA_DEPOT_PATH": "/tmp/luna-julia-depot:/home/diego/.julia",
             "JULIA_NUM_THREADS": str(threads),
             "OPENBLAS_NUM_THREADS": "1",
             "OMP_NUM_THREADS": "1",
@@ -131,7 +101,8 @@ def sample_environment(threads: int, upstream: bool = False) -> dict[str, str]:
         }
     )
     if upstream:
-        env["JULIA_DEPOT_PATH"] = "/tmp/luna-upstream-depot:/home/diego/.julia"
+        if "AMALTHEA_UPSTREAM_DEPOT" in env:
+            env["JULIA_DEPOT_PATH"] = env["AMALTHEA_UPSTREAM_DEPOT"]
         env["MPLCONFIGDIR"] = "/tmp/matplotlib-audit"
     return env
 
@@ -320,8 +291,7 @@ def main() -> int:
     parser.add_argument("--size", choices=("small", "medium", "large"), default="small")
     parser.add_argument(
         "--measurement",
-        choices=("setup", "field_sync", "fixed_rhs", "fixed_step", "fixed_solve", "fixed_solve_raw", "adaptive_solve",
-                 "dense_output", "result_copy"),
+        choices=MEASUREMENTS,
         default="adaptive_solve",
     )
     parser.add_argument("--minimum-samples", type=int, default=10)
@@ -346,10 +316,12 @@ def main() -> int:
     )
     parser.add_argument(
         "--correctness-gate", type=pathlib.Path,
-        help="gate JSON; defaults to results/correctness-SIZE.json",
+        help="gate JSON; defaults to .rust_test_logs/performance_audit/correctness-SIZE.json",
     )
     parser.add_argument("--output", type=pathlib.Path)
     args = parser.parse_args()
+    if not (0 < args.minimum_samples <= args.maximum_samples and args.threads > 0):
+        parser.error("invalid sample range or thread count")
     if args.include_upstream and not (args.upstream_project / "Project.toml").is_file():
         raise SystemExit(
             f"missing pinned upstream project {args.upstream_project}; "
@@ -357,12 +329,14 @@ def main() -> int:
         )
     requested_fixtures = args.fixture or list(DEFAULT_FIXTURES)
     gate_path = args.correctness_gate or (
-        HERE / "results" / f"correctness-{args.size}.json"
+        WORK / f"correctness-{args.size}.json"
     )
     gate = json.loads(gate_path.read_text(encoding="utf-8"))
     if gate.get("size") != args.size:
         raise SystemExit(f"correctness gate {gate_path} has wrong size")
-    gate_results = {item["fixture"]: item for item in gate["results"]}
+    gate_results = gate_records(gate, args.size)
+    if len(set(requested_fixtures)) != len(requested_fixtures):
+        parser.error("duplicate fixture selection")
     missing_gate = [item for item in requested_fixtures if item not in gate_results]
     if missing_gate:
         raise SystemExit(f"fixtures missing from correctness gate: {missing_gate}")
@@ -381,7 +355,7 @@ def main() -> int:
     if not fixtures:
         raise SystemExit("no correctness-gated fixtures selected")
     output_root = args.output or (
-        HERE / "results" / f"matrix-{args.measurement}-{args.size}.json"
+        WORK / f"matrix-{args.measurement}-{args.size}.json"
     )
     sample_root = output_root.with_suffix("")
     sample_root.mkdir(parents=True, exist_ok=True)
@@ -446,6 +420,9 @@ def main() -> int:
                         args.timeout,
                         args.upstream_project,
                     )
+                check_sample(result, destination, fixture=fixture, backend=backend,
+                             measurement=args.measurement, size=args.size, julia_threads=args.threads,
+                             field_length=gate_results[fixture]["field_length"])
                 samples[(fixture, backend)].append(result)
                 print(
                     f"round {round_index + 1}/{args.maximum_samples} "
@@ -482,17 +459,27 @@ def main() -> int:
     summary_cells = []
     correctness = []
     for fixture in fixtures:
-        julia_field = read_complex_field(
-            latest_existing_field(sample_root, fixture, "julia")
-        )
-        rust_field = read_complex_field(
-            latest_existing_field(sample_root, fixture, "rust")
-        )
+        # Compare only the results selected in this run. A stale file
+        # from a longer run cannot stand in for a missing final sample.
+        oracle = samples[(fixture, "julia")][-1]
+        julia_field = sample_field(oracle)
+        def matching_field(backend):
+            last = samples[(fixture, backend)][-1]
+            if last["field_shape"] != oracle["field_shape"]:
+                raise ValueError(f"field shape mismatch: {fixture}/{backend}")
+            if args.measurement == "fixed_step" and last["accepted_steps"] != oracle["accepted_steps"]:
+                raise ValueError(f"step count mismatch: {fixture}/{backend}")
+            return sample_field(last)
+        rust_field = matching_field("rust")
         batch_error = relative_error(rust_field, julia_field)
         if args.measurement == "fixed_rhs":
             error = gate_results[fixture]["single_step_relative_error"]
             tolerance = gate_results[fixture]["single_step_tolerance"]
-            correctness_source = "frozen-strict-single-step-gate"
+            correctness_source = "current-strict-single-step-gate"
+        elif args.measurement == "fixed_step" and oracle["measurement_repetitions"] == 1:
+            error = batch_error
+            tolerance = gate_results[fixture]["single_step_tolerance"]
+            correctness_source = "final-timed-sample-field"
         else:
             error = batch_error
             tolerance = gate_results[fixture]["fixed_solve_tolerance"]
@@ -505,9 +492,7 @@ def main() -> int:
              "timed_batch_final_field_relative_error": batch_error}
         )
         if args.include_upstream:
-            upstream_field = read_complex_field(
-                latest_existing_field(sample_root, fixture, "upstream")
-            )
+            upstream_field = matching_field("upstream")
             upstream_error = relative_error(upstream_field, julia_field)
             correctness.append(
                 {"fixture": fixture, "backend": "upstream",

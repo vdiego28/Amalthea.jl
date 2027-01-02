@@ -4,6 +4,7 @@ using TestItems
 import Test: @test, @testset
 import Amalthea: Maths, Nonlinear, PhysData
 import FFTW
+import LinearAlgebra: norm
 
 # test full / nothg / envelope kerr effect
 Nt = collect(range(0, length=2^16))
@@ -26,10 +27,18 @@ kerrfieldenv(oute, Eenv, 1.0)
 outfω = FFTW.rfft(outf)
 outnω = FFTW.rfft(outn)
 outeω = FFTW.rfft(real.(oute))
-# we compare only low (non THG) frequencies
-# note that these are not expected to be exact, because we have dropped not just the THG term
-# but also cross terms between positive and negative frequencies
-@test isapprox(abs.(outnω[1800:2400]), abs.(outfω[1800:2400]), rtol=1e-15)
-@test isapprox(abs.(outeω[1800:2400]), abs.(outfω[1800:2400]), rtol=1e-15)
-
+# For cos³(x) the fundamental and third harmonic have amplitudes 3:1.
+# A zero response, the wrong sign, or leaving THG on must all be detected.
+@test outf ≈ PhysData.ε_0 .* E.^3 rtol=1e-15
+fundamental = 1800:2400
+# Split midway between the harmonics so neither Gaussian loses a tail.
+cut = 1 + round(Int, 2PhysData.c/800e-9 * length(t) * (t[2]-t[1]))
+harmonic = (cut+1):length(outfω)
+@test argmax(abs.(outfω)) in fundamental
+@test norm(outfω[harmonic])/norm(outfω[1:cut]) ≈ 1/3 rtol=1e-12
+@testset "$model" for (model, result) in ((:nothg, outnω), (:envelope, outeω))
+    @test abs.(result[fundamental]) ≈ abs.(outfω[fundamental]) rtol=1e-15
+    @test result[fundamental] ≈ outfω[fundamental] rtol=1e-14
+    @test norm(result[harmonic]) < 1e-12 * norm(outfω[harmonic])
+end
 end

@@ -1,48 +1,34 @@
+"""Exercise the real keyword translator with a distinguishable fake Symbol."""
 import pytest
+
 from amalthea._kwargs import translate_kwargs
 
-def test_translate_kwargs_duplicate_lambda(monkeypatch):
-    """
-    Test that translate_kwargs correctly raises a ValueError when a duplicate kwarg
-    (both ASCII and Unicode variants of the same parameter) is supplied.
-    """
-    # Mock _to_julia_type to avoid dependency on juliapkg/Julia backend for this pure unit test
-    monkeypatch.setattr("amalthea._kwargs._to_julia_type", lambda k, v: v)
 
-    with pytest.raises(ValueError, match="Duplicate kwarg: 'λ0' and 'λ0' both supplied."):
-        translate_kwargs({"lambda0": 800e-9, "λ0": 800e-9})
+@pytest.mark.parametrize("canonical,aliases", [
+    ("λ0", ("lambda0", "lam0", "wavelength")),
+    ("λlims", ("lambda_lims", "lam_lims", "wavelength_lims")),
+    ("τfwhm", ("tau_fwhm", "tfwhm", "duration")),
+    ("τw", ("tau_w", "tw")),
+    ("ϕ", ("phi", "phase")),
+    ("δt", ("delta_t", "dt")),
+    ("Δλ", ("delta_lambda", "dlambda")),
+])
+def test_translate_kwargs_basic(backend, canonical, aliases):
+    for alias in aliases:
+        assert translate_kwargs({alias: 10e-15, "energy": 1.0}) == {canonical: 10e-15, "energy": 1.0}
 
-def test_translate_kwargs_basic(monkeypatch):
-    import amalthea._kwargs
-    mock_jl = type('MockJL', (), {'Symbol': lambda x: f"Symbol({x})"})
-    monkeypatch.setattr(amalthea._kwargs, "_to_julia_type", lambda k, v: mock_jl.Symbol(v) if k in ("gas", "model", "pulseshape", "polarisation", "plasma", "ramanmodel", "modes") else v)
-    kwargs = {"energy": 1.0, "duration": 10e-15}
-    out = amalthea._kwargs.translate_kwargs(kwargs)
-    assert out["energy"] == 1.0
-    assert out["τfwhm"] == 10e-15
-    assert len(out) == 2
 
-def test_translate_kwargs_symbol(monkeypatch):
-    import amalthea._kwargs
-    mock_jl = type('MockJL', (), {'Symbol': lambda x: f"Symbol({x})"})
-    monkeypatch.setattr(amalthea._kwargs, "_to_julia_type", lambda k, v: mock_jl.Symbol(v) if k in ("gas", "model", "pulseshape", "polarisation", "plasma", "ramanmodel", "modes") else v)
-    kwargs = {"gas": "He", "model": "GNLSE"}
-    out = amalthea._kwargs.translate_kwargs(kwargs)
-    assert out["gas"] == "Symbol(He)"
-    assert out["model"] == "Symbol(GNLSE)"
+@pytest.mark.parametrize("name", ["gas", "model", "pulseshape", "polarisation", "plasma", "ramanmodel", "modes"])
+def test_translate_kwargs_symbol(backend, name):
+    assert translate_kwargs({name: "He", "filename": "He"}) == {name: ("Symbol", "He"), "filename": "He"}
 
-def test_translate_kwargs_modes(monkeypatch):
-    import amalthea._kwargs
-    mock_jl = type('MockJL', (), {'Symbol': lambda x: f"Symbol({x})"})
-    monkeypatch.setattr(amalthea._kwargs, "_to_julia_type", lambda k, v: tuple(mock_jl.Symbol(x) if isinstance(x, str) else x for x in v) if k == "modes" else v)
-    kwargs = {"modes": ["HE11", "HE12", 3]}
-    out = amalthea._kwargs.translate_kwargs(kwargs)
-    assert out["modes"] == ("Symbol(HE11)", "Symbol(HE12)", 3)
 
-def test_translate_kwargs_duplicate_duration(monkeypatch):
-    import amalthea._kwargs
-    mock_jl = type('MockJL', (), {'Symbol': lambda x: f"Symbol({x})"})
-    monkeypatch.setattr(amalthea._kwargs, "_to_julia_type", lambda k, v: mock_jl.Symbol(v) if k in ("gas", "model", "pulseshape", "polarisation", "plasma", "ramanmodel", "modes") else v)
-    kwargs = {"duration": 10e-15, "tau_fwhm": 15e-15}
+@pytest.mark.parametrize("modes", [["HE11", "HE12", 3], ("HE11", "HE12", 3)])
+def test_translate_kwargs_modes(backend, modes):
+    assert translate_kwargs({"modes": modes}) == {"modes": (("Symbol", "HE11"), ("Symbol", "HE12"), 3)}
+
+
+@pytest.mark.parametrize("first,second", [("lambda0", "λ0"), ("λ0", "lambda0"), ("duration", "tau_fwhm")])
+def test_translate_kwargs_duplicate(backend, first, second):
     with pytest.raises(ValueError, match="Duplicate kwarg"):
-        amalthea._kwargs.translate_kwargs(kwargs)
+        translate_kwargs({first: 1.0, second: 2.0})

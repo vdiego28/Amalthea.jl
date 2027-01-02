@@ -4,6 +4,8 @@
 #
 # Fig. 3 of Dudley et al., RMP 78, 1135 (2006).
 
+import numpy as np
+
 import amalthea
 
 gamma = 0.11
@@ -21,20 +23,26 @@ out = amalthea.prop_gnlse(
     gamma, flength, betas,
     lambda0=lambda0, tau_fwhm=tau_fwhm, power=power,
     pulseshape="sech", lambda_lims=(400e-9, 2400e-9), trange=12.5e-12,
-    ramanmodel="sdo",
+    ramanmodel="sdo", saveN=201, shotnoise=False,
     # τ1/τ2 have no ASCII alias (neither in amalthea's kwarg table nor
     # Julia's own Fields.resolve_greek_aliases) -- pass the Unicode names
     # directly, as Python 3 allows Unicode identifiers.
     **{"τ1": 12.2e-15, "τ2": 32e-15},
 )
 
+field, z = out["Eω"], out["z"]
+np.testing.assert_allclose(z, np.linspace(0, flength, 201), rtol=0, atol=1e-12)
+assert field.ndim == 2 and field.shape[1] == len(z)
+assert np.iscomplexobj(field) and np.isfinite(field).all()
+initial_norm = np.linalg.norm(field[:, 0])
+assert initial_norm > 0 and np.linalg.norm(field[:, -1] - field[:, 0]) > 1e-6 * initial_norm
+
 print("keys:", out.keys())
-print("Eω shape/dtype:", out["Eω"].shape, out["Eω"].dtype)
-print("z:", out["z"])
+print("Eω shape/dtype:", field.shape, field.dtype)
+print("z:", z)
 
 # amalthea can't plot through the Python bridge (see python/README.md's
 # "Known limitation" section) -- save the arrays instead and plot with
 # matplotlib/whatever you like on the Python side.
-import numpy as np
-np.savez("gnlse_supercontinuum.npz", Eω=out["Eω"], z=out["z"])
+np.savez("gnlse_supercontinuum.npz", Eω=field, z=z)
 print("Saved gnlse_supercontinuum.npz")

@@ -45,79 +45,84 @@ fn bench_raman_fft_conv(c: &mut Criterion) {
     for &n_time_over in &[1024usize, 2048, 4096, 8192, 16384, 32768, 65536] {
         let n_over = 2 * n_time_over;
 
-        // ── c2c setup (mirrors set_raman_fft_params / RamanPolarEnv ctor) ──
-        let c2c_plan = ComplexFft1d::new(&api, n_over, FFTW_ESTIMATE);
-        let mut hw_c2c = vec![Complex::new(0.0, 0.0); n_over];
-        {
-            // synthetic causal, decaying "response" — shape doesn't matter
-            // for timing, only that it's real and localized like a real
-            // Raman response.
-            let mut h = vec![Complex::new(0.0, 0.0); n_over];
-            for i in 0..n_time_over {
-                let t = i as f64;
-                h[i] = Complex::new((-t / 50.0).exp() * (t / 10.0).sin(), 0.0);
-            }
-            let mut hw_scratch = vec![Complex::new(0.0, 0.0); n_over];
-            c2c_plan.forward(&mut h, &mut hw_scratch);
-            hw_c2c = hw_scratch;
-        }
-        let mut e2_c2c = vec![Complex::new(0.0, 0.0); n_over];
+        // The two paths must see the same zero padding on every call.
+        // FFTW's inverse is unnormalized. Feeding it back into the next
+        // forward transform would turn this into an overflowing recurrence.
+        let mut response = vec![0.0; n_over];
+        let mut intensity = vec![0.0; n_over];
         for i in 0..n_time_over {
-            e2_c2c[i] = Complex::new(1.0 + (i as f64 * 0.001).sin().abs(), 0.0);
+            let t = i as f64;
+            response[i] = (-t / 50.0).exp() * (t / 10.0).sin();
+            intensity[i] = 1.0 + (t * 0.001).sin().abs();
         }
-        let mut ew_c2c = vec![Complex::new(0.0, 0.0); n_over];
+        let complex = |data: &[f64]| {
+            data.iter()
+                .map(|&x| Complex::new(x, 0.0))
+                .collect::<Vec<_>>()
+        };
+        let c2c = ComplexFft1d::new(&api, n_over, FFTW_ESTIMATE);
+        let r2c = RealFft1d::new(&api, n_over, FFTW_ESTIMATE);
+        let mut hw_complex = vec![Complex::default(); n_over];
+        let mut hw_real = vec![Complex::default(); r2c.nspec()];
+        c2c.forward(&mut complex(&response), &mut hw_complex);
+        r2c.forward(&mut response, &mut hw_real);
+
+        let mut ew_complex = vec![Complex::default(); n_over];
+        let mut ew_real = vec![Complex::default(); r2c.nspec()];
+        let mut input_complex = complex(&intensity);
+        let mut input_real = intensity.clone();
+        let mut convolve_complex = |output: &mut [Complex<f64>]| {
+            c2c.forward(&mut input_complex, &mut ew_complex);
+            for (e, h) in ew_complex.iter_mut().zip(&hw_complex) {
+                *e *= h;
+            }
+            c2c.inverse(&mut ew_complex, output);
+        };
+        let mut convolve_real = |output: &mut [f64]| {
+            r2c.forward(&mut input_real, &mut ew_real);
+            for (e, h) in ew_real.iter_mut().zip(&hw_real) {
+                *e *= h;
+            }
+            r2c.inverse(&mut ew_real, output);
+        };
+
+        let mut out_complex = vec![Complex::default(); n_over];
+        let mut out_real = vec![0.0; n_over];
+        convolve_complex(&mut out_complex);
+        convolve_real(&mut out_real);
+        // At t=1 only h[1] * intensity[0] contributes. Include the
+        // imaginary residual in the full-field comparison.
+        assert!((out_real[1] / n_over as f64 - response[1]).abs() < 1e-12);
+        let delta: f64 = out_complex
+            .iter()
+            .zip(&out_real)
+            .map(|(a, b)| (*a - *b).norm_sqr())
+            .sum();
+        let energy: f64 = out_real.iter().map(|y| y * y).sum();
+        assert!((delta / energy).sqrt() < 1e-12);
 
         group.bench_with_input(
             BenchmarkId::new("c2c", n_time_over),
             &n_time_over,
             |b, _| {
                 b.iter(|| {
-                    let e2 = black_box(&mut e2_c2c);
-                    c2c_plan.forward(e2, &mut ew_c2c);
-                    for k in 0..ew_c2c.len() {
-                        ew_c2c[k] *= hw_c2c[k];
-                    }
-                    c2c_plan.inverse(&mut ew_c2c, e2);
-                    black_box(&e2_c2c);
+                    convolve_complex(black_box(&mut out_complex));
+                    black_box(&out_complex);
                 });
             },
         );
-
-        // ── r2c setup ────────────────────────────────────────────────────
-        let r2c_plan = RealFft1d::new(&api, n_over, FFTW_ESTIMATE);
-        let nspec = r2c_plan.nspec();
-        let mut hw_r2c = vec![Complex::new(0.0, 0.0); nspec];
-        {
-            let mut h = vec![0.0f64; n_over];
-            for i in 0..n_time_over {
-                let t = i as f64;
-                h[i] = (-t / 50.0).exp() * (t / 10.0).sin();
-            }
-            let mut hw_scratch = vec![Complex::new(0.0, 0.0); nspec];
-            r2c_plan.forward(&mut h, &mut hw_scratch);
-            hw_r2c = hw_scratch;
-        }
-        let mut e2_r2c = vec![0.0f64; n_over];
-        for i in 0..n_time_over {
-            e2_r2c[i] = 1.0 + (i as f64 * 0.001).sin().abs();
-        }
-        let mut ew_r2c = vec![Complex::new(0.0, 0.0); nspec];
-
         group.bench_with_input(
             BenchmarkId::new("r2c", n_time_over),
             &n_time_over,
             |b, _| {
                 b.iter(|| {
-                    let e2 = black_box(&mut e2_r2c);
-                    r2c_plan.forward(e2, &mut ew_r2c);
-                    for k in 0..ew_r2c.len() {
-                        ew_r2c[k] *= hw_r2c[k];
-                    }
-                    r2c_plan.inverse(&mut ew_r2c, e2);
-                    black_box(&e2_r2c);
+                    convolve_real(black_box(&mut out_real));
+                    black_box(&out_real);
                 });
             },
         );
+        assert_eq!(input_real, intensity);
+        assert_eq!(input_complex, complex(&intensity));
     }
     group.finish();
 }

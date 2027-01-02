@@ -1,97 +1,18 @@
 using TestItems
 
-# Smoke-run a representative subset of examples/low_level_interface/ so an
-# API change that breaks the documented low-level entry point fails CI
-# instead of going unnoticed (docs/dev/BACKLOG.md "Distribution &
-# example-code maintenance" item 2 — as of 2026-07-22, nothing under
-# test/, .github/, or docs/ exercised these files).
-#
-# What this does and does NOT check:
-#   - It `include`-executes each chosen example's *physics* statements
-#     (grid/mode/field setup through `Amalthea.run`) in a fresh module and
-#     asserts only that nothing throws — the cheapest honest signal that the
-#     low-level API surface these examples exercise still works.
-#   - It does NOT execute the plotting tail. Every example in this
-#     directory does `using Amalthea, PyPlot` and ends with `Plotting.*`
-#     calls (several call `Plotting.pygui(true)`, which switches to an
-#     interactive matplotlib backend and would need a display / GUI
-#     toolkit + PyPlot installed — a heavy, flaky dependency this project
-#     deliberately avoids installing eagerly, see the PyCall/Conda note at
-#     the top of deps/build.jl). The harness below strips `PyPlot` out of
-#     each example's `using` line and stops at the first statement that
-#     mentions `Plotting`/`plt.`/`pygui`/`PyPlot`, so PyPlot need not be
-#     installed at all for this test to run.
-#   - It does NOT run the full-length demo propagation. Every chosen
-#     example hardcodes a multi-cm/multi-m fibre length meant for a
-#     realistic demo run (e.g. `basic_modal.jl`'s 15 cm modal case takes
-#     ~4 minutes even with the native backend); the harness rewrites the
-#     `flength`/`L` assignment to `SMOKE_LENGTH` (a few mm) so each example
-#     still exercises the real grid/mode/field/RHS/RK45 setup and a handful
-#     of accepted steps, in seconds rather than minutes.
-#
-# Why only 10 of the 44 files under examples/low_level_interface/, not all:
-# a full run (even at SMOKE_LENGTH) of every file is not a "cheap" smoke
-# test — some examples carry grid-resolution costs (large radial/hankel
-# matrices, dense post-processing) that don't shrink with `flength`.
-# The first 8 chosen
-# files were individually verified (2026-07-22) to run to completion under
-# this harness and span the main low-level code paths: mode-averaged
-# field/env, modal field/env, GNLSE, gas Raman, gas mixtures, and
-# step-index fibre. Two more (2026-07-25, BACKLOG resume-queue item 3) add
-# regression coverage for the two example-code bug classes fixed in that
-# pass (see docs/dev/native-port/portlog-inbox/examples-repair.md for the
-# full repair record): `full_modal/basic_modal_full.jl` (both classes) and
-# `polarisation/modal_nonvector_plasma.jl` (class 1 only).
-#
-# Bug classes fixed 2026-07-25 (previously tracked as "known-broken" here,
-# see docs/dev/native-port/portlog-inbox/hygiene.md for the original
-# 2026-07-22 audit that found them, and .../examples-repair.md for the fix
-# details, including two file-specific bugs the original audit's harness
-# never reached — it stopped at the first error in each file, before
-# either of these):
-#   - Class 1 — `linop` referenced (inside a `Stats.default(...)` call)
-#     BEFORE the `linop = LinearOps.make_const_linop(...)` assignment
-#     later in the same file — `UndefVarError: linop not defined`. Fixed in
-#     full_modal/basic_modal_full.jl, full_modal/basic_modal_full_bothpolarisations.jl,
-#     polarisation/modal_vector_plasma.jl, polarisation/modal_nonvector_plasma.jl,
-#     polarisation/modal_vector_plasma_CP.jl, polarisation/modal_vector_plasma_45deg.jl
-#     by moving the `linop = ...` assignment immediately before its use.
-#   - Class 2 — `NonlinearRHS.norm_modal(grid.ω)` instead of
-#     `NonlinearRHS.norm_modal(grid)` (`norm_modal` reads `grid.referenceλ`
-#     internally, see src/NonlinearRHS.jl:476-477) — `FieldError`. Fixed in
-#     full_modal/basic_modal_full.jl, full_modal/basic_modal_full_bothpolarisations.jl,
-#     polarisation/elliptical_env.jl.
-#
-# The full=true, npol=2 plasma example remains outside this cheap subset
-# because its cubature propagation is expensive. Its 2026-07-25 failure was
-# diagnosed and fixed 2026-07-27: the example constructed `PlasmaCumtrapz`
-# with a vector example field although `components=:xy` supplies an N×2
-# field. `test/test_transmodal_vector_plasma.jl` now covers the focused
-# full=true/npol=2/plasma path and the constructor-shape diagnostic, and the
-# corrected example has been run end-to-end at a shortened fibre length.
+# Exercise the physics portion of ten low-level scripts through the actual
+# solver call. Shorten the fibre to 5 mm and omit interactive plotting.
+# The last two cover the historical linop-before-assignment and norm_modal
+# failures (docs/dev/native-port/portlog-inbox/examples-repair.md).
+# test_transmodal_vector_plasma.jl covers the expensive two-component case.
 @testitem "Low-level example smoke run" tags=[:examples] begin
-    import Test: @test, @testset
     using Amalthea
+    import Random
     import Logging: with_logger, NullLogger
+    import LinearAlgebra: norm
 
-    # A few mm is enough for RK45 to take several real accepted steps
-    # through the nonlinear RHS without the multi-minute cost of the
-    # examples' original demo-scale fibre lengths.
     const SMOKE_LENGTH = 5e-3
-
     examples_dir = joinpath(@__DIR__, "..", "examples", "low_level_interface")
-
-    # (relative path, human label) — see the file-level comment above for
-    # why these 10 and not the full 44. The last two are regression cases
-    # for the two example-code bug classes fixed 2026-07-25 (BACKLOG
-    # resume-queue item 3): `full_modal/basic_modal_full.jl` covers both
-    # classes (linop-before-assignment and norm_modal(grid.ω)); it was
-    # verified to fail (`UndefVarError: linop`, class 1's error, since it
-    # fires first) against the unfixed original.
-    # `polarisation/modal_nonvector_plasma.jl` covers class 1 only; also
-    # verified to fail (`UndefVarError: linop`) against the unfixed
-    # original. See docs/dev/native-port/portlog-inbox/examples-repair.md
-    # for the exact revert-and-rerun proof.
     examples = [
         ("basic_modeAvg.jl", "mode-averaged, field-resolved, plasma"),
         ("basic_modeAvg_env.jl", "mode-averaged, envelope"),
@@ -117,73 +38,154 @@ using TestItems
         return Expr(:using, kept...)
     end
 
-    # `output = Output.HDF5Output("some_name.h5", ...)` -> rewrite the
-    # hardcoded relative filename to a fresh temp directory, so the smoke
-    # run (polarisation/modal_nonvector_plasma.jl) doesn't leave a stray
-    # .h5 file in whatever the test process's working directory is. Same
-    # no-edits-to-the-example-file precedent as the flength/L rewrite
-    # below; only rewrites the AST node evaluated by this harness.
-    function _rewrite_hdf5_tempdir(e::Expr)
-        if e.head === :(=) && e.args[2] isa Expr && e.args[2].head === :call
-            call = e.args[2]
-            fn = call.args[1]
-            is_hdf5 = fn isa Expr && fn.head === :(.) && length(fn.args) == 2 &&
-                      fn.args[2] isa QuoteNode && fn.args[2].value === :HDF5Output
-            if is_hdf5 && length(call.args) >= 2 && call.args[2] isa AbstractString
-                newpath = Expr(:call, :joinpath, Expr(:call, :mktempdir), call.args[2])
-                newcall = Expr(:call, fn, newpath, call.args[3:end]...)
-                return Expr(:(=), e.args[1], newcall)
-            end
-        end
-        return e
+    # Require a direct call. A string, a dead branch or a function definition
+    # mentioning the solver must not count as a completed run.
+    is_run(e) = e isa Expr && e.head === :call && e.args[1] == :(Amalthea.run)
+    function physics_prefix(src, path)
+        statements = Meta.parseall(src; filename=path).args
+        any(e -> e isa Expr && e.head in (:error, :incomplete), statements) &&
+            error("Invalid example syntax in $path")
+        idx = findall(is_run, statements)
+        length(idx) == 1 || error("Expected one direct solver call in $path")
+        return statements[1:only(idx)]
     end
 
-    # Evaluate an example's physics-setup statements (skipping/stopping
-    # before anything PyPlot-related) in a fresh module. Throws on the
-    # first statement that errors — callers wrap this in `@test`. Returns
-    # whether an `Amalthea.run(...)` statement was actually reached and
-    # evaluated — since this harness truncates each example before its
-    # plotting tail, "didn't throw" is only a meaningful smoke signal if
-    # the executed prefix actually included the propagation call.
-    function run_example_physics_only(path)
-        src = read(path, String)
-        parsed = Meta.parseall(src; filename=path)
+    function run_example(path, dir)
         mod = Module(:ExampleSmoke)
-        Base.eval(mod, :(using Amalthea))
-        reached_run = false
-        for e in parsed.args
+        shortened = false
+        for e in physics_prefix(read(path, String), path)
             e isa LineNumberNode && continue
             if e isa Expr && e.head === :using
-                e2 = _strip_pyplot_using(e)
-                e2 === nothing && continue
-                e = e2
+                e = _strip_pyplot_using(e)
+                isnothing(e) && continue
+            elseif e isa Expr && e.head === :(=)
+                name, rhs = e.args
+                if name in (:flength, :L)
+                    e = Expr(:(=), name, SMOKE_LENGTH)
+                    shortened = true
+                elseif rhs isa Expr && rhs.head === :call && rhs.args[1] == :(Output.HDF5Output)
+                    # Only the known literal path can be safely redirected.
+                    filename = rhs.args[2]
+                    filename isa String && basename(filename) == filename ||
+                        error("Unexpected HDF5 filename in $path")
+                    rhs.args[2] = joinpath(dir, filename)
+                end
             end
-            if e isa Expr && e.head === :(=) && e.args[1] in (:flength, :L)
-                e = Expr(:(=), e.args[1], SMOKE_LENGTH)
-            end
-            if e isa Expr && e.head === :(=)
-                e = _rewrite_hdf5_tempdir(e)
-            end
-            s = string(e)
-            (occursin("Plotting", s) || occursin("plt.", s) ||
-             occursin("pygui", s) || occursin("PyPlot", s)) && break
-            with_logger(NullLogger()) do
-                Base.eval(mod, e)
-            end
-            occursin("Amalthea.run", s) && (reached_run = true)
+            is_run(e) && !shortened && error("No length override applied to $path")
+            Base.eval(mod, e)
         end
-        return reached_run
+        return mod
+    end
+
+    @testset "harness controls" begin
+        for src in ("nothing", repr("Amalthea.run()"), "if false; Amalthea.run(); end",
+                    "f() = Amalthea.run()", "Amalthea.run(); Amalthea.run()")
+            @test_throws "Expected one direct solver call" physics_prefix(src, "control")
+        end
+        @test_throws "Invalid example syntax" physics_prefix("Amalthea.run(); x = (", "control")
+        @test _strip_pyplot_using(:(using Amalthea, PyPlot)) == :(using Amalthea)
+        @test isnothing(_strip_pyplot_using(:(using PyPlot)))
+        @test allunique(first.(examples))
+    end
+
+    # The optional plotting runner walks both example directories. Bound
+    # this check to discovery and tiny scripts, independent of GUI packages.
+    include(joinpath(examples_dir, "run_all.jl"))
+    @testset "Manual runner" begin
+        scripts = ExampleRunner.scripts()
+        @test issorted(scripts) && allunique(scripts)
+        @test joinpath("low_level_interface", "run_all.jl") ∉ scripts
+        @test all(joinpath("low_level_interface", name) in scripts for (name, _) in examples)
+        @test joinpath("simple_interface", "scan.jl") in scripts
+        @testset "Syntax $name" for name in scripts
+            source = read(joinpath(ExampleRunner.ROOT, name), String)
+            parsed = Meta.parseall(source; filename=name)
+            @test !any(e -> e isa Expr && e.head in (:error, :incomplete), parsed.args)
+        end
+        mktempdir() do root
+            @test_throws "No Julia examples" ExampleRunner.run_all(root)
+            subdir = mkdir(joinpath(root, "nested"))
+            write(joinpath(subdir, "data.csv"), "1,2")
+            write(joinpath(subdir, "demo.jl"), """
+                @assert isempty(ARGS)
+                @assert realpath(pwd()) == realpath(@__DIR__)
+                @assert read("data.csv", String) == "1,2"
+                write("output.h5", "example")
+                write(joinpath(@__DIR__, "data.csv"), "changed")
+            """)
+            with_logger(NullLogger()) do
+                @test ExampleRunner.run_all(root) == 1
+            end
+            @test read(joinpath(subdir, "data.csv"), String) == "1,2"
+            @test !isfile(joinpath(subdir, "output.h5"))
+            write(joinpath(root, "a.jl"), "first")
+            write(joinpath(root, "z.jl"), "last")
+            seen = String[]
+            workdirs = String[]
+            function fail_edges(path)
+                name = basename(path)
+                push!(seen, name)
+                push!(workdirs, dirname(path))
+                name == "demo.jl" || error("failure in $name")
+            end
+            with_logger(NullLogger()) do
+                @test_throws "Failed examples: a.jl, z.jl" ExampleRunner.run_all(root; execute=fail_edges)
+            end
+            @test seen == ["a.jl", "demo.jl", "z.jl"]
+            @test allunique(workdirs) && !any(ispath, workdirs)
+        end
     end
 
     @testset "$label ($relpath)" for (relpath, label) in examples
         path = joinpath(examples_dir, relpath)
         @test isfile(path)
-        reached_run = try
-            run_example_physics_only(path)
-        catch e
-            @error "Example smoke run threw" relpath exception=(e, catch_backtrace())
-            false
+        mktempdir() do dir
+            # Task-local seed also covers the GNLSE example's default ShotNoise.
+            result = @async begin
+                Random.seed!(20261226)
+                with_logger(NullLogger()) do
+                    run_example(path, dir)
+                end
+            end
+            context = fetch(result)
+            output, grid, energy = Base.eval(context, :((output, grid, energy)))
+            @test grid.zmax == SMOKE_LENGTH
+            @test output["z"] == collect(range(0, SMOKE_LENGTH; length=201))
+            field = output["Eω"]
+            @test size(field, 1) == length(grid.ω)
+            @test size(field, ndims(field)) == 201
+            @test all(isfinite, field)
+            start = selectdim(field, ndims(field), 1)
+            finish = selectdim(field, ndims(field), 201)
+            @test norm(start) > 0
+            @test norm(finish - start) > 1e-6norm(start)
+            @test sum(Processing.energy(grid, start)) ≈ energy rtol=1e-3
+            if basename(relpath) == "mixture_modeAvg.jl"
+                stats = output["stats"]
+                positions = copy(stats["z"])
+                steps = length(positions)
+                partial = PhysData.density(:Ar, 2.5)
+                @test steps > 1 && all(diff(positions) .> 0)
+                @test stats["density"] == fill(partial, 2, steps)
+                # The example defines this method in a new module at runtime.
+                plot_data = Base.eval(context, :mixture_plot_data)
+                plotted = Base.invokelatest(plot_data, output)
+                @test Plotting.get_modes(plotted) == (false, nothing)
+                @test plotted["stats"]["z"] == positions
+                @test plotted["stats"]["density"] == fill(2partial, steps)
+                @test output["stats"]["density"] == fill(partial, 2, steps)
+                # Equal contributions would also pass if just one row were doubled.
+                sample = Dict("stats" => Dict{String,Any}("density" => [1 2 5; 3 7 11]),
+                              "simulation_type" => output["simulation_type"])
+                unequal = Base.invokelatest(plot_data, sample)
+                @test unequal["stats"]["density"] == [4, 9, 16]
+            elseif basename(relpath) == "modal_nonvector_plasma.jl"
+                file = joinpath(dir, "modalnonvector_lin0deg.h5")
+                @test isfile(file)
+                reader = Output.HDF5Output(file)
+                @test reader["z"] == output["z"]
+                @test reader["Eω"] == field
+            end
         end
-        @test reached_run
     end
 end

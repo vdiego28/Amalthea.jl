@@ -50,6 +50,15 @@ fn bench_apply_prop(c: &mut Criterion) {
             .map(|i| Complex::new((i as f64 * 0.001).cos(), (i as f64 * 0.001).sin()))
             .collect();
         let (fr, fi): (Vec<f64>, Vec<f64>) = factors.iter().map(|c| (c.re, c.im)).collect();
+        let mut check = y0.clone();
+        let (mut re, mut im): (Vec<_>, Vec<_>) = y0.iter().map(|c| (c.re, c.im)).collect();
+        apply_prop_aos(&mut check, &factors);
+        apply_prop_soa(&mut re, &mut im, &fr, &fi);
+        for (i, result) in check.iter().enumerate() {
+            assert!((*result - Complex::new(re[i], im[i])).norm() < 1e-14);
+            assert!((result.norm() - y0[i].norm()).abs() < 1e-14);
+        }
+        assert!((check[1000] - y0[1000]).norm() > 1.);
 
         group.bench_with_input(BenchmarkId::new("aos", n), &n, |b, _| {
             let mut y = y0.clone();
@@ -83,6 +92,12 @@ fn bench_weaknorm(c: &mut Criterion) {
             .map(|i| Complex::new(1.0 + i as f64 * 1e-6, -0.5))
             .collect();
         let (yr, yi): (Vec<f64>, Vec<f64>) = y0.iter().map(|c| (c.re, c.im)).collect();
+        let m = n as f64;
+        let reference =
+            1.25 * m + 1e-6 * m * (m - 1.0) + 1e-12 * m * (m - 1.0) * (2.0 * m - 1.0) / 6.0;
+        for value in [weaknorm_aos(&y0), weaknorm_soa(&yr, &yi)] {
+            assert!((value / reference - 1.0).abs() < 1e-13);
+        }
 
         group.bench_with_input(BenchmarkId::new("aos", n), &n, |b, _| {
             b.iter(|| black_box(weaknorm_aos(black_box(&y0))));

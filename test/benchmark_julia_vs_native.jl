@@ -41,9 +41,13 @@ const WORKLOAD = (
 
 function run_backend(native::Bool)
     toggle = native ? "1" : "0"
+    RK45._LAST_STEPPER_TYPE[] = nothing
     GC.gc()
     result = withenv(
         "AMALTHEA_USE_RUST_NATIVE" => toggle,
+        "AMALTHEA_USE_RUST_STEPPER" => "0",
+        "AMALTHEA_USE_RUST_IONISATION" => "0",
+        "AMALTHEA_USE_RUST_DISPERSION" => "0",
         "AMALTHEA_NATIVE_GPU" => "off",
         "AMALTHEA_USE_RUST_CUDA_NATIVE" => "0",
     ) do
@@ -70,11 +74,18 @@ function run_backend(native::Bool)
     end
 
     expected = native ? RK45.RustNativeStepper : RK45.PreconStepper
-    RK45._LAST_STEPPER_TYPE[] <: expected || error(
+    selected = RK45._LAST_STEPPER_TYPE[]
+    selected isa Type && selected <: expected || error(
         "Requested $(native ? "native" : "Julia") path selected " *
         "$(RK45._LAST_STEPPER_TYPE[]) instead of $expected",
     )
-    return result.time, result.value["Eω"][:, end]
+    @assert isfinite(result.time) && result.time > 0
+    @assert result.value["z"] ≈ range(0, WORKLOAD.flength, length=WORKLOAD.saveN)
+    field = result.value["Eω"]
+    @assert ndims(field) == 2 && size(field, 2) == WORKLOAD.saveN && all(isfinite, field)
+    initial = norm(field[:, 1])
+    @assert initial > 0 && norm(field[:, end] - field[:, 1]) > 1e-6 * initial
+    return result.time, field[:, end]
 end
 
 # Warm both implementations so JIT compilation and first-use initialization
@@ -84,13 +95,15 @@ run_backend(true)
 
 julia_times = Float64[]
 native_times = Float64[]
-julia_field = Ref{Any}(nothing)
-native_field = Ref{Any}(nothing)
-for _ in 1:TRIALS
-    julia_time, field = run_backend(false)
-    julia_field[] = field
-    native_time, field = run_backend(true)
-    native_field[] = field
+errors = Float64[]
+for trial in 1:TRIALS
+    julia_time, julia_field = run_backend(false)
+    native_time, native_field = run_backend(true)
+    relative_error = norm(native_field - julia_field) / norm(julia_field)
+    relative_error < 1e-6 || error(
+        "Trial $trial field error $relative_error exceeds the 1e-6 full-solve tier",
+    )
+    push!(errors, relative_error)
     push!(julia_times, julia_time)
     push!(native_times, native_time)
 end
@@ -98,11 +111,6 @@ end
 julia_s = median(julia_times)
 native_s = median(native_times)
 speedup = julia_s / native_s
-relative_error = norm(native_field[] - julia_field[]) / norm(julia_field[])
-relative_error < 1e-6 || error(
-    "Backend outputs differ by $relative_error, outside the 1e-6 full-solve tier",
-)
-
 function git_revision()
     try
         return readchomp(`git rev-parse --short HEAD`)
@@ -125,4 +133,4 @@ println("Native CPU samples (s): ", join(round.(native_times; digits=6), ", "))
 println("Julia oracle median (s): ", round(julia_s; digits=6))
 println("Native CPU median (s): ", round(native_s; digits=6))
 println("Speedup: ", round(speedup; digits=3), "×")
-println("Final-field relative error: ", relative_error)
+println("Maximum final-field relative error: ", maximum(errors))

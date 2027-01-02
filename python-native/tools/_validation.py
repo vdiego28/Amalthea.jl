@@ -83,7 +83,8 @@ def verify_oracles(directory, repository, revision):
         raise ValueError('oracle commit does not match this checkout')
     if manifest.get('sources') != reference_sources(repository):
         raise ValueError('oracle source hashes do not match this checkout')
-    if set(manifest.get('families', ())) != set(FIXTURES):
+    families = manifest.get('families', [])
+    if not isinstance(families, list) or len(families) != len(FIXTURES) or set(families) != set(FIXTURES):
         raise ValueError('oracle manifest does not contain all fixture families')
     files = manifest.get('files', {})
     for key, (subdirectory, _) in FIXTURES.items():
@@ -110,6 +111,15 @@ def pytest_result(path):
     if not cases or failures or skipped or suite_errors or suite_incomplete:
         raise RuntimeError(f'incomplete pytest gate: {len(cases)} cases, {failures} failures, '
                            f'{skipped} skips, {suite_errors} suite errors')
+    # Pytest emits one named case per parameter combination. A partially
+    # copied report or a repeated case must not inflate the pass count.
+    suites = list(root.iter('testsuite'))
+    if (not suites or sum(len(s.findall('testcase')) for s in suites) != len(cases)
+            or any(s.get('tests') != str(len(s.findall('testcase'))) for s in suites)):
+        raise RuntimeError('incomplete pytest gate: suite count differs from reported cases')
+    identities = {(case.get('classname'), case.get('name')) for case in cases}
+    if len(identities) != len(cases) or any(not name for _, name in identities):
+        raise RuntimeError('incomplete pytest gate: missing or duplicate case identity')
     return {'passed': len(cases), 'failures': failures, 'skipped': skipped}
 
 

@@ -6,3 +6,6 @@
 mod build_script {
     include!("../build.rs");
 }
+
+#[path = "../src/test_directory.rs"]
+mod test_directory;

@@ -89,8 +89,9 @@ than scalar samples. Execute callbacks serially within a simulation, preserve
 their original Python exceptions, and reject wrong shapes/nonfinite outputs.
 Keep callback references alive for the solve; release them on every exit path.
 
-Initially use SciPy quadrature for modal integration, with vectorized Rust
-point evaluation where applicable. The driver must aggregate component error
+Use SciPy for adaptive modal quadrature. The
+[fixed radial pilot](PLANS.md#65-accumulate-the-radial-gk21-rule-in-rust-2026-12-25)
+specializes initial evaluation for eligible built-in modes. The driver must aggregate component error
 estimates and enforce the global criterion used by `NonlinearRHS.TransModal`;
 per-component SciPy success alone is insufficient. Check convergence against
 independently refined integrations. Python callback paths must refresh density,
@@ -1269,8 +1270,10 @@ rtol before restoring the scaled norm. A finite array's total norm can overflow
 even when its relative error budget is representable; an infinite budget must
 never admit an otherwise failing integral. Reject unrepresentable final error
 metrics explicitly and test both accepted/rejected extreme finite arrays.
-Use public SciPy integration only; do not introduce a native quadrature engine
-or depend on private SciPy internals. Gk21 is the default, with Genz-Malik as an
+Use public SciPy APIs for adaptive refinement. Rust may accumulate
+the fixed radial rule under the same Python acceptance checks. See the
+[modal execution paths](PYTHON_SUPPORT_MATRIX.md#execution-paths).
+GK21 is the default, with Genz-Malik as an
 independent full-integral refinement option. Evidence must compare independent
 spatial refinement, not just SciPy's success flag.
 Sources: [SciPy cubature](https://docs.scipy.org/doc/scipy/reference/generated/scipy.integrate.cubature.html),
@@ -1895,15 +1898,11 @@ The first implementation unit establishes the harness and matched fixtures;
 additions extend the same snapshot without altering its provenance. Only then
 rank complete-workload bottlenecks and consider a >=5% optimization.
 
-The first actual matched GNLSE SDO check exposes the existing resident Julia
-path's ADE-versus-FFT discretization difference: about 9.87e-5 at the public
-coarse temporal grid, while both standalone Python paths match Julia FFT
-convolution near 1e-14. Preserve that workload and its failed Rust comparison.
-Mark an explicitly identified old-Rust method mismatch inadmissible for timing
-rankings; continue the Python/pure-Julia comparisons. Add paired finer temporal
-grids, retain the measured convergence and require the same 1e-6 gate before
-admitting the refined four-way comparison. Do not change production formulas,
-relax tolerance, or describe excluded old-Rust timings as an accepted speedup.
+The [original GNLSE SDO measurements](PORT_LOG.md#2026-12-25--local-performance-snapshot-at-4cb62814--codex)
+retain two inadmissible ADE comparisons. Keep those historical exclusions.
+The [sampled CPU response](PLANS.md#60-sampled-gnlse-oscillator-on-cpu-2026-12-25)
+now uses the same discretization as Julia. Require all four paths on
+all three grids to meet the unchanged 1e-6 field gate.
 
 Render a standalone Markdown report from the retained snapshot, recomputing
 statistics from raw samples. Admit speedups only for completed, stable,

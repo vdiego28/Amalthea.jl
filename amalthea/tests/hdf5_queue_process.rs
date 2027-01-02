@@ -59,7 +59,8 @@ impl Queue {
     }
 
     fn complete(&self, index: usize) {
-        let status = unsafe { scans::mark_completed(self.0, index, i32::from(index % 2 == 0)) };
+        let status =
+            unsafe { scans::mark_completed(self.0, index, i32::from(index.is_multiple_of(2))) };
         assert_eq!(status, 0, "Native queue completion failed");
     }
 }
@@ -81,7 +82,7 @@ impl Workers {
             let child = Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "queue_worker", "--ignored", "--nocapture"])
                 .env(WORKER_DIRECTORY, directory)
-                .env(WORKER_INDEX, worker.to_string())
+                .env(WORKER_INDEX, worker)
                 .stdout(Stdio::from(log.try_clone().unwrap()))
                 .stderr(Stdio::from(log))
                 .spawn()
@@ -199,6 +200,7 @@ fn test_hdf5_queue_processes() {
         workers.wait_for_markers(&directory.0, "claimed", deadline);
 
         let available: Vec<_> = (0..POINTS).filter(|&index| expected[index] == 0).collect();
+        let mut first_claims = Vec::with_capacity(WORKERS);
         for worker in 0..WORKERS {
             let index: usize =
                 std::fs::read_to_string(directory.0.join(format!("claimed-{worker}")))
@@ -211,10 +213,12 @@ fn test_hdf5_queue_processes() {
                 "Work was claimed twice or reclaimed on resume"
             );
             expected[index] = 1;
+            first_claims.push(index);
         }
         assert_eq!(read_queue(&queue_path), expected);
         // A separate process reinitializes while every worker has a claim.
         Workers::spawn(&directory.0, ["reopen".to_string()]).finish(deadline);
+        assert!(directory.0.join("done-reopen").is_file());
         assert_eq!(
             read_queue(&queue_path),
             expected,
@@ -224,9 +228,13 @@ fn test_hdf5_queue_processes() {
         signal(&directory.0, "continue", "");
         workers.finish(deadline);
         let mut claims = Vec::new();
-        for worker in 0..WORKERS {
+        for (worker, first) in first_claims.into_iter().enumerate() {
             let report =
                 std::fs::read_to_string(directory.0.join(format!("result-{worker}"))).unwrap();
+            assert_eq!(
+                report.lines().next().unwrap().parse::<usize>().unwrap(),
+                first
+            );
             claims.extend(report.lines().map(|line| line.parse::<usize>().unwrap()));
         }
         claims.sort_unstable();
@@ -243,6 +251,7 @@ fn test_hdf5_queue_processes() {
             "Completion states must persist"
         );
         Workers::spawn(&directory.0, ["drained".to_string()]).finish(deadline);
+        assert!(directory.0.join("done-drained").is_file());
         assert_eq!(read_queue(&queue_path), expected);
     }
 }
@@ -263,6 +272,9 @@ fn queue_worker() {
                 "Finished or in-progress points were reclaimed"
             );
         }
+        // Filtering a test executable to zero matching cases also exits
+        // successfully. Require evidence that this helper actually ran.
+        signal(&directory, &format!("done-{worker}"), "");
         return;
     }
     signal(&directory, &format!("ready-{worker}"), "");

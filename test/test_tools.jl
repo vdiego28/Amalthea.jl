@@ -23,10 +23,14 @@ end
     γ = 1.2e-6
     β2 = -2.3e-26
     for shape in (:sech, :gauss)
-        N = sqrt(Tools.Ld(τfw, β2, shape=shape)/Tools.Lnl(P0, γ))
+        width = shape == :sech ? τfw/(2acosh(sqrt(2))) : τfw/sqrt(4log(2))
+        length_d = width^2/abs(β2)
+        N = sqrt(length_d * P0 * γ)
+        @test Tools.Ld(τfw, β2; shape) ≈ length_d
+        @test Tools.Lnl(P0, γ) ≈ inv(P0 * γ)
         @test Tools.getN(P0, τfw, γ, β2, shape=shape) ≈ N
         @test Tools.Lfiss(P0, τfw, γ, β2, shape=shape) ≈
-              Tools.Ld(τfw, β2, shape=shape)/N
+              length_d/N
     end
     @test Tools.getN(P0, τfw, γ, β2, shape=:gauss) !=
           Tools.getN(P0, τfw, γ, β2, shape=:sech)
@@ -48,7 +52,7 @@ end
         @test p.Lfiss ≈ length_d/order rtol=1e-14
     end
     @test Tools.E_to_P0(E, τfw) == Tools.E_to_P0(E, τfw; shape=:sech)
-    @test_throws ErrorException Tools.E_to_P0(E, τfw; shape=:invalid)
+    @test_throws "shape must be one of" Tools.E_to_P0(E, τfw; shape=:invalid)
 end
 
 @testset "RDW phasematching" begin

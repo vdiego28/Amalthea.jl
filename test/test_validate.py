@@ -1,5 +1,6 @@
 """Regression tests for gate orchestration; no Julia/Cargo/CUDA needed."""
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -10,24 +11,30 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import validate
+with patch.object(sys, "path", [str(Path(__file__).resolve().parent), *sys.path]):
+    import parallel_group_tests as scheduler
+    import validate
 
 
 class ValidationTests(unittest.TestCase):
     def test_worker_records_actual_invocation_and_thread_overrides(self):
-        import parallel_group_tests as scheduler
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / "worker.log"
-            with patch.object(scheduler.subprocess, "run", return_value=subprocess.CompletedProcess([], 7)):
+            with patch.object(scheduler.os, "cpu_count", return_value=12), patch.object(
+                scheduler.subprocess, "run", return_value=subprocess.CompletedProcess([], 7)
+            ) as run:
                 bucket, rc = scheduler.run_bucket("rust", 2, ["file.jl::item"], log, n_workers=4)
             metadata = json.loads(log.with_suffix(".json").read_text())
             self.assertEqual((bucket, rc), (2, 7))
             self.assertEqual(metadata["exit_code"], 7)
             self.assertEqual(metadata["items"], ["file.jl::item"])
-            self.assertEqual(metadata["environment_overrides"]["JULIA_NUM_THREADS"],
-                             str(scheduler._blas_threads_for(4)))
-            self.assertEqual(metadata["argv"], scheduler.julia_bucket_command(log))
+            expected = {"LUNA_BUCKET_TAG": "rust", "LUNA_BUCKET_ITEMS": "file.jl::item",
+                        "JULIA_NUM_THREADS": "3", "OPENBLAS_NUM_THREADS": "3",
+                        "OMP_NUM_THREADS": "3"}
+            self.assertEqual(metadata["environment_overrides"], expected)
+            self.assertEqual({k: run.call_args.kwargs["env"][k] for k in expected}, expected)
+            self.assertEqual(metadata["argv"], run.call_args.args[0])
+            self.assertEqual(metadata["cwd"], str(run.call_args.kwargs["cwd"]))
 
     def test_rejects_empty_or_unknown_selection_and_invalid_workers(self):
         for argv in (["--groups", "typo"], ["--groups"],
@@ -96,11 +103,16 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(len(summaries), 2)
         for summary in summaries:
             self.assertEqual(summary["status"], "passed")
-            self.assertEqual(len(summary["library"]["sha256"]), 64)
+            self.assertEqual(summary["library"]["sha256"],
+                             hashlib.sha256(b"local test library").hexdigest())
+            self.assertEqual([c["name"] for c in summary["commands"]][-5:],
+                             ["build", "julia-preflight", "cargo-tests",
+                              "rust-hdf5-tests", "julia-tests"])
             for command in summary["commands"]:
                 self.assertEqual(command["exit_code"], 0)
                 self.assertIn("retained output", Path(command["log"]).read_text())
             preflight = next(c for c in summary["commands"] if c["name"] == "julia-preflight")
+            self.assertIn('include(joinpath(root, "test", "load_package.jl"))', preflight["argv"][-2])
             self.assertIn("realpath(pathof(Amalthea))", preflight["argv"][-2])
             self.assertIn("realpath(Amalthea.RK45._LIBAMALTHEA_RK45)", preflight["argv"][-2])
 
@@ -110,7 +122,10 @@ class ValidationTests(unittest.TestCase):
                 rc, summaries, calls = self.simulate(failure=failure)
                 self.assertNotEqual(rc, 0)
                 self.assertEqual(summaries[0]["status"], "failed")
-                self.assertFalse(any("test" in cmd for cmd in calls))
+                stages = [c["name"] for c in summaries[0]["commands"]]
+                stop = "julia-version" if failure == "missing-tool" else failure
+                self.assertEqual(stages[-1], stop)
+                self.assertTrue({"cargo-tests", "julia-tests", "rust-hdf5-tests"}.isdisjoint(stages))
 
     def test_cargo_failure_still_collects_julia_results(self):
         rc, summaries, calls = self.simulate(failure="cargo-tests")
@@ -124,14 +139,18 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(summaries[0]["status"], "failed")
         stage = next(c for c in summaries[0]["commands"] if c["name"] == "rust-hdf5-tests")
         self.assertEqual(stage["exit_code"], 7)
-        self.assertTrue(stage["argv"][-1].endswith("test/run_rust_hdf5.jl"))
+        self.assertEqual(Path(stage["argv"][-1]).parts[-2:], ("test", "run_rust_hdf5.jl"))
         self.assertEqual(summaries[0]["commands"][-1]["name"], "julia-tests")
 
     def test_julia_failure_and_interrupt_cannot_pass(self):
         for failure, expected in (("julia-tests", 1), ("interrupt", 130)):
-            rc, summaries, calls = self.simulate(failure=failure)
-            self.assertEqual(rc, expected)
-            self.assertEqual(summaries[0]["status"], "failed")
+            with self.subTest(failure=failure):
+                rc, summaries, calls = self.simulate(failure=failure)
+                self.assertEqual(rc, expected)
+                self.assertEqual(summaries[0]["status"], "failed")
+                if failure == "interrupt":
+                    self.assertEqual(summaries[0]["error"], "Interrupted")
+                    self.assertEqual(summaries[0]["commands"][-1]["name"], "cargo-tests")
 
     def test_empty_discovery_cannot_pass(self):
         rc, summaries, calls = self.simulate(empty=True)

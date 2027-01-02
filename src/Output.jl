@@ -53,8 +53,9 @@ function MemoryOutput(save_cond, yname, tname, statsfun=nostats, script=nothing)
     data = Dict{String, Any}()
     data["stats"] = Dict{String, Any}()
     data["meta"] = Dict{String, Any}()
-    data["meta"]["sourcecode"] = Utils.sourcecode()
-    data["meta"]["git_commit"] = Utils.git_commit()
+    commit = Utils.git_commit()
+    data["meta"]["sourcecode"] = Utils.sourcecode(; commit)
+    data["meta"]["git_commit"] = commit
     if !isnothing(script)
         data["meta"]["script_code"] = script
     end
@@ -215,8 +216,9 @@ function HDF5Output(fpath, save_cond, yname, tname, statsfun, compression,
         HDF5.h5open(fpath, "cw") do file
             HDF5.create_group(file, "stats")
             HDF5.create_group(file, "meta")
-            file["meta"]["sourcecode"] = Utils.sourcecode()
-            file["meta"]["git_commit"] = Utils.git_commit()
+            commit = Utils.git_commit()
+            file["meta"]["sourcecode"] = Utils.sourcecode(; commit)
+            file["meta"]["git_commit"] = commit
             if !isnothing(script)
                 file["meta"]["script_code"] = script
             end
@@ -421,76 +423,21 @@ function create_dataset(parent, name, x::AbstractArray)
                   chunk=dims)
 end
 
-"Calling the output on a dictionary writes the items to the file"
+"""
+Write metadata or other datasets. A duplicate leaf skips the whole call
+with a warning unless `force=true`. Existing groups retain their other children.
+"""
 function (o::HDF5Output)(d::AbstractDict; force=false, meta=false, group=nothing)
     o.readonly && error("Cannot add data to read-only output!")
+    data = isnothing(group) ? d : Dict(group => d)
+    meta && (data = Dict("meta" => data))
     HDF5.h5open(o.fpath, "r+") do file
-        parent = meta ? file["meta"] : file
-        for (k, v) in pairs(d)
-            if HDF5.haskey(parent, k)
-                if force
-                    Logging.@warn("Dataset $k already present in file $(o.fpath)"*
-                                  " and will be overwritten")
-                    HDF5.delete_object(parent, k)
-                else
-                    Logging.@warn("File $(o.fpath) already has dataset $k. Pass force=true"*
-                              " to overwrite")
-                end
-            end
-            isa(v, BitArray) && (v = Array{Bool, 1}(v))
-            if !isnothing(group)
-                if !HDF5.haskey(parent, group)
-                    HDF5.create_group(parent, group)
-                end
-                if HDF5.haskey(parent[group], k)
-                    write(parent[group][k], v)
-                else
-                    parent[group][k] = v
-                end
-            else
-                if HDF5.haskey(parent, k)
-                    write(parent[k], v)
-                else
-                    parent[k] = v
-                end
-            end
-        end
+        Utils._write_h5_dict(file, o.fpath, data; force, warn_duplicate=true)
     end
 end
 
-"Calling the output on a key, value pair writes the value to the file"
-function (o::HDF5Output)(key::AbstractString, val; force=false, meta=false, group=nothing)
-    o.readonly && error("Cannot add data to read-only output!")
-    HDF5.h5open(o.fpath, "r+") do file
-        parent = meta ? file["meta"] : file
-        if HDF5.haskey(parent, key)
-            if force
-                Logging.@warn("Dataset $key already present in file $(o.fpath)"*
-                              " and will be overwritten")
-                HDF5.delete_object(parent, key)
-            else
-                Logging.@warn("File $(o.fpath) already has dataset $(key). Pass force=true"*
-                              " to overwrite")
-            end
-        end
-        isa(val, BitArray) && (val = Array{Bool, 1}(val))
-        if !isnothing(group)
-            if !HDF5.haskey(parent, group)
-                HDF5.create_group(parent, group)
-            end
-            if HDF5.haskey(parent[group], key)
-                write(parent[group][key], val)
-            else
-                parent[group][key] = val
-            end
-        else
-            if HDF5.haskey(parent, key)
-                write(parent[key], val)
-            else
-                parent[key] = val
-            end
-        end
-    end
+function (o::HDF5Output)(key::AbstractString, val; kwargs...)
+    o(Dict(key => val); kwargs...)
 end
 
 cache_mismatch(path) = throw(ArgumentError(

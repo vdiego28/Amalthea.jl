@@ -63,9 +63,11 @@ for result in (fiber, capillary):
     assert np.all(np.isfinite(result.field))
 ```
 
-Set `envelope=True` for envelope capillary propagation, and `plasma=False` to
-disable carrier plasma. `raman=None` infers molecular Raman from the gas;
-`raman=False` disables it. GNLSE supports `ramanmodel="sdo"` and `"SiO2"`.
+Set `envelope=True` for envelope capillary propagation. This disables
+plasma. ADK and PPT require `envelope=False`. To disable ionisation
+while retaining the carrier, use `plasma=False`. With `raman=None`
+the gas determines the molecular Raman response. Set `raman=False`
+to disable it. GNLSE supports `ramanmodel="sdo"` and `"SiO2"`.
 In GNLSE, `gamma` includes the Raman fraction. With `raman=False`, the
 instantaneous coefficient remains `(1 - fr) * gamma`, or `0.82 * gamma`
 at the default `fr=0.18`. Set `raman=False, fr=0` to use the full supplied
@@ -83,7 +85,7 @@ dense output; `locextrap=False` selects the compatible fourth-order scheme.
 
 | `backend` | Behavior |
 |---|---|
-| `"auto"` | Uses resident Rust evaluation when eligible; otherwise selects Python evaluation. Modal quadrature remains SciPy, with eligible temporal point arrays evaluated in Rust. |
+| `"auto"` | Uses resident Rust evaluation when eligible; otherwise selects Python evaluation. The 0.1.1 release wheels use SciPy modal quadrature and evaluate eligible temporal point arrays in Rust. |
 | `"native"` | Requires complete resident Rust evaluation. Raises for modal quadrature, changing profiles, custom responses and other ineligible configurations. |
 | `"python"` | Uses Python evaluation and SciPy modal quadrature with Rust stepping. |
 
@@ -91,6 +93,15 @@ Every path is Julia-free. Metadata records the selection, its reason, solver
 counts and FFT implementation. Modal results also report `point_evaluator` and
 `point_fft`; native point evaluation does not make the complete modal solve
 resident in Rust.
+
+**Unreleased source builds.** For constant built-in HE1m modes with
+eligible Rust points and reduced radial integration, look for
+`modal_projection="rust"` in the metadata. With the default rule,
+`quadrature="gk21-scipy"` means Rust computes the initial estimate and
+error sums. Python checks convergence and SciPy handles further refinement.
+The enclosing modal backend still reports `"python"`. Older wheels can
+lack `modal_projection`, so use `result.metadata.get("modal_projection")`
+when inspecting results across versions.
 
 `result.field` (also `Eomega` or `Eω`) has `(frequency, saved_position)` axes.
 Modal results use `(frequency, mode, saved_position)`, including a collection
@@ -156,6 +167,13 @@ positions, including retries and output stages. They must cover the final
 accepted step, which can extend beyond the last requested output. No sampled
 replacement is made for arbitrary functions. Density, area, dispersion and
 density-dependent responses refresh at the required position.
+
+**Unreleased source builds.** For a scalar carrier simulation with
+a fixed radius, a single gas and an explicit pressure gradient,
+the solver computes the group delay from the gas and cladding
+derivatives. This can affect the phase of earlier results, especially
+in the ultraviolet. The public `mode.dispersion` method retains its
+general finite-difference calculation.
 
 Variable linear propagation preserves Julia's endpoint exponential. Its
 complete error may be first order even with fifth-order nonlinear stepping.

@@ -100,6 +100,11 @@ def polarizability(gas, wavelength):
     """Single-particle linear susceptibility [m^3], at wavelength in metres."""
     gas = _gas(gas)
     um = _values(wavelength, 'wavelength', positive=True)*1e6
+    return _owned(_polarizability_um(gas, um))
+
+
+def _polarizability_um(gas, um):
+    # Also used with a complex step by the graded capillary frame.
     table_gas = 'He' if gas == 'HeJ' else gas
     if table_gas in _SELLMEIER:
         rho = _reference_density(gas, 1., 273.15)
@@ -116,7 +121,7 @@ def polarizability(gas, wavelength):
                  'SF6':(18997.7,8.27663e14,1.56833e10)}[gas]
         # The refractivity fit must become single-particle susceptibility (Luna #455).
         value = ((1+1e-8*(a+b/(c-(1e4/um)**2)))**2-1)/_reference_density(gas,1.01325,288.15)
-    return _owned(value)
+    return value
 
 
 def refractive_index(gas, wavelength, pressure=1., temperature=ROOMTEMP):

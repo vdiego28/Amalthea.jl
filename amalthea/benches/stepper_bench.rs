@@ -1,6 +1,7 @@
 use amalthea::stepper::Dopri5Stepper;
-use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
+use criterion::{BatchSize, BenchmarkId, Criterion, criterion_group, criterion_main};
 use num_complex::Complex;
+use std::hint::black_box;
 
 fn bench_stepper(c: &mut Criterion) {
     let mut group = c.benchmark_group("Dopri5 Stepper Step");
@@ -14,14 +15,34 @@ fn bench_stepper(c: &mut Criterion) {
     };
 
     for &size in &[512, 2048] {
-        let mut stepper = Dopri5Stepper::new(size, 1e-4, 1e-6);
-        let mut y = vec![Complex::new(1.0, 0.0); size];
-        let mut fsal_active = false;
+        // Prime FSAL outside the timed region. Reusing a decaying state
+        // indefinitely would eventually time subnormals or a zero field.
+        let prepared = || {
+            let mut stepper = Dopri5Stepper::new(size, 1e-4, 1e-6);
+            let mut y = vec![Complex::new(1.0, 0.0); size];
+            let mut fsal = false;
+            let (_, ok) = stepper
+                .step(&mut y, 0.0, 0.1, lin_op, rhs, &mut fsal)
+                .unwrap();
+            assert!(ok && fsal);
+            (stepper, y, fsal)
+        };
+        let advance = |(s, y, fsal): &mut (Dopri5Stepper, Vec<Complex<f64>>, bool)| {
+            let (next, ok) = s.step(y, 0.1, 0.1, lin_op, rhs, fsal).unwrap();
+            assert!(ok && next.is_finite() && next > 0.0);
+            black_box(y);
+        };
+        let mut check = prepared();
+        advance(&mut check);
+        assert!(
+            check
+                .1
+                .iter()
+                .all(|v| (*v - (-0.1_f64).exp()).norm() < 1e-10)
+        );
 
         group.bench_with_input(BenchmarkId::from_parameter(size), &size, |b, _| {
-            b.iter(|| {
-                let _ = stepper.step(&mut y, 0.0, 0.1, lin_op, rhs, &mut fsal_active);
-            });
+            b.iter_batched_ref(prepared, advance, BatchSize::PerIteration);
         });
     }
     group.finish();

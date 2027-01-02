@@ -1,10 +1,10 @@
-# Historical per-item wall-clock durations (seconds) for the `sim_multimode`
-# group, one item per process (measured 2026-07-28 via
-# parallel_group_tests.py --group sim-multimode --update-timings-only). Used
-# by the local and GitHub LPT schedulers.
-test_multimode.jl 257.1
-test_polarisation.jl 15.4
-test_polarisation_env.jl 31.6
-test_polarisation_field.jl 200.7
-test_transmodal_julia_threading.jl 6.0
-test_transmodal_vector_plasma.jl 19.8
+# Per-item wall times in seconds for LPT scheduling. Measured locally on
+# 2026-12-26 UTC with other checks running, using parallel_group_tests.py
+# --group sim-multimode --max-workers 3 --update-timings-only. Missing items use the
+# median. These estimates do not set correctness or performance limits.
+test_multimode.jl 250.4
+test_polarisation.jl 22.7
+test_polarisation_env.jl 44.1
+test_polarisation_field.jl 203.3
+test_transmodal_julia_threading.jl 31.3
+test_transmodal_vector_plasma.jl 31.0

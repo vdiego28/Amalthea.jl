@@ -57,10 +57,16 @@ class _ModalCapillary:
         self.variable=constructed or callable(radius) or profile.kind!='constant'
         self.quadrature=dict(rtol=kw['radial_integral_rtol'],atol=kw['modal_atol'],
                              maxevals=kw['modal_maxevals'],rule=kw['modal_rule'])
-        # Orthonormality is a physical x/y power integral, regardless of chosen RHS reduction.
+        fixed_he1 = radial and not self.variable
+        if fixed_he1:
+            # Only the internally built reference mode supplies the frame derivative.
+            self.modes[0]._batch_dispersion = True
+        # HE1m has Cartesian orientation (sin φ, cos φ) independent of θ.
+        # Integrate 2πr with both components even for a single-component RHS.
         if len(self.modes)>1:
             identity=np.eye(len(self.modes),dtype=complex)
-            overlap=_ModeSpace(self.modes,components='xy',full=True).at(0.).project(identity,lambda f,p:f,rtol=1e-10)
+            geometry = _ModeSpace(self.modes, components='xy', full=not fixed_he1).at(0.)
+            overlap = geometry.project(identity, lambda f,p: f, rtol=1e-10)
             error=np.hypot(overlap.error[...,0],overlap.error[...,1])*_POWER_FACTOR
             if np.any(np.abs(overlap.value*_POWER_FACTOR-identity)>np.maximum(error,32*np.finfo(float).eps)):
                 raise ValueError('selected modes do not form a power-orthonormal set')
@@ -70,11 +76,15 @@ class _ModalCapillary:
         self.evaluations=0;self.rhs_calls=0;self.max_error_ratio=0.;self.last_integral=None
         self._refresh(0.)
         self.native_points=None
+        self.radial_projection=None
         if (kw['backend']=='auto' and not self.variable and not self.custom_responses
                 and self.thg==grid.is_real and not any(response.plasma is not None for response in self.responses)):
-            from ._point_native import _NativePoints
+            from ._point_native import _NativePoints, _RadialProjection
             self.native_points=_NativePoints(self)
             self.backend_reason='serial SciPy modal quadrature with Rust point evaluation'
+            if radial and not full:
+                self.radial_projection=_RadialProjection(self.native_points.handle,self.space.at(0.))
+                self.backend_reason='adaptive modal quadrature with Rust radial projection'
         self.parameters=dict(radius=pulse_metadata(radius),flength=grid.zmax,
                              gas=pulse_metadata(self.gases if self.is_mixture else self.gases[0]),pressure=pulse_metadata(pressure),
                              **{key:pulse_metadata(value) for key,value in kw.items() if key not in ('modes','pulse','responses')})
@@ -173,9 +183,12 @@ class _ModalCapillary:
 
     def rhs(self,z,field):
         self._refresh(z)
-        geometry=self.space.at(z)
-        result=geometry.project(field,lambda spectrum,points:self.point_response(spectrum,points,z=z,
-                                               coordinate_system=geometry.kind),**self.quadrature)
+        if self.radial_projection is not None:
+            result=self.radial_projection(field,**self.quadrature)
+        else:
+            geometry=self.space.at(z)
+            result=geometry.project(field,lambda spectrum,points:self.point_response(spectrum,points,z=z,
+                                                   coordinate_system=geometry.kind),**self.quadrature)
         self.last_integral=result;self.evaluations+=result.evaluations;self.rhs_calls+=1
         if result.tolerance:self.max_error_ratio=max(self.max_error_ratio,result.error_norm/result.tolerance)
         return result.value
@@ -187,7 +200,9 @@ class _ModalCapillary:
         return np.fft.fft(np.fft.ifft(windowed,axis=0)*grid.twin[:,None],axis=0)
 
     def execution_metadata(self):
-        return dict(quadrature='scipy',quadrature_error_norm='global-l2',
+        cached = self.radial_projection is not None and self.quadrature['rule']=='gk21'
+        return dict(quadrature='gk21-scipy' if cached else 'scipy',quadrature_error_norm='global-l2',
+                    modal_projection='rust' if self.radial_projection is not None else 'python',
                     point_evaluator='rust' if self.native_points is not None else 'python',
                     point_fft='rustfft/realfft' if self.native_points is not None else 'numpy',
                     quadrature_evaluations=self.evaluations,quadrature_rhs_calls=self.rhs_calls,

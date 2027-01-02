@@ -11392,3 +11392,4844 @@ rejections. Against the [local Julia reference](#2026-12-20--shared-capillary-gr
 relative field errors were 3.70e-10 public and 8.36e-12 matched, and the
 same-input RHS error was 1.54e-15 (rounded up). The constant-pressure
 control differed by 0.01198. [Queue](../BACKLOG.md#start-here--current-resume-queue).
+
+## 2026-12-25 — Local performance snapshot at 4cb62814 — Codex
+
+Pushed the [Julia](PLANS.md#57-share-one-pressure-gradient-per-capillary-setup-2026-12-20)
+and [Python](PLANS.md#58-reuse-wavelength-data-in-python-gradient-propagation-2026-12-20)
+gradient changes to main at 4cb6281446b40a2f92dd85801795b55144fbdec1.
+No new production, harness or FFI changes during measurement.
+[Snapshot design](PYTHON_NATIVE_PLAN.md#post-repair-python-performance-snapshot--implementation-design).
+
+Evidence in `.rust_test_logs/phase-b-20261225/`. The previous temporary
+environments had been cleared. Rebuilt the local CPU library with
+`RUSTFLAGS="" AMALTHEA_CUDA_BUILD=off cargo build --release --locked`
+in amalthea/. Ran `python3 python-native/tools/export_oracles.py --output "$b/oracles"`
+and `python python-native/tools/wheel_validation.py build --output "$b/build"`
+using the temporary root recorded in path. Both manylinux builds passed
+auditwheel. Installed the source-rebuilt CPython 3.14 wheel with HDF5 in a
+fresh venv. The six test/test_python_performance.py checks passed.
+Reverified all 20 Julia 1.12.6 reference families (7,130 files) and retained
+raw workers and references under raw/ alongside the wheel, build manifest,
+per-run JSON, Markdown and logs in the evidence directory.
+
+Ran measure.sh for the cases below, then gnlse-raman-refined_repeat.
+The script runs test/python_performance/run.py and report.py separately per
+case. On Ryzen 5 5600X CPU 11 each accepted run used one thread, two warmups
+and ten randomized rounds. Medians in ms include setup and solve, excluding
+HDF5. Rust means the resident Julia backend. Python auto uses the default
+installed backend. The last column forces Python response evaluation.
+
+| Case | Julia | Rust | Python auto | Python responses |
+|---|---:|---:|---:|---:|
+| gnlse-kerr | 26.89 | 28.05 | 2.74 | 20.01 |
+| gnlse-raman | 24.33 | excluded | 3.27 | 32.82 |
+| gnlse-raman-refinement | 39.10 | excluded | 11.11 | 51.33 |
+| gnlse-raman-refined | 69.15 | 46.76 | 21.77 | 74.72 |
+| capillary-carrier | 24.69 | 24.59 | 10.16 | 37.33 |
+| capillary-adk | 34.15 | 30.58 | 16.22 | 62.11 |
+| capillary-raman | 30.78 | 29.93 | 10.30 | 39.13 |
+| modal-envelope | 29.62 | 28.44 | 135.55 | 171.11 |
+| modal-vector | 52.00 | 51.36 | 219.24 | 350.20 |
+
+Kerr custom callback median was 25.06 ms. Across Python paths maximum
+relative field error was 7.37e-12 and same-input RHS error 1.16e-14
+(rounded up). Minimum feature effect exceeded 4.46e-4. The documented
+Rust ADE versus FFT Raman discrepancy fell from 9.87e-5 to 1.25e-6 to
+3.12e-7 with refinement. Only the finest met 1e-6. Its first run remained
+diagnostic after 30 samples (Julia and Rust relative MAD 4.3% and 7.5%).
+A fresh repeat passed all unchanged gates. Python auto spent 174.24 ms
+solving modal-vector and 105.74 ms solving modal-envelope. These are local
+fixture measurements. [Queue](../BACKLOG.md#start-here--current-resume-queue).
+
+## 2026-12-25 — Sampled CPU Raman and setup provenance — Codex
+**Status at this checkpoint:** complete for CPU correctness.
+**Did:** In `src/Utils.jl` and `src/Output.jl`, stream the source snapshot
+into one buffer and share the commit lookup per output. In `src/Interface.jl`
+and `src/Raman.jl`, mark the GNLSE SDO response for sampled convolution.
+`src/RK45.jl` passes the tapered kernel to the new CPU export
+`native_set_raman_fft_samples` in `amalthea/src/native.rs`. Removed the two
+ADE exclusions from `test/python_performance/{cases.toml,run.py}`.
+**Design:** [§59](PLANS.md#59-output-provenance-during-julia-setup-2026-12-25)
+and [§60](PLANS.md#60-sampled-gnlse-oscillator-on-cpu-2026-12-25).
+**Tests:** From `4cb62814` plus local edits, evidence under
+`o=.rust_test_logs/next-4cb62814`. Ran
+`python3 test/validate.py --groups rust fields sim-interface io sim-propagation --max-workers 8 --log-dir "$o/validation"`.
+Bundle `20261225T224846Z-b6b49j81` passed the Rust and HDF5 checks,
+then Julia rust 43136/43147 (11 broken/skipped), fields 451/451, interface
+314/314, I/O 2385/2385 and propagation 48/48. CPU only.
+`test/test_output.jl` checks the file payload and header. Across the three
+grids in `test/test_native_raman_sio2.jl`, maximum relative error was
+2.01e-17 for one step and 1.10e-16 for the trajectory. Turning off Raman
+changed the Julia field by at least 0.0361. With
+`b=$(cat "$o/path")`, `"$b/installed/bin/python" -I "$o/raman.py"` ran
+fresh Rust workers against the retained December 25 Julia references.
+Coarse to fine field errors were 1.91e-14, 3.99e-14 and 3.64e-14. Maximum
+public output error was 5.39e-14 (rounded up). See `raman.log` and
+`compare/`. Historical snapshots unchanged.
+**Tracking:** [Queue](../BACKLOG.md#start-here--current-resume-queue).
+
+## 2026-12-25 — Local modal projection and paired timings — Codex
+**Status at this checkpoint:** complete for the reduced radial integrand.
+Julia setup timing remains diagnostic.
+**Did:** Added `ModalPoints.project_radial` in `python-native/src/points.rs`.
+`python-native/python/amalthea_native/{_point_native,modal}.py` reuse fixed
+geometry and matching node prefixes for one field. SciPy retains control
+of integration. Added `modal_projection` metadata and tests in
+`python-native/tests/test_native_points.py`.
+**Design:** [§61](PLANS.md#61-fuse-radial-modal-integrands-2026-12-25)
+and [§59](PLANS.md#59-output-provenance-during-julia-setup-2026-12-25).
+**Gotchas:** The first build rejected a test edit during packaging. Both
+wheels and audits passed on a fresh build with unchanged inputs.
+**Tests:** Evidence under `o=.rust_test_logs/next-4cb62814`, with
+`b=$(cat "$o/path")`. In the tools environment ran
+`python python-native/tools/wheel_validation.py build --output "$b/verified"`.
+Installed the source wheel in a separate copy of the baseline environment.
+`"$b/candidate/bin/python" -I "$o/tests.py" modal native_points spatial modal`
+passed 194/194 with retained Julia fixtures (`modal.xml`).
+`bash "$o/measure.sh"` used one thread on CPU 11 of diego-MS-7C56,
+alternating order with two warmups, comparing the installed 4cb62814
+wheel with the local source wheel. For each modal case 10 pairs passed
+the unchanged stability criteria, with five accepted steps and zero
+rejections. Vector solve medians were 176.32 → 84.06 ms and complete
+222.16 → 129.69 ms. Envelope solve was 106.06 → 55.30 ms and complete
+135.75 → 85.03 ms. Both kept 6084 requested evaluations. Relative field
+error versus Julia stayed below 6.4e-15 and same-input RHS below 1.25e-15.
+See `modal-{vector,envelope}/results.json`. Eight-solve profiles with
+`python -I .rust_test_logs/v111/solve.py test/python_performance/cases.toml modal-vector auto`
+showed quadrature at 1.611 s before and 0.730 s after.
+
+For Julia, `julia --project --startup-file=no "$o/profile.jl" "$PWD/test/python_performance/cases.toml" gnlse-kerr julia`
+measured setup allocations of 34,468,904 → 3,258,600 bytes. Two isolated
+4cb62814 copies with identical manifests, CPU libraries and backlog edits
+differed only in Utils and Output. Cold, check and control arrays matched
+exactly. The paired setup comparison and fresh repeat
+(`"$b/installed/bin/python" -I "$o/repeat/setup.py"`) reached 30 pairs
+each. Median setup was 21.00 → 10.79 ms and 19.62 → 10.77 ms. Baseline
+relative MAD of 4.9% and 8.7% exceeded 3%, so neither is an accepted
+speedup. See `results.json` and `repeat/results.json`.
+**Tracking:** [Queue](../BACKLOG.md#start-here--current-resume-queue).
+
+## 2026-12-25 — Setup variance and radial GK21 pilot — Codex
+**Status at this checkpoint:** complete locally. Julia timing is diagnostic.
+**Design:** [§62](PLANS.md#62-diagnose-setup-variance-and-streamline-radial-quadrature-2026-12-25).
+**Did:** Traced setup in isolated Julia workers. Added a batched initial
+GK21 estimate for fixed Rust radial projections in
+`python-native/python/amalthea_native/{quadrature,_point_native,modal}.py`.
+`_RadialGK21` shares the 21 Kronrod values with the signed error sum and
+retains the independently rounded Gauss nodes. SciPy still handles adaptive
+retries. Updated execution metadata and `python-native/README.md`.
+**Gotchas:** No GC time was recorded inside setup. The baseline's assembly
+time ranged from 3.12 to 8.32 ms and correlated with minor page faults
+(r=0.993). Replacing just string assembly in the baseline process, keeping
+both Git lookups, reduced median minor faults from 3711.5 to 19 and
+assembly time from 7.03 to 0.48 ms. In this comparison, Git time was
+6.90 and 6.62 ms. The single-lookup version measured 3.52 ms in the
+separate component trace. Baseline setup relative MAD exceeded 3% in
+all three runs. No accepted Julia speedup.
+**Tests:** At `4cb62814` plus local edits on diego-MS-7C56, evidence under
+`o=.rust_test_logs/pilot-4cb62814`, `b=$(cat "$o/path")`. Ran
+`"$b/installed/bin/python" -I "$o/setup.py"` and the corresponding
+`parts/setup.py` and `buffer/setup.py` scripts for GC, component and
+buffer-only traces. Each used 30 alternating pairs after two warmups
+on CPU 11 with one thread. Cold, check and control arrays matched
+exactly, with 43 accepted and one rejected step per measured solve.
+Raw samples and statistics are in each directory's `results.json`.
+
+Ran `python python-native/tools/wheel_validation.py build --output "$b/pilot"`
+in the tools environment. Both wheel builds and audits passed. Installed
+the source wheel into a separate copy of the previous environment.
+`"$b/pilot-env/bin/python" -I "$o/tests.py" focused native_points spatial`
+passed 104/104 with the retained Julia fixtures (`focused.xml`), including
+single interval, split, adaptive retry, evaluation budget, nonfinite and
+alternate-rule checks. No Julia or Rust source changes in this unit.
+
+`bash "$o/measure.sh"` compared the preceding §61 wheel with this one
+using two warmups and 10 stable alternating pairs on CPU 11. Both retained
+6084 logical evaluations, five accepted steps, zero rejected steps, and
+identical cold, check, control and RHS array hashes. Maximum relative
+field error against Julia was below 6.4e-15 and RHS error below 1.25e-15.
+Vector solve medians were 84.33 → 48.29 ms, complete 129.71 → 94.19 ms.
+Envelope solve medians were 55.88 → 27.12 ms, complete 85.78 → 57.11 ms.
+See `modal-{vector,envelope}/results.json` and the corresponding profiles.
+Across eight solves, projection calls dropped from 1872 to 936. Setup
+medians rose slightly from 45.38 to 45.87 ms and 29.67 to 29.96 ms.
+**Tracking:** [Queue](../BACKLOG.md#start-here--current-resume-queue).
+
+## 2026-12-25 — Fixed HE1 modal setup — Codex
+**Status at this checkpoint:** complete locally.
+**Design:** [§63](PLANS.md#63-constant-he1-modal-setup-2026-12-25).
+**Did:** In `python-native/python/amalthea_native/modal.py`,
+`_ModalCapillary` uses the radial x/y power overlap and batches the
+reference mode's first derivative for internally constructed HE1m modes
+at constant pressure and radius. Updated `python-native/README.md` and
+`python-native/tests/test_modal.py`. Ten profiled setups attributed
+0.526 of 0.615 s (vector) and 0.375 of 0.461 s (envelope) to overlap
+validation. This fell to 0.030 and 0.025 s respectively.
+**Tests:** At `4cb62814` plus local edits, evidence under
+`o=.rust_test_logs/setup-4cb62814`, `b=$(cat "$o/path")`.
+Ran `python python-native/tools/wheel_validation.py build --output "$b/setup-build"`
+in the tools environment. Both builds and audits passed. Installed the
+source wheel in a separate copy of the preceding wheel environment.
+With `py="$b/setup-env/bin/python"` and the retained Julia fixtures,
+`"$py" -I "$o/tests.py" focused native_points spatial gradient_batching`
+passed 130 tests. `PYTEST_ADDOPTS='-k vector-PPT-real' "$py" -I "$o/tests.py" ppt modal`
+passed one and `PYTEST_ADDOPTS='-k "not full-plasma and not vector-PPT-real"' "$py" -I "$o/tests.py" modal modal`
+passed 95. Two full-plasma cases using HE21, TE01 and TM01 were outside
+the changed path. See `focused.xml`, `ppt.xml`, `modal.xml`. Radial and
+full overlaps differed by less than 1e-13 in power units, scalar and
+batched operators agreed within 1e-13, and a 1e-5 rad deviation from
+orthogonal orientations was rejected.
+
+`bash "$o/measure.sh"` compared the §62 and §63 source wheels on
+diego-MS-7C56 CPU 11 with one thread, two warmups and ten alternating
+pairs per case. All setup, solve and complete medians passed the stability
+checks. Vector setup fell from 45.56 to 5.98 ms, complete 93.88 to
+54.17 ms. Envelope setup fell from 29.89 to 4.38 ms, complete 57.34 to
+31.83 ms. Solve medians changed by less than 0.6% (48.24 to 48.27 ms
+and 27.27 to 27.43 ms). Cold, check, control and RHS arrays matched the
+preceding wheel byte for byte. Relative field error against Julia stayed
+below 6.4e-15 and RHS below 1.25e-15. See `modal-{vector,envelope}/results.json`
+and the corresponding `.before` and `.profile` files.
+**Tracking:** [Queue](../BACKLOG.md#start-here--current-resume-queue).
+
+## 2026-12-25 — Repeated radial nodes in Rust — Codex
+**Status at this checkpoint:** complete locally.
+**Design:** [§64](PLANS.md#64-profile-rust-radial-batches-2026-12-25).
+**Did:** In `python-native/src/points.rs`, `ModalPoints.project_radial`
+now computes one response per bit-identical geometry row and Jacobian
+within each batch. Reverse projection uses separate scalar and vector
+loops and restores the repeated rows in order. Updated
+`python-native/README.md` and `python-native/tests/test_native_points.py`.
+The shared Rust engine, Julia, ABI and quadrature budgets are unchanged.
+**Gotchas:** The initial growing buffer increased synthesis time. The
+indexed buffer recovered that cost. The 31 signed nodes include 22 or
+23 distinct radii on these fixtures. Near matches still run separately.
+
+**Tests:** At `4cb62814` plus local edits, evidence under
+`o=.rust_test_logs/projection-4cb62814`, `b=$(cat "$o/path")`.
+Ran `bash "$o/profile.sh" TAG` at each stage with tags `radial-before`,
+`radial-after` and `radial-index`. Separate timed builds excluded one
+warmup solve, then recorded eight solves in each `*.times` file. Vector
+synthesis, temporal and projection means in ms went from 2.61/17.86/8.20
+to 2.15/13.14/4.02, envelope from 1.04/9.64/3.73 to 0.90/6.98/1.69.
+
+Uninstrumented `python python-native/tools/wheel_validation.py build --output "$b/projection-build"`
+passed checkout and source builds and audits. Installed the wheels into
+separate copies of the §63 environment. With `py="$b/projection-env/bin/python"`,
+`"$py" -I "$o/tests.py" focused native_points spatial` passed 106/106,
+and `PYTEST_ADDOPTS='-k "not full-plasma and not vector-PPT-real and not test_independent_modal"' "$py" -I "$o/tests.py" modal modal`
+passed 46 selected tests. The native point suite includes independent
+Julia trajectories for eligible modes. These are targeted checks only.
+`"$b/projection-checkout/bin/python" -I "$o/tests.py" checkout native_points`
+passed 56/56. Both wheels ran `python -I python-native/examples/modal_capillary.py`
+and `python -I python-native/examples/custom_mode.py` end to end.
+`rustfmt --edition 2024 --check python-native/src/points.rs` and
+`git diff --check` passed.
+
+`bash "$o/measure.sh"` compared §63 and §64 source wheels on diego-MS-7C56,
+CPU 11, one thread, two warmups and ten alternating pairs per case.
+All setup, solve and complete medians passed stability checks. Vector
+solve fell from 48.47 to 39.24 ms and complete from 54.40 to 45.25 ms.
+Envelope solve fell from 27.64 to 22.86 ms and complete from 32.07 to
+27.22 ms. All cold, check, control and RHS array hashes matched, with
+unchanged quadrature counts, five accepted steps and no rejections.
+Maximum relative field error versus Julia was below 6.4e-15 and same-input
+RHS below 1.25e-15. See `modal-{vector,envelope}/results.json`.
+**Tracking:** [Queue](../BACKLOG.md#start-here--current-resume-queue).
+
+## 2026-12-25 — Rust radial quadrature accumulation — Codex
+**Status at this checkpoint:** complete locally.
+**Design:** [§65](PLANS.md#65-accumulate-the-radial-gk21-rule-in-rust-2026-12-25).
+**Did:** Added optional signed weights to `ModalPoints.project_radial`
+in `python-native/src/points.rs`. Return the estimate and absolute real
+and imaginary error components for the fixed radial GK21 pilot.
+`python-native/python/amalthea_native/{_point_native,quadrature}.py`
+select this path when the full 31-node batch fits. Python retains the
+52 logical evaluations per region, component checks, global acceptance
+and SciPy refinement. Updated `python-native/README.md` and
+`python-native/tests/test_native_points.py`. No shared engine or Julia edits.
+**Gotchas:** Repeated geometry rows have different weights. Include each
+in the signed sum in its original position. A reversed HE11/HE14 input
+exercises refinement after a failed pilot, including the exact budget
+and a one-evaluation shortfall.
+
+**Tests:** At `4cb62814` plus local edits, evidence under
+`o=.rust_test_logs/accumulate-4cb62814`, `b=$(cat "$o/path")`.
+`python python-native/tools/wheel_validation.py build --output "$b/accum-build"`
+passed both CPU wheel builds and audits. Installed each wheel into a
+separate copy of the §64 environment. With retained Julia fixtures,
+`"$b/accum-source/bin/python" -I "$o/tests.py" focused native_points spatial`
+passed 110/110. `bash "$o/extra.sh"` passed 46 selected modal tests
+(52 deselected), 60 checkout-wheel point tests and the complete
+`modal_capillary.py` and `custom_mode.py` examples on each wheel.
+Scalar and vector signed reductions matched NumPy exactly. The adaptive
+retry matched the small-batch reference in values, errors and counts.
+Weight validation and overflow checks passed. These were targeted suites.
+`rustfmt --edition 2024 --check python-native/src/points.rs` and
+`git diff --check` passed.
+
+`bash "$o/measure.sh"` compared the §64 and §65 source wheels on
+diego-MS-7C56, CPU 11, one thread, two warmups and ten alternating
+pairs per case. Setup, solve and complete medians passed stability
+checks. Vector solve dropped from 39.15 to 31.51 ms and complete from
+45.13 to 37.53 ms. Envelope solve dropped from 22.97 to 18.01 ms
+and complete from 27.32 to 22.37 ms. All cold, check, control and
+same-input RHS array hashes matched, with 6084 logical evaluations,
+five accepted steps and no rejections. Relative field error against
+Julia stayed below 6.4e-15 and RHS below 1.25e-15. See
+`modal-{vector,envelope}/results.json` and the paired profiles.
+**Tracking:** [Queue](../BACKLOG.md#start-here--current-resume-queue).
+
+## 2026-12-25 — Temporal profile handoff — Codex
+**Status at this checkpoint:** documentation complete. Profiling remains queued.
+**Did:** Recorded the [next local priority](../BACKLOG.md#modal-temporal-profile)
+and [kernel map](ARCHITECTURE.md#python-modal-temporal-kernels). Consolidated
+the local project guide and kernel wiring instructions into `AGENTS.md` and
+removed the obsolete local guide. Both paths are Git-ignored. Refreshed the
+changelog, Python guide, support and design references, math and validation
+notes. Corrected stale references in comments and docstrings. No numerical
+implementation or benchmark results changed.
+**Design:** [§65](PLANS.md#65-accumulate-the-radial-gk21-rule-in-rust-2026-12-25)
+defines the control for this investigation.
+**Gotchas:** With `o=.rust_test_logs/accumulate-4cb62814` and
+`b=$(cat "$o/path")`, the retained control is under
+`$b/accum-build/wheels/source/`, installed in `$b/accum-source`.
+The recorded SHA-256 is
+`f386e7349b1160e40e147534cea14b5e91b3c09a7027a4884717e6c7170dcd65`.
+The only difference between the wheel manifest's source hashes and the
+current wheel inputs was the documentation reference in
+`amalthea/src/fftw.rs:20`. Preserve that manifest with the original
+artifact. A new checkout build needs its own manifest.
+**Tests:** Compared both cases' `results.json` candidate digests and used
+`test/python_performance/run.py`'s `installed_matches` against each recorded
+installation. Both matched. `"$b/accum-source/bin/python" -I test/test_python_performance.py -v`
+passed 6/6. Checked the source links against the local dispatch and
+kernel definitions, verified both ignored paths on disk, ran
+`python3 "$o/check_handoff.py"` for local Markdown links and
+`git diff --check`. No hosted CI or numerical suites were run for this
+documentation update.
+**Tracking:** [Resume queue](../BACKLOG.md#start-here--current-resume-queue).
+
+## 2026-12-25 — Test audit inventory — Codex
+
+**Did** — Made the repository-wide test audit the first item in
+[BACKLOG](../BACKLOG.md#test-suite-audit), updated the local ignored
+`AGENTS.md` handoff and created [TEST_AUDIT_LOG](../TEST_AUDIT_LOG.md).
+Recorded the starting inventory and checked Julia parallel group selection.
+**Design** — The [review criteria](../TEST_AUDIT_LOG.md#review-criteria)
+cover correctness, setup, test practices, improvements and evidence needed
+to merge or remove a case without losing required coverage.
+**Gotchas** — Rust build-policy tests live in `build.rs`. Python's
+`parallel_group_tests.test_roots` is a helper. Source totals alone cannot
+establish which cases run.
+**Tests** — With `o=.rust_test_logs/test-audit-20261225`,
+`python3 "$o/inventory.py"` confirmed the six source counts in the inventory
+and 139 distinct Julia scheduler IDs across eight groups (`counts.txt`).
+`python3 "$o/links.py"` and `git diff --check` passed. No test bodies ran.
+**Tracking** — [Resume with serial discovery](../BACKLOG.md#test-suite-audit).
+Individual case reviews and changes are pending.
+
+## 2026-12-26 — Test discovery and orchestration — Codex
+
+**Did** — Reconciled serial and parallel Julia discovery, listed Cargo
+and Python cases and repaired false success for missing groups, unmatched
+bucket requests, malformed summaries and empty timing probes. Updated
+`test/runtests.jl`, `run_group_bucket.jl`, scheduler and full-gate scripts,
+manifest and Python runner tests. No FFI changes.
+**Design** — [§66](PLANS.md#66-repository-test-audit-2026-12-26-utc).
+**Gotchas** — A valid file could hide a missing one. The serial manifest
+used a second copy of the scheduler's regex. A Julia Broken column may
+represent a deliberately skipped hardware check.
+**Tests** — [Commands and results](../TEST_AUDIT_LOG.md#2026-12-26--scheduling-and-gate-orchestration)
+in `.rust_test_logs/test-audit-20261226/`. All 139 distinct Julia identities
+agree. The corrected scheduler and validation tests passed 17 and 11 cases,
+and the manifest passed 425 assertions. Mixed and empty requests failed.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit) continues.
+
+## 2026-12-26 — Tooling case audit — Codex
+
+**Did** — Reviewed the remaining nine tooling modules and adjusted local
+validation helpers and `.github/workflows/run_tests.yml` selections.
+**Design** — [Tooling criteria](PLANS.md#validation-tooling-and-artifact-checks).
+**Gotchas** — Short JUnit fixtures could mask failing-case detection. A
+synthetic transport could write to the enclosing workflow's output.
+**Tests** — `.venv/bin/python -m unittest discover -s test -v` passed
+125/125. [Detailed decisions](../TEST_AUDIT_LOG.md#2026-12-26--validation-and-release-tooling)
+and `.rust_test_logs/test-audit-20261226/green-tooling.log` cover these
+local checks. No release action or remote validation.
+**Tracking** — [Audit queue](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-26 — Julia-backed Python test review — Codex
+
+**Did** — Consolidated forwarding and output checks in `python/tests/`,
+isolated mocks, verified actual native dispatch and repaired the invalid
+gas and HDF5 integration checks. No wrapper implementation changes.
+**Design** — [§66 wrapper](PLANS.md#julia-backed-python-tests).
+**Gotchas** — Missing arguments could masquerade as invalid gas handling.
+Mocked conversion hid alias and Symbol regressions.
+**Tests** — [Wrapper evidence](../TEST_AUDIT_LOG.md#2026-12-26--julia-backed-python-wrapper)
+in `.rust_test_logs/test-audit-20261226/`. Required local pytest passed
+53/53 including four real integrations. The alias/Symbol negative control
+failed 14 cases as expected.
+**Tracking** — [Audit queue](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-26 — Julia I/O and fixture review — Codex
+
+**Did** — Isolated output, scan, FFTW and HDF5 setups. Consolidated repeated
+queue and output tests, repaired weak scan callbacks and checked mixture,
+stats, plasma propagation and native scan writes. No ABI changes.
+**Design** — [§66 I/O](PLANS.md#io-queues-and-shared-fixtures).
+**Gotchas** — The old vector test only compared input. The 50 mm comparison
+needed tighter integration through compression. Two distinct HDF5
+overwrite behaviors have [standalone reproducers](../TEST_AUDIT_LOG.md#2026-12-26--hdf5-overwrite-reproducers).
+**Tests** — [Commands](../TEST_AUDIT_LOG.md#2026-12-26--julia-baseline-and-focused-command-convention)
+and [per-file checks](../TEST_AUDIT_LOG.md#2026-12-26--io-and-shared-fixtures)
+in `.rust_test_logs/test-audit-20261226/`. All focused selections passed.
+The largest vector error was 4.45e-13, with a 0.259 ADK effect at 15 mm.
+**Tracking** — [HDF5 follow-up](../BACKLOG.md#hdf5-overwrite-behavior).
+
+## 2026-12-26 — Fields and nested test evidence — Codex
+
+**Did** — Reviewed all nine fields items and added optional per-worker
+test-set evidence to `test/run_group_bucket.jl`.
+**Design** — [Fields](PLANS.md#field-generation-gradients-and-diagnostics)
+and [nested evidence](PLANS.md#nested-julia-evidence).
+**Gotchas** — Positive delay cases were repeated and the sign of carrier
+phase was discarded. TestItemRunner returned nothing in the first report
+attempt. Capturing its child set resolves this.
+**Tests** — [Focused results](../TEST_AUDIT_LOG.md#2026-12-26--fields-noise-and-processing)
+in `.rust_test_logs/test-audit-20261226/`. The four fields selections
+passed 269, 147, 149 and 49 direct assertions. The new report recorded
+58 passes and one intentional skip over two controls (`control-sets2`).
+**Tracking** — [Audit queue](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-26 — Multimode tests and I/O timings — Codex
+
+**Did** — Consolidated the rotation and modal reference solves, exercised
+callback safety and refreshed per-item I/O costs. Recorded the propagated
+pulse setup failure separately. No ABI changes.
+**Design** — [§66 propagation](PLANS.md#propagation-and-multimode-controls).
+**Gotchas** — The complex envelope fixture used real-field Kerr. Scratch
+independence requires checking each mutable array.
+**Tests** — [Commands and results](../TEST_AUDIT_LOG.md#2026-12-26--io-scheduling-and-multimode)
+under `.rust_test_logs/test-audit-20261226/`. All eight I/O items measured,
+19 + 33 multimode assertions and 49 assertions with four threads passed.
+The largest rotation discrepancy was below 2e-14.
+**Tracking** — [Pulse follow-up](../BACKLOG.md#propagators-on-circular-and-elliptical-pulses)
+and [audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-26 — Propagation fixtures and resolution — Codex
+
+**Did** — Tested all seven propagation items, including signed Kerr,
+causal Raman, GNLSE, linear propagation and radial and Cartesian diffraction.
+**Design** — [§66](PLANS.md#propagation-and-multimode-controls).
+**Gotchas** — Unequal harmonic bands and inadequate transverse sampling
+affected two new comparisons. Resolved both by independent controls.
+**Tests** — [Focused checks and measurements](../TEST_AUDIT_LOG.md#2026-12-26--propagation)
+in `.rust_test_logs/test-audit-20261226/`. All seven passed in focused
+selections. Worst radial peak discrepancy was 8.724e-6. GNLSE phase
+errors stayed below 9e-15.
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-26 — Interface fixtures — Codex
+
+**Did** — Consolidated modal input, scaling and propagator checks.
+Added explicit defaults, alias and dispatch assertions. Refreshed timing
+estimates. No ABI changes.
+**Design** — [§66](PLANS.md#interface-fixtures-and-defaults).
+**Gotchas** — The old elliptical loop ignored its mode parameter and a
+second pulse width was measured at the second save. The propagated pulse
+and odd-length frequency issues have independent reproductions.
+**Tests** — [Local timing selection](../TEST_AUDIT_LOG.md#2026-12-26--interface-and-aliases)
+passed all eight items, 638 assertions. Evidence in
+`.rust_test_logs/test-audit-20261226/interface-timed/`.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit) and
+[odd frequencies](../BACKLOG.md#odd-length-frequency-bins).
+
+## 2026-12-26 — All 14 physics items — Codex
+
+**Did** — Reviewed mathematical transforms, grid validation, operators,
+solver order, materials, rates, tapers, mode integrals and reconstruction.
+Consolidated raw quadrature, overlap and trajectory fixtures.
+**Design** — [Physics review](PLANS.md#physics-tests).
+**Gotchas** — Signed maxima hid spline overshoot. The THG grid setting
+did not reach the operator. Off-grid selection and mode-list lengths
+were unchecked. Recorded three separate implementation findings.
+**Tests** — [Numerics](../TEST_AUDIT_LOG.md#2026-12-26--mathematical-methods-and-grids)
+and [material and mode checks](../TEST_AUDIT_LOG.md#2026-12-26--materials-ionisation-and-modes)
+in `.rust_test_logs/test-audit-20261226/`. All focused items passed.
+Maximum adaptive oscillator error 4.72e-11. Taper effect 0.23377 vs
+9.738e-4 discrepancy.
+**Tracking** — [Audit and product issues](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-26 — Low-level example audit — Codex
+
+**Did** — Hardened `test/test_examples_smoke.jl` selection and verification
+through each actual solver call.
+**Design** — [Example checks](PLANS.md#executable-examples-and-auxiliary-checks).
+**Gotchas** — A textual reference could pass the old run detector. Implicit
+imports could conceal broken scripts.
+**Tests** — All ten [examples and harness controls](../TEST_AUDIT_LOG.md#2026-12-26--low-level-examples)
+passed 102 checks, each with all 201 saves at 5 mm.
+See `.rust_test_logs/test-audit-20261226/examples-1.log`.
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-26 — ABI, backend selection and eligibility — Codex
+
+**Did** — Strengthened pointer, scan and dispatch cases in both Julia
+test roots. Consolidated default workloads, observed fresh stepper reports
+and checked rejection reasons, density probes, Kerr THG variants and
+the bare linear stepper. No export changes.
+**Design** — [Selection](PLANS.md#native-tests-and-shared-controls)
+and [distance controls](PLANS.md#native-stepper-controls).
+**Gotchas** — The raw queue test permitted persistent I/O errors and
+a test description attributed a Kerr rejection to Raman. A CPU-only
+build fell back to Vulkan as expected on the host and failed the new
+required-CUDA assertion.
+**Tests** — [ABI](../TEST_AUDIT_LOG.md#2026-12-26--julia-abi-and-installation)
+and [selection](../TEST_AUDIT_LOG.md#2026-12-26--backend-settings-and-fallback)
+under `.rust_test_logs/test-audit-20261226/`. Five focused CPU selections
+passed 33, 97, 47, 78 and 126 checks. Maximum dense error below 5.284e-14.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit) including the
+separate build with CUDA required.
+
+## 2026-12-26 — Mode-averaged reference independence — Codex
+
+**Did** — Shared accepted-step and distance checks in
+`test/native_comparison.jl` and strengthened phase 1 and both phase 2 cases.
+**Design** — [Native stepper controls](PLANS.md#native-stepper-controls).
+**Gotchas** — A Julia PPT response with an active handle still uses the
+Rust vector kernel. The final accepted state can overshoot the requested z.
+**Tests** — [166 passes](../TEST_AUDIT_LOG.md#2026-12-26--mode-averaged-cpu-reference-comparisons)
+in `.rust_test_logs/test-audit-20261226/early-1.log`. Active plasma changed
+the field by 0.0255064 with less than 3.46e-15 discrepancy.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-27 — Kernel selection, numerical controls and scheduling — Codex
+
+**Status at this checkpoint** — Complete for the six kernel items.
+**Did** — Combined the dispersion grids, tested signed rates, Raman
+eligibility, callback solver and real and complex QDHT with isolated
+selection. Updated measured timings for the non-native Julia groups.
+**Design** — [Per-kernel interfaces](PLANS.md#per-kernel-interfaces).
+**Gotchas** — Scalar reduced loss disagrees with both batched models.
+Resident dispatch used to bypass the per-kernel transform.
+**Tests** — [Selections, counts and measurements](../TEST_AUDIT_LOG.md#2026-12-27--six-julia-kernel-cases)
+under `.rust_test_logs/test-audit-20261226/`. Dispersion, response and
+stepper/transform selections passed 205, 47 and 208 checks. QDHT errors
+were below 2e-15 for effects above 0.0068.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit) and
+[reduced loss](../BACKLOG.md#reduced-marcatili-loss).
+
+## 2026-12-27 — Cold loads, spatial solvers and active plasma — Codex
+
+**Did** — Added a scoped test loader, spatial fixtures, thread and GC
+checks in `test/native_comparison.jl` and independently configured rates.
+**Design** — [Cold package loads](PLANS.md#cold-package-loads) and
+[spatial tests](PLANS.md#spatial-modal-and-threading-tests).
+**Gotchas** — A legacy stepper opt-in alone reproduces a null call
+during precompilation. A small beam and coarse QDHT hid a linear result.
+**Tests** — [Loader probes](../TEST_AUDIT_LOG.md#2026-12-27--cold-package-load)
+and [spatial evidence](../TEST_AUDIT_LOG.md#2026-12-27--spatial-fields-and-ionisation)
+under `.rust_test_logs/test-audit-20261226/`. All 139 selections agree.
+Spatial and ADK runs passed 389 checks. Maximum endpoint error below
+3.75e-15, minimum active plasma effect above 5.56e-5.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit) and
+[cold load](../BACKLOG.md#cold-load-with-the-callback-stepper).
+
+## 2026-12-27 — Input noise controls — Codex
+
+**Did** — Shared the four native noise cases and used the selected
+transform for the withdrawn nonlinear model in `test/test_noise.jl`.
+**Design** — [Shot noise](PLANS.md#shot-noise).
+**Gotchas** — Two rejected steps could pass the old agreement check.
+**Tests** — [102 fields and 164 native checks](../TEST_AUDIT_LOG.md#2026-12-27--noise-input-and-retirement)
+under `.rust_test_logs/test-audit-20261226/`. Effects above 3.8e-5,
+endpoint errors below 7.64e-16.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-27 — Modal projection and worker parity — Codex
+
+**Did** — Shared `test/native_modal.jl` and checked nonlinear transfer,
+projection, phase, FFT/ADE Raman, worker-local state and collection.
+**Design** — [Modal projection controls](PLANS.md#modal-projection-controls).
+**Gotchas** — At zero angle the TM y component has no response. Equal
+in-phase signals cannot distinguish the conjugate envelope term.
+**Tests** — [791 checks passed](../TEST_AUDIT_LOG.md#2026-12-27--modal-projection-raman-and-workers)
+under `.rust_test_logs/test-audit-20261226/`. Active TM effect 0.01834.
+Raman endpoint error below 1.028e-6 for a 0.0007 effect.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-27 — Variable operators and rejected trials — Codex
+
+**Did** — Strengthened both wrappers, tapers, graded free space and
+gas gradients in `test/native_{comparison,modal,gradient,spatial}.jl`.
+**Design** — [Longitudinal controls](PLANS.md#longitudinal-and-wrapped-modes).
+**Gotchas** — Unchanged fields after a rejected trial gave zero error.
+The dense propagator used the two-fifths operator on both variable
+spatial paths. The observed accepted-state comparisons remain valid.
+**Tests** — [508 gradient/wrapper, 228 taper and 35 free checks passed](../TEST_AUDIT_LOG.md#2026-12-27--wrapped-modes-tapers-and-pressure-gradients).
+Errors below 2.77e-7 on accepted states. The [interpolation probe](../TEST_AUDIT_LOG.md#2026-12-27--variable-spatial-dense-output)
+reached 0.0008774 error one float below a free-space endpoint.
+Evidence under `.rust_test_logs/test-audit-20261226/`.
+**Tracking** — [Dense output](../BACKLOG.md#variable-spatial-operators-in-dense-output)
+and [audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-27 — Mixture species weights — Codex
+
+**Did** — Reused `test/native_mixture.jl` for all geometries and
+retained matched controller checks in `test/native_comparison.jl`.
+**Design** — [Mixtures](PLANS.md#gas-mixtures).
+**Gotchas** — Changing the refractive index could mask a missing species.
+The original averaged trial was rejected.
+**Tests** — [333 passes](../TEST_AUDIT_LOG.md#2026-12-27--four-gas-mixture-geometries)
+in `.rust_test_logs/test-audit-20261226/mixture-{wave-2,spatial-1}.log`.
+Smallest isolated effect 8.68e-5, errors below 4.81e-16.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-27 — Raman setup and numerical checks — Codex
+
+**Did** — Shared molecular and GNLSE controls in `test/native_raman.jl`
+and `test/native_gnlse.jl`. Corrected the Phase 4 explanation in MATH
+and the acceptance rules in TESTING.
+**Design** — [Raman propagation](PLANS.md#raman-propagation).
+**Gotchas** — An unchanged field on rejection hid a 2.13% initial RHS
+change. Independent unseeded launches confounded the silica control.
+**Tests** — [544 checks passed](../TEST_AUDIT_LOG.md#2026-12-27--raman-propagation)
+under `.rust_test_logs/test-audit-20261226/`. The 1 mm carrier error
+was 1.26e-9 against an effect of 1.81e-6. All isolated controls cleared
+their respective bounds.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-27 — Dense output and device dispatch — Codex
+
+**Did** — Reviewed all three `test_native_dense_order5.jl` cases,
+`test_native_gpu_dispatch.jl` and the device branch of the Julia FFI
+probe. Added `test/native_dense.jl` and `test/cuda_controls.jl`.
+**Design** — [Interpolation](PLANS.md#dense-output-and-explicit-device-checks)
+and [policy](PLANS.md#gpu-dispatch-policy).
+**Gotchas** — Separate unthresholded ADK selection from propagation.
+Use the per-particle scale in synthetic oscillator banks.
+**Tests** — [429 CPU and 505 strict host checks](../TEST_AUDIT_LOG.md#2026-12-27--dense-output-and-gpu-policy)
+in `.rust_test_logs/test-audit-20261226/{dense-cpu-1,cuda-dispatch-2}.log`.
+Fifth-order error fell by factors above 60 and CUDA quartic by 29.77–31.43.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-27 — Mode-averaged CUDA controls — Codex
+
+**Did** — Consolidated `test/test_native_cuda.jl` into the same three
+IDs with shared `cuda_mode_avg.jl` and `cuda_controls.jl` helpers.
+**Design** — [CUDA trajectories](PLANS.md#cuda-mode-averaged-trajectories).
+**Gotchas** — Guard against captured fixture variables, an inactive
+low-field PPT response and the two orders of dense output.
+**Tests** — [810 host checks](../TEST_AUDIT_LOG.md#2026-12-27--cuda-mode-averaged-fields)
+in `.rust_test_logs/test-audit-20261226/cuda-mode-2.log`. Strong ADK and
+PPT changed the field by 0.001525 and 0.00705. The seven-stage CPU
+reconstruction agreed with the adaptive GPU output within 3.79e-16.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-27 — Spatial CUDA Kerr — Codex
+
+**Did** — Consolidated radial and Cartesian real and envelope tests
+in `test/cuda_spatial.jl`, including replacement checks and a replay
+of the accepted retry. Removed duplicate policy and setup work.
+**Design** — [Spatial stages](PLANS.md#cuda-spatial-stage-and-setup-checks).
+**Gotchas** — A difference in predicted retry time can shift the
+carrier phase. Check that step again at exactly the same time.
+**Tests** — [418 host checks](../TEST_AUDIT_LOG.md#2026-12-27--cuda-spatial-kerr)
+in `.rust_test_logs/test-audit-20261226/cuda-spatial-2.log`.
+Fixed differences below 1e-12 with Kerr signals above 1.06e-4.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-27 — Modal CUDA quadrature — Codex
+
+**Did** — Unified device modal fixtures in `test/cuda_modal.jl`,
+extending `native_modal.jl` to accept rotational Raman.
+**Design** — [Modal quadrature](PLANS.md#cuda-modal-quadrature).
+**Gotchas** — Require retry on the rejected handles and observe
+counter increases during the solve. Compare molecular methods separately.
+**Tests** — [858 and 246 checks](../TEST_AUDIT_LOG.md#2026-12-27--modal-cuda-quadrature)
+in `.rust_test_logs/test-audit-20261226/cuda-modal-{1,2}.log`.
+Largest Kerr node error 1.35e-15 or less. Vibrational FFT error
+4.435e-5 versus a 0.03116 contribution.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-27 — CUDA spatial plasma tests — Codex
+
+**Status at this checkpoint** — Complete.
+**Did** — Unified the four spatial ADK and PPT items in
+`test/cuda_plasma.jl`. Separated real transform axes and exercised
+failed setters with freshly computed stages. No production changes.
+**Design** — [CUDA spatial plasma](PLANS.md#cuda-spatial-plasma).
+**Gotchas** — The 3 mJ plasma effect was smaller than the old solve
+bound. Tightened that bound and added a 5 mJ check.
+**Tests** — Strict device buckets via `test/run_group_bucket.jl`.
+[Results](../TEST_AUDIT_LOG.md#2026-12-27--cuda-spatial-plasma)
+in `.rust_test_logs/test-audit-20261226/cuda-{plasma-2,last-1}.log`.
+The bigger He pulse produced a 1.97e-4 change at 1e-10 tolerance.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-27 — Rust policy and HDF5 tests — Codex
+
+**Status at this checkpoint** — Complete.
+**Did** — Shared temporary directory ownership across `amalthea/build.rs`,
+`src/{lib,scans,test_directory}.rs` and the policy integration target.
+Bounded raw HDF5 reads, verified close injection and strengthened
+`tests/hdf5_queue_process.rs` supervision. No changed exports.
+**Design** — [Fixtures](PLANS.md#rust-fixture-lifetime-and-build-policy)
+and [HDF5](PLANS.md#rust-hdf5-transfer-and-error-checks).
+**Gotchas** — [Queue completion](../BACKLOG.md#scan-queue-completion)
+can acknowledge a missing queue or out-of-range index.
+**Tests** — [Focused Cargo and Julia commands](../TEST_AUDIT_LOG.md#2026-12-27--rust-build-policy-and-queues)
+under `.rust_test_logs/test-audit-20261226/` passed 7 policy, 2 lock,
+7 required HDF5 and 1 process test. `queue-probe.jl` reproduced both
+status errors with Julia's HDF5 and the isolated CPU release library.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-27 — Rust numerical, rate and hardware tests — Codex
+
+**Status at this checkpoint** — Complete for these units.
+**Did** — Consolidated the two cutoff families and finite differences.
+Strengthened `amalthea/src/{lib,diffraction,dispersion,ionization,raman,raman_math_tests,spline,stepper}.rs`
+and test-only device probes and fault injection in `cuda{,_native}.rs`.
+No FFI changes.
+**Design** — [Numerical tests](PLANS.md#rust-numerical-and-dispatch-tests)
+and [device checks](PLANS.md#rust-device-setup-ownership-and-failures).
+**Gotchas** — An isolated same-handle probe confirmed a
+[CUDA NaN difference](../BACKLOG.md#cuda-ppt-nan). Use direct device
+results to distinguish automatic fallback.
+**Tests** — [CPU](../TEST_AUDIT_LOG.md#2026-12-27--rust-numerical-tests),
+[rates and Raman](../TEST_AUDIT_LOG.md#2026-12-27--rust-rates-and-raman)
+and [strict CUDA](../TEST_AUDIT_LOG.md#2026-12-27--rust-device-tests).
+104 unit entries in each final focused run under
+`.rust_test_logs/test-audit-20261226/`. Worst Raman forcing difference
+1.04e-14 and transported polynomial error 1.49e-16.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-27 — Rust batch ABI tests — Codex
+
+**Status at this checkpoint** — Complete for the three cases.
+**Did** — Reworked the Zeisberger, Marcatili and QDHT tests in
+`amalthea/src/lib.rs`. No change to exported functions.
+**Design** — [Rust batch FFI checks](PLANS.md#rust-batch-ffi-checks).
+**Gotchas** — A symmetric QDHT matrix masks transpose errors.
+The reduced term's construction is tracked separately.
+**Tests** — [Independent references and eight CPU matches](../TEST_AUDIT_LOG.md#2026-12-27--rust-batch-ffi)
+in `.rust_test_logs/test-audit-20261226/`. Julia loss values agree to
+1e-12 relative, Marcatili residuals below 1e-15 and QDHT below 1e-14.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-27 — Rust transform tests — Codex
+
+**Status at this checkpoint** — Complete for portable and FFTW transforms.
+**Did** — Updated tests in `amalthea/src/{transforms,fftw}.rs`, added
+test-only planner observation and [library instructions](TESTING.md#5-commands).
+No release changes.
+**Design** — [Transform tests](PLANS.md#fftw-and-portable-transform-tests).
+**Gotchas** — The default system library took the fallback path.
+**Tests** — [Two portable and twice eight FFTW passes](../TEST_AUDIT_LOG.md#2026-12-27--rust-fourier-transforms)
+under `.rust_test_logs/test-audit-20261226/`. Thread counts 1 and 4
+confirmed with Julia FFTW, exact comparisons and 1e-13 inverse gates
+passed. All eight rejected a bad explicit path.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-27 — CUDA Raman tests — Codex
+
+**Status at this checkpoint** — Focused checks passed.
+**Did** — Shared the four `test/test_native_cuda_*raman.jl` items'
+fixtures in `test/cuda_{controls,raman,spatial_raman}.jl`. No ABI changes.
+**Design** — [Spatial](PLANS.md#cuda-molecular-spatial-propagation),
+[mode average](PLANS.md#cuda-mode-averaged-raman), [combined lines](PLANS.md#combined-cuda-raman-line-checks)
+and [independence](PLANS.md#spatial-rotational-cost-and-independence).
+**Gotchas** — A resident CPU stepper can call device ADE in a CUDA process.
+A small retry distance difference amplified the envelope error estimate.
+**Tests** — [1,226 required GPU assertions](../TEST_AUDIT_LOG.md#2026-12-27--cuda-raman-propagation)
+in `.rust_test_logs/test-audit-20261226/cuda-raman-complete.log`. Matched
+replay 9.24e-17 and worst line sum 1.43e-15.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-27 — Portable and resident Rust fixtures — Codex
+
+**Status at this checkpoint** — Complete for these units.
+**Did** — Strengthened `amalthea/src/{native_portable_tests,resident}.rs`
+including one new real/envelope filter test. No release changes.
+**Design** — [Portable and owned checks](PLANS.md#portable-nonlinear-and-owned-resident-tests).
+**Gotchas** — Kerr alone satisfied the original nonzero plasma test.
+**Tests** — [Six portable and four resident passes](../TEST_AUDIT_LOG.md#2026-12-27--portable-nonlinear-and-owned-resident-tests)
+in `.rust_test_logs/test-audit-20261226/` including 1e-13 independent
+references, exact threaded output and stable pointer ownership.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-28 — Native ABI guard cases — Codex
+
+**Status at this checkpoint** — All Rust cases reviewed. Local aggregate
+validation remains part of the audit.
+**Did** — Removed the mode-average mock and duplicated test plan branch
+in `amalthea/src/native.rs`. Added a simulation owner, improved
+lifecycle, noise, rate, Raman, spatial and gradient tests. Consolidated
+three cases and split sampled Raman into its own case. No export changes.
+**Design** — [Native ABI](PLANS.md#native-cpu-abi-guard-tests).
+**Gotchas** — Null pointers, wrong lengths and the carrier restriction
+masked intended guards. The first new envelope expectation omitted
+the documented 3/4 factor.
+**Tests** — [23 focused passes, CPU Cargo and discovery](../TEST_AUDIT_LOG.md#2026-12-28--native-cpu-abi-guards)
+under `.rust_test_logs/test-audit-20261226/` with 1e-13 DC and 1e-14
+pressure checks. The preceding transform, resident and CUDA Raman
+checkpoints used the Santiago date and finished on December 28 UTC.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-28 — Standalone fixture and solver review — Codex
+
+**Status at this checkpoint** — Focused installed checks passed.
+**Did** — Consolidated fixture and comparison logic in
+`python-native/tests/_checks.py` and reviewed `conftest.py`, foundation,
+solver and variable solver tests and corresponding Julia exporters.
+Recorded the [complex-input issue](../TEST_AUDIT_LOG.md#2026-12-28--complex-data-pulse-order).
+No product or export changes.
+**Design** — [Installed comparisons](PLANS.md#standalone-installed-fixtures-and-numerical-comparisons).
+**Gotchas** — A filter exception ran four times only with Julia fixtures.
+Four intentional empty molecular cases need separate contracts.
+**Tests** — [Commands, failure controls and results](../TEST_AUDIT_LOG.md#2026-12-28--standalone-installed-fixtures-and-solvers)
+under `.rust_test_logs/test-audit-20261226/`. Baseline 974 passed, then
+30 foundation and 48 solver cases passed with Julia errors ≤2.07e-12.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-28 — Pulse, molecular and result validation — Codex
+
+**Status at this checkpoint** — 83 installed cases passed.
+**Did** — Updated standalone molecular, pulse, real pulse and output
+tests. Reviewed four exported families across these and the preceding
+solver work. No product or export changes.
+**Design** — [Molecular responses, inputs and output](PLANS.md#standalone-molecular-responses-pulse-inputs-and-saved-results).
+**Gotchas** — Corrected the initial pulse-order classification. The
+later source-order refinement and a direct Julia check confirm that
+unwrapping before sorting is intentional. Removed the provisional
+backlog entry. Configurations without oscillators require explicit
+empty vectors.
+**Tests** — [Cases and measurements](../TEST_AUDIT_LOG.md#2026-12-28--molecular-pulse-and-result-tests)
+under `.rust_test_logs/test-audit-20261226/`. Molecular and pulse
+setup errors below 1e-13, zero reconstruction error.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-28 — Scalar and resident checks and Rust scheduling — Codex
+
+**Status at this checkpoint** — Focused installed and local GPU runs passed.
+**Did** — Shared scalar references and resident driver in
+`python-native/tests/{_checks,_resident}.py`. Updated GNLSE, silica,
+pulse and both resident suites and the six field readers. Refreshed
+`test/rust_test_timings.txt`. No product or export changes.
+**Design** — [Scalar and resident cases](PLANS.md#standalone-scalar-propagation-and-resident-lifecycle).
+**Gotchas** — The loss reference used the production operator. The
+preceding molecular and pulse checkpoint covered three Julia exporter
+scripts. The two solver scripts were reviewed in the earlier solver entry.
+**Tests** — [84 installed checks](../TEST_AUDIT_LOG.md#2026-12-28--scalar-and-resident-solvers)
+and [86 timed Julia items](../TEST_AUDIT_LOG.md#2026-12-28--julia-rust-scheduling-pass)
+under `.rust_test_logs/test-audit-20261226/`. Fixed GNLSE ≤9.36e-14.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-28 — Standalone gas and mode checks — Codex
+
+**Status at this checkpoint** — 83 installed checks passed.
+**Did** — Reviewed the material and mode Julia exporters, tightened
+`python-native/tests/test_materials.py` and `test_modes.py`. No product
+or export changes.
+**Design** — [Materials and modes](PLANS.md#standalone-material-and-mode-references).
+**Gotchas** — Overwritten errors concealed earlier profile points.
+**Tests** — [Case results](../TEST_AUDIT_LOG.md#2026-12-28--standalone-materials-and-modes)
+under `.rust_test_logs/test-audit-20261226/`. Setup ≤1.78e-15.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-28 — Constant capillary and plasma cases — Codex
+
+**Status at this checkpoint** — 139 installed checks passed.
+**Did** — Added `python-native/tests/_capillary.py` and reviewed
+`test_{capillary,real_capillary,raman_capillary,plasma,native_plasma}.py`
+and their four Julia exporters. No product or export changes.
+**Design** — [Constant capillary comparisons](PLANS.md#standalone-constant-capillaries-and-plasma).
+**Gotchas** — One short plasma comparison used the full model. Public
+Raman checks depended on file existence. The plasma default test
+disabled the feature. Identical component tables masked duplicate work.
+**Tests** — [Measurements and consolidation](../TEST_AUDIT_LOG.md#2026-12-28--constant-capillary-raman-and-plasma-tests)
+under `.rust_test_logs/test-audit-20261226/`. Setup ≤3.92e-14,
+interval ≤2.24e-16 and severe rejection ≤1.45e-7.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-28 — Standalone ionisation checks — Codex
+
+**Status at this checkpoint** — 82 local installed cases passed.
+**Did** — Reviewed both independent exporters. Updated
+`python-native/tests/test_adk.py` and `test_ppt.py` covering sweep
+identity, numerical edges, table construction, ownership and publication.
+No product or export changes.
+**Design** — [ADK and PPT](PLANS.md#standalone-adk-and-ppt-tables).
+**Gotchas** — The old cache error reused one exception on every attempt.
+Injected Windows errors establish retry behavior on the local Linux host.
+**Tests** — [Cases and measurements](../TEST_AUDIT_LOG.md#2026-12-28--standalone-adk-and-ppt-rates)
+under `.rust_test_logs/test-audit-20261226/` with resolved setup,
+direct and common-sample errors below 1e-13.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-28 — Standalone profile and mixture checkpoint — Codex
+
+**Status at this checkpoint** — Paused during the repository audit.
+**Did** — Shared physical comparisons and ordered stage replay in
+`python-native/tests/_profiles.py` and `conftest.py`. Strengthened
+`test_profiles.py` and `test_mixtures.py` and consolidated the fine solve.
+**Design** — [Gradients and mixtures](PLANS.md#standalone-gradients-and-scalar-mixtures).
+**Gotchas** — The coarse mixed plasma trajectory exceeded 1e-6. The
+prescribed fine comparison reached 8.41e-8. The Rust Hilbert test still
+needs the documented correction before final validation.
+**Tests** — [Focused results](../TEST_AUDIT_LOG.md#2026-12-28--profile-and-mixture-checkpoint)
+under `.rust_test_logs/test-audit-20261226/` cover 72 profiles and
+90 mixture cases. All passed without skips.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-28 — Portable Hilbert reference correction — Codex
+
+**Status at this checkpoint** — Test corrected. CPU edge discrepancy open.
+**Did** — Changed the analytic reference in `amalthea/src/native_portable_tests.rs`
+and the `hilbert_intensity` comment in `amalthea/src/native.rs`. No kernel
+or export changes.
+**Design** — [Portable tests](PLANS.md#portable-nonlinear-and-owned-resident-tests).
+**Gotchas** — Even Nyquist and the odd top positive bin differ between CPU
+and Julia. The interrupted reference export had no completion manifest.
+Start a fresh export because the Rust reference inputs changed.
+**Tests** — CPU build off for CUDA, empty `RUSTFLAGS`,
+`cargo test --locked --release --lib portable_ -- --nocapture` from
+`amalthea/` passed six cases. [Decision](../TEST_AUDIT_LOG.md#2026-12-28--portable-hilbert-recheck)
+and `.rust_test_logs/test-audit-20261226/rust-portable-2.log`.
+**Tracking** — [CPU edge bins](../BACKLOG.md#rust-cpu-raman-hilbert-edge-bins).
+
+## 2026-12-28 — Frequency batching tests — Codex
+
+**Status at this checkpoint** — 28 installed cases passed.
+**Did** — Strengthened scalar baselines, stencil arguments, ownership
+and callbacks in `python-native/tests/test_gradient_batching.py`.
+**Design** — [Gradient checks](PLANS.md#standalone-gradients-and-scalar-mixtures).
+**Gotchas** — A 0.137 m probe was outside the 100 μm profile. Disabling
+batching after construction left the initial derivative batched.
+**Tests** — [Decisions and results](../TEST_AUDIT_LOG.md#2026-12-28--gradient-batching)
+in `.rust_test_logs/test-audit-20261226/native-batch-1.log`. All six
+saved fields agreed exactly across the two paths.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-28 — Spatial and point checks and shared CPU validation — Codex
+
+**Status at this checkpoint** — CPU gate and thread control passed. Device and installed checks continue.
+**Did** — Updated `python-native/tests/{test_spatial,test_native_points,_checks,_modal}.py`
+and helper registration. Checked the spatial exporter, array ownership,
+quadrature, projection and native dispatch. No ABI changes.
+**Design** — [Geometry and transport](PLANS.md#modal-geometry-reference-fixtures-and-transport-review).
+**Gotchas** — The unweighted private projection can return infinities
+before the consuming integrator checks them. See the
+[reproducer](../TEST_AUDIT_LOG.md#2026-12-28--radial-projection-overflow).
+**Tests** — [Spatial errors, commands and preliminary points](../TEST_AUDIT_LOG.md#2026-12-28--spatial-projection-and-native-points)
+and [all CPU groups](../TEST_AUDIT_LOG.md#2026-12-28--cpu-and-threaded-checkpoint)
+in `.rust_test_logs/test-audit-20261226/`. The shared run under
+`final-cpu/20261228T110325Z-6ov890rp` passed all 139 items.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-29 — Standalone modal and callback tests — Codex
+
+**Status at this checkpoint** — Reviewed all 27 standalone test modules. Final installed runs pending.
+**Did** — Reworked `python-native/tests/{test_modal,test_callbacks,_modal}.py`
+and the shared Julia field readers. Consolidated duplicate default
+controls and the full-plasma quadrature solve. No FFI changes.
+**Design** — [Modal references and transport](PLANS.md#modal-geometry-reference-fixtures-and-transport-review).
+**Gotchas** — A Cartesian reference records only the interval field.
+The common interval check now verifies all seven prescribed positions.
+**Tests** — [Case decisions and measured errors](../TEST_AUDIT_LOG.md#2026-12-29--modal-propagation-and-callbacks)
+in `.rust_test_logs/test-audit-20261226/`. The two slow plasma cases
+passed in `probe-modal-plasma.log`. All 15 callback effect controls
+passed in `probe-callbacks-3.log`. These are preparatory comparisons.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-29 — Installed examples and executable documentation — Codex
+
+**Status at this checkpoint** — Local examples and site rendering passed.
+**Did** — Audited `python-native/tools/installed_smoke.py`,
+`test/test_python_native_validation.py`, the 17 standalone examples,
+both bridge examples and `docs/make.jl`. Corrected six Julia
+docstrings without changing package behavior or ABI.
+**Design** — [Installed examples and doctests](PLANS.md#installed-examples-tooling-and-documentation-checks)
+and [example outputs](PLANS.md#example-outputs-and-benchmark-safeguards).
+**Gotchas** — Source-level fixture discovery missed the shared path helper.
+The previous reference export stopped without a manifest and its
+temporary wheel directory disappeared. Started fresh local builds.
+**Tests** — [Example and tooling evidence](../TEST_AUDIT_LOG.md#2026-12-29--offline-examples-and-inventory-safeguards)
+and [doctest evidence](../TEST_AUDIT_LOG.md#2026-12-29--executable-module-documentation)
+in `.rust_test_logs/test-audit-20261226/`. All 17 standalone examples
+ran without network access and both bridge archives round-tripped.
+The six previously failing documentation blocks passed as a single
+Documenter check. No deployment.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-29 — Criterion and symbolic checks — Codex
+
+**Status at this checkpoint** — Reviewed all six Criterion targets
+and the capillary reference generator.
+**Did** — Updated `amalthea/benches/*.rs` to check the two layouts,
+convolution, derivative, diffraction, oscillator and accepted RK results.
+Updated `test/symbolic_marcatilli.py` for current SciPy. No FFI changes.
+**Design** — [Benchmark probes](PLANS.md#criterion-correctness-probes)
+and [reference generation](PLANS.md#auxiliary-numerical-admission-and-reference-generation).
+**Gotchas** — Repeated decay exhausted the input, and the FFT reused
+an unnormalized inverse. A 63-point synthetic Rust matrix had relative
+round-trip error 0.001163. Independent SciPy construction gave 1.99e-10.
+**Tests** — [Commands and numerical checks](../TEST_AUDIT_LOG.md#2026-12-29--criterion-benchmarks-and-symbolic-references)
+in `.rust_test_logs/test-audit-20261226/`. Criterion test mode
+passed 36 variants and all 23 symbolic constants met their limits
+(maximum relative difference 3.775e-15).
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Envelope resolution and public controls — Codex
+
+**Status at this checkpoint** — Focused checks verified. Historical
+upstream numerical differences retained.
+**Did** — Updated `test/native_raman.jl`, both `test/benchmark_*.jl`
+programs and the public and upstream comparison drivers under
+`test/performance_audit/`. Shared the seeded inputs and public call.
+No FFI or production changes.
+**Design** — [Envelope and public checks](PLANS.md#envelope-resolution-and-current-benchmark-evidence)
+and [noise controls](PLANS.md#current-noise-controls-in-the-performance-fixtures).
+**Gotchas** — FFT padding differed across resolutions. The initial
+benchmark oracle shared PPT setup. The pinned upstream first step uses
+different accepted weights even on identical launch fields.
+**Tests** — [Raman](../TEST_AUDIT_LOG.md#2026-12-29--envelope-resolution)
+passed 135/135 with 1.944e-7 fine requested error. [Public probes](../TEST_AUDIT_LOG.md#2026-12-29--cpu-benchmark-and-upstream-controls)
+give the commands and paths under `.rust_test_logs/test-audit-20261226/`.
+Both public fork pairs passed at 1e-6. Upstream differed by 1.7343e-5
+and 1.2932e-3. All 24 cubature pairs were measured.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Manual examples and PPT checks — Codex
+
+**Status at this checkpoint** — Runner and two affected Julia items
+verified locally. Library keyword issue isolated.
+**Did** — Updated `examples/low_level_interface/run_all.jl`, the PPT
+comparison in `PPT_ionisation_rate/`, `test/test_examples_smoke.jl`
+and `test/test_ionisation.jl`. No FFI changes.
+**Design** — [Runner](PLANS.md#manual-example-runner) and
+[PPT comparisons](PLANS.md#direct-ppt-example-and-the-two-visual-comparisons).
+**Gotchas** — The walker included itself and returned success after
+a failed example. The raw PPT default hit a typed integer/float
+mismatch. The initial sum check used a tuple with `diff`.
+**Tests** — [Examples](../TEST_AUDIT_LOG.md#2026-12-30--manual-examples-and-failure-reporting)
+166/166, 53 syntax checks included. Three optional plots ran through
+the full scripts on Agg. [PPT](../TEST_AUDIT_LOG.md#2026-12-30--direct-ppt-inputs-and-plot-checks)
+143/143 with maximum auxiliary-function discrepancy 2.887e-14.
+Logs under `.rust_test_logs/test-audit-20261226/`.
+**Tracking** — [Direct PPT input](../BACKLOG.md#direct-ppt-polarisability-default)
+and [audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — CPU fixture checks and diagnostic records — Codex
+
+**Status at this checkpoint** — Runner, negative controls, archive
+replay and Linux protocol checks complete. New large cases still running.
+**Did** — Added `test/performance_audit/audit_checks.py` and
+`test/test_performance_audit.py`. Updated fixture checks, inventory,
+probe restart, timing and capture drivers, the Apple worker and
+`test/standalone_wheels/apple_diagnostic.py`. Registered the test in
+`.github/workflows/run_tests.yml`. No runtime or FFI changes.
+**Design** — [Benchmarks](PLANS.md#auxiliary-numerical-admission-and-reference-generation),
+[reports](PLANS.md#auxiliary-worker-and-reporting-checks),
+[restart](PLANS.md#local-checkpoints-and-upstream-comparison-outcomes)
+and [Apple diagnostics](PLANS.md#apple-diagnostic-evidence).
+**Gotchas** — A failed upstream comparison could exit successfully.
+A summary could hide a missing topology record. A frozen intermediate
+gate lacked a step tolerance.
+**Tests** — [Commands, cases and evidence](../TEST_AUDIT_LOG.md#2026-12-30--performance-fixture-safeguards)
+under `.rust_test_logs/test-audit-20261226/`. Passed 13 CPU guard
+methods and seven Apple validator methods. Reproduced 748 rows from
+19 matrices. One fixed step gave 1.661e-20 Rust and 1.154e-16 upstream
+error. The 3.8234e-5 seeded upstream discrepancy failed twice. The
+Linux diagnostic had exact modal, scan and build comparisons.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Standalone comparison review — Codex
+
+**Status at this checkpoint** — Unit controls and historical replay
+verified. New independent export in progress.
+**Did** — Updated the Julia and Python workers, `run.py` and `report.py`
+under `test/python_performance/` and `test/test_python_performance.py`.
+**Design** — [Workers](PLANS.md#standalone-performance-validation) and
+[sample pairing](PLANS.md#recorded-backend-status-and-sample-pairing).
+**Gotchas** — A failed backend could leave accepted speedups. Historical
+modal and Raman evidence needs its original measurement rules.
+**Tests** — [Standalone comparison safeguards](../TEST_AUDIT_LOG.md#2026-12-30--standalone-comparison-safeguards)
+lists 12 passing methods, the installed pilot and all ten archived
+snapshots. The unstable case produced no ratios. See
+`.rust_test_logs/test-audit-20261226/snapshot-history-30.log`.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Parallel fake compiler repair — Codex
+
+**Status at this checkpoint** — Stress regression and debug build
+passed. Full gate needs a fresh run.
+**Did** — Protected concurrent executable creation and process launch
+in the test module of `amalthea/build.rs` with `lock_compiler_fixture`.
+Require an independent fallback invocation. No build policy or FFI
+changes. Rebuilt both wheels because this file is a manifest input.
+**Design** — [Parallel policy fixtures](PLANS.md#parallel-build-policy-fixtures).
+**Gotchas** — A positive control intermittently failed with OS error
+26 in the release test harness despite separate directories.
+**Tests** — [Stress and debug checks](../TEST_AUDIT_LOG.md#2026-12-30--parallel-build-policy-fixtures)
+in `.rust_test_logs/test-audit-20261226/`. Five failures in 500 prior
+parallel repetitions, none in 200 prior serial or 2,000 corrected
+parallel repetitions. `build-30b.log` records both wheel audits.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Measured time consistency — Codex
+
+**Status at this checkpoint** — Corrected and verified.
+**Did** — Added duration and case checks to `test/python_performance/run.py`
+and `report.py`, updated the harness README and exercised false positives
+in `test/test_python_performance.py`.
+**Design** — [Measurement identities](PLANS.md#measurement-identities-in-comparison-reports).
+**Gotchas** — NumPy coerced a mixed boolean and float input before
+validation. An inconsistent total could make a stable ratio appear faster.
+**Tests** — [Exact cases and commands](../TEST_AUDIT_LOG.md#2026-12-30--recorded-times-and-workload-names).
+13/13 methods and all ten archive outcomes verified in
+`.rust_test_logs/test-audit-20261226/`.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Cross-file matrix validation — Codex
+
+**Status at this checkpoint** — Complete.
+**Did** — Shared the valid measurements between `run_matrix.py`
+and `analyze_matrices.py` in `test/performance_audit/`. Added
+cross-file and field source checks and exercised the report writer
+from `test/test_performance_audit.py`.
+**Design** — [CPU timing files](PLANS.md#aggregating-cpu-timing-files).
+**Gotchas** — Repeating one file counted the same 35 workloads twice.
+**Tests** — [Checks and commands](../TEST_AUDIT_LOG.md#2026-12-30--cross-file-matrix-checks)
+under `.rust_test_logs/test-audit-20261226/`. 15/15 methods passed.
+Rejected the duplicate input and matched the frozen aggregate exactly.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Rust fixture dimensions and cleanup — Codex
+
+**Status at this checkpoint** — CPU debug and release discovery verified.
+**Did** — Tightened grid and input length checks in `amalthea/src/lib.rs`
+and cleaned up `native_portable_tests.rs`, `raman_math_tests.rs`,
+`scans.rs` and `tests/hdf5_queue_process.rs`. No FFI or runtime changes.
+**Design** — [Rust checks](PLANS.md#rust-fixture-cleanup-and-final-source-checks).
+**Gotchas** — A machine restart interrupted the first full export
+during the last family. The old partial output lacks a manifest.
+The next export starts from the updated sources.
+**Tests** — [Checks](../TEST_AUDIT_LOG.md#2026-12-30--rust-test-dimensions-and-fixture-cleanup)
+under `.rust_test_logs/test-audit-20261226/`. Both format checks passed,
+111 debug passes plus the ignored worker, no Clippy warnings on changed
+lines. Each rebuilt wheel collected the same 1,000 IDs.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Installer policy in an isolated package — Codex
+
+**Status at this checkpoint** — Verified locally on Linux x86_64.
+**Did** — Extended `test/test_install_policy.jl` to exercise
+`try_download_prebuilt` with a temporary release and package. Updated
+Rust guidance in `README.md`, `docs/src/installation.md` and the failure
+message in `deps/build.jl`. Installer logic and FFI are unchanged.
+**Design** — [Installer setup](PLANS.md#verifying-installation-test-setup).
+**Gotchas** — Use a regular module to provide `include` and a fresh
+package with no crate during script loading. Cargo 1.85 advice overlooked
+Rust 2024 let chains. Tests used Rust 1.98.1.
+**Tests** — [Checks, controls and commands](../TEST_AUDIT_LOG.md#2026-12-30--offline-installer-and-toolchain-requirements)
+under `.rust_test_logs/test-audit-20261226/`. All 31 checks passed.
+Seven controlled regressions all failed. Verified the no-Cargo error,
+serial and parallel discovery parity and a fresh local docs build.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Fixture shape checks and independent regeneration — Codex
+
+**Status at this checkpoint** — All 147 measured shapes reproduced.
+**Did** — Improved `test/performance_audit/{validate_inventory.py,audit_checks.py,describe_fixtures.jl}`,
+size annotations in `workloads.toml`, local instructions and
+`test/test_performance_audit.py`. No change to the underlying measurements.
+**Design** — [Dimensions](PLANS.md#match-cpu-tests-to-the-measured-fixture-dimensions).
+**Gotchas** — A transpose preserves element count. An older size label
+also overstated the number of modes in the general-order fixture.
+**Tests** — [Commands and checks](../TEST_AUDIT_LOG.md#2026-12-30--measured-fixture-dimensions)
+under `.rust_test_logs/test-audit-20261226/`. Verified 16 methods, 18
+writer controls, 67 retained fields and byte-identical regenerated
+JSONL. The full tooling run passed 152 methods and 653 subtests.
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Mixture example and shared test helpers — Codex
+
+**Status at this checkpoint** — The shortened and full-length mixture
+examples pass locally. The remaining full demonstrations are in progress.
+
+**Did** — Updated `examples/low_level_interface/mixtures/mixture_modeAvg.jl`
+and `test/test_examples_smoke.jl`. Plot total argon density without
+modifying the species records. Documented the [shared helper checks](../TEST_AUDIT_LOG.md#2026-12-30--shared-helpers-and-independent-runners).
+No solver or FFI changes.
+
+**Design** — [Mixture diagnostic](PLANS.md#mixture-example-density-diagnostic).
+
+**Gotchas** — The shorter run omitted plotting, so it missed an error in
+a 2 by 1,332 matrix. A general solution needs to handle multiple gases
+and modes. The fallback warning itself contains scratch arrays.
+
+**Tests** — [Mixture evidence](../TEST_AUDIT_LOG.md#2026-12-30--mixture-example-density)
+under `.rust_test_logs/test-audit-20261226/`. The full demonstration
+reached the final spectrogram. `test/run_group_bucket.jl` with
+`LUNA_BUCKET_TAG=examples LUNA_BUCKET_ITEMS=test_examples_smoke.jl`
+passed 173/173 including an unequal-density control.
+
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit) and
+[mixture statistics](../BACKLOG.md#statistics-for-gas-mixtures).
+
+## 2026-12-30 — Independent modal projections — Codex
+
+**Status at this checkpoint** — All 24 retained backend pairs verified.
+Fresh comparison underway. Higher-mode discrepancies remain excluded.
+
+**Did** — Added `compare_rhs` in
+`test/performance_audit/diagnose_modal_cubature.py` and the independent
+coefficient derivation in its [README](../../../test/performance_audit/README.md#modal-launch-projection).
+Extended `FieldChecks` in `test/test_performance_audit.py` for both
+families and 2, 4 and 8 modes. No library or FFI changes.
+
+**Design** — [Independent launch check](PLANS.md#independent-modal-launch-check).
+
+**Gotchas** — A first-mode gain cancels from the ratios. Preserve the
+first spectrum and the complete backend comparison. Neither the
+two-mode launch nor a tighter cubature budget tests the accuracy
+of large-argument Bessel functions in isolation.
+
+**Tests** — [Projection evidence](../TEST_AUDIT_LOG.md#2026-12-30--modal-launch-projection)
+under `.rust_test_logs/test-audit-20261226/`. The maximum independent
+coefficient discrepancy was 2.84e-16. Clenshaw–Curtis replay with
+the Rust asymptotic approximation reproduced the projection ratios
+within 3.43e-15. `python3 test/test_performance_audit.py -v` passed
+17/17. All nine standalone workflow selectors passed 112 methods
+(`selectors30g/`). The 12 tooling modules passed 153 methods with
+659 subtests in both unittest and pytest (`collect-tooling-30g.log`
+and `pytest-tools-30g.xml`).
+
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit) and
+[mode accuracy](../BACKLOG.md#higher-radial-mode-accuracy).
+
+## 2026-12-30 — Offline preparation and isolated test imports — Codex
+
+**Status at this checkpoint** — Tooling and required wrapper tests passed.
+
+**Did** — Scoped imports in nine `test/test_*.py` modules. Extended
+`DurablePreparationTests` through the complete offline dependency
+selection. In `test/standalone_wheels/glibc228_release.py` prefer the
+public packaging interfaces. Check one candidate per distribution
+and its metadata in `dependencies`. Updated [TESTING](TESTING.md#5-commands).
+No library or FFI changes.
+
+**Design** — [Imports and offline selection](PLANS.md#tooling-imports-and-offline-dependency-selection).
+
+**Gotchas** — CPython 3.12.3 had no pip. Two other interpreters had
+only pip's vendored copy. Import order obscured which release test
+changed the search path. Five invalid collections produced verified
+provenance before the new checks.
+
+**Tests** — [Methods, controls and local commands](../TEST_AUDIT_LOG.md#2026-12-30--tooling-isolation-and-dependency-validation)
+under `.rust_test_logs/test-audit-20261226/`. Preparation passed 18/18
+on four interpreters. Passed 154 tooling methods and 671 subtests,
+including reversed execution. The combined wrapper selection passed
+94/94 with 84 subtests. No network, upload or release operation.
+
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Three-size CPU correctness reconciliation — Codex
+
+**Status at this checkpoint** — All 147 decisions reconciled. Eligibility
+is limited to the 109 comparisons that met every bound.
+
+**Did** — Checked the final `run_correctness.py` reports against the
+measured grid dimensions. Reconciled the recovered large run and
+classified every rejection. Recorded the [follow-up](../BACKLOG.md#cpu-benchmark-exclusions).
+No solver, FFI, frozen result or tolerance changes.
+
+**Design** — [Numerical evidence](PLANS.md#envelope-resolution-and-current-benchmark-evidence)
+and [measured dimensions](PLANS.md#match-cpu-tests-to-the-measured-fixture-dimensions).
+
+**Gotchas** — Requested and last accepted fields can have very
+different errors. Reducing the propagation step alone did not resolve
+the coarse envelope Raman discrepancy. Unsupported Julia inputs have
+no measured error.
+
+**Tests** — [Commands, refinements and limits](../TEST_AUDIT_LOG.md#2026-12-30--numerical-admission-by-workload-and-size)
+under `.rust_test_logs/test-audit-20261226/`. The three sizes admitted
+43, 33 and 33 of 49, respectively. The gate rejected 32 numerical
+mismatches and six unsupported references. All 41 frozen files matched
+HEAD. Rechecked the two Linux runs of the optional Apple diagnostic.
+The platform check refused both as required.
+
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Audit scope and validation inputs — Codex
+
+**Status at this checkpoint** — Reconstructed starting tree checked.
+Isolated Julia inputs verified.
+
+**Did** — Compared package, extension, test-gated Rust code and
+validation inputs with the saved patch. No product edits or exports
+in this verification step.
+
+**Design** — [Final source checks](PLANS.md#rust-fixture-cleanup-and-final-source-checks).
+
+**Gotchas** — The incoming tree already included changes in 12
+implementation files. The CUDA teardown test records the status of
+one existing destroy call. Comparing to HEAD alone would conflate
+solver changes with the audit.
+
+**Tests** — [Local provenance](../TEST_AUDIT_LOG.md#2026-12-30--scope-and-local-source-identity)
+under `.rust_test_logs/test-audit-20261226/`. `python3 compare-local.py`
+verified 40 existing tracked diffs. `python3 source-check/check.py`
+compared 107 inputs. `python3 recheck-inputs.py` verified three
+395-file receipts. Commands refer to local evidence scripts run from
+the repository root with their directory prefix.
+
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Generated manual navigation — Codex
+
+**Status at this checkpoint** — All local link and asset checks passed.
+
+**Did** — Corrected two destinations in `docs/src/index.md` and used
+Documenter section references in `docs/src/scans.md` and
+`docs/src/model/modal_decompositions.md`. No API changes.
+
+**Design** — [Check the rendered pages](PLANS.md#rendered-manual-links).
+
+**Gotchas** — The original build did not detect wrong-case fragments
+or a fragment pointing to a heading on another page. `siteinfo.js`
+and `versions.js` are generated on deployment.
+
+**Tests** — [Doctests and HTML evidence](../TEST_AUDIT_LOG.md#2026-12-30--rendered-manual-links)
+in `.rust_test_logs/test-audit-20261226/`. Both local builds passed.
+The generated link check went from four failures to 1,825/1,825
+resolved references. No deployment.
+
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Modal repeat and fault controls — Codex
+
+**Status at this checkpoint** — Fresh projection checks complete.
+
+**Did** — Rechecked `diagnose_modal_cubature.py` and
+`FieldChecks.test_modal_projection_separates_gain_and_shared_spatial_error`
+using fresh fields, the saved projections and nine isolated mutations.
+No implementation or FFI changes.
+
+**Design** — [Independent launch check](PLANS.md#independent-modal-launch-check).
+
+**Gotchas** — The large-grid outputs showed last-bit variation.
+Keep numerical comparisons for independent runs and exact digests
+for the integrity of each saved run.
+
+**Tests** — [Fresh CPU and mutation evidence](../TEST_AUDIT_LOG.md#2026-12-30--modal-projection-repeatability)
+under `.rust_test_logs/test-audit-20261226/`. All 24 pairs matched
+the earlier measurements within 1e-13 absolute. Raw repeat errors
+were at most 3.28e-16 relative. Nine faults detected. Higher-mode
+projection errors still reached 4.37e-4.
+
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit) and
+[mode accuracy](../BACKLOG.md#higher-radial-mode-accuracy).
+
+## 2026-12-30 — Two-version Linux physics selection — Codex
+
+**Status at this checkpoint** — Local 1.11.9 and 1.12.6 results agree.
+
+**Did** — Replayed the physics workers with workflow flags and checked
+their reports against the full CPU selection. Isolated package-load
+deprecations without changing runtime methods or exports.
+
+**Design** — [Discovery and trustworthy results](PLANS.md#discovery-and-trustworthy-results).
+
+**Gotchas** — LCOV omitted one file whose 14 assertions appeared in
+both test reports. Capture deprecations per expression before counting
+the affected signatures.
+
+**Tests** — [Commands and evidence](../TEST_AUDIT_LOG.md#2026-12-30--linux-physics-on-two-julia-versions)
+in `.rust_test_logs/test-audit-20261226/`. 3,200/3,200 passed on each
+version. Matched all 412 item and nested paths. Reproduced nine
+warnings from seven expressions on each version.
+
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit) and
+[compatibility](../BACKLOG.md#julia-vararg-deprecations).
+
+## 2026-12-30 — Radial plot controls and deferred errors — Codex
+
+**Status at this checkpoint** — Plotting section checks passed. Complete
+demonstrations with figure drawing underway.
+
+**Did** — Made `ExampleRunner.run_script` draw open figures when the
+extension is loaded. Corrected the three radial scripts in
+`examples/low_level_interface/freespace/` and updated the README
+and [full run instructions](TESTING.md#full-julia-demonstrations).
+No change to the simulated field, grid, library exports or dependencies.
+
+**Design** — [Plots and deferred errors](PLANS.md#full-radial-example-and-figure-rendering).
+
+**Gotchas** — Previous success did not guarantee a draw. The Agg
+backend deferred the bad label. The hollow-core colormap failed
+after a full solve. Julia array indices and the time zero index differed
+by one in all three examples.
+
+**Tests** — [Plot controls](../TEST_AUDIT_LOG.md#2026-12-30--drawing-the-full-examples)
+under `.rust_test_logs/test-audit-20261226/`. Four harness checks and
+78 plotting checks passed. The old scripts reproduced the colormap
+method error, wrong time slice and colour extent.
+
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Colormap arguments and rendered signature — Codex
+
+**Status at this checkpoint** — Plot and documentation checks passed.
+Rebuilding standalone references for the updated Julia source hash.
+
+**Did** — Corrected the defaults, call syntax and example for
+`Plotting.cmap_white` in `src/Plotting.jl`. No executable or FFI
+change.
+
+**Design** — [Full radial example](PLANS.md#full-radial-example-and-figure-rendering).
+
+**Gotchas** — Small interpolated palettes use at least 256 entries
+in PyPlot. Test control values on aligned grids. A docstring edit
+invalidates the Julia reference manifest even with unchanged methods.
+
+**Tests** — [Signature and rendering](../TEST_AUDIT_LOG.md#2026-12-30--colormap-signature-and-manual)
+under `.rust_test_logs/test-audit-20261226/`. The original probe
+failed one comparison. The corrected probe passed all 17, including
+the same small palette. The rendered manual has 27 pages and zero
+broken local targets. The stale manifest failed the source check.
+
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — NumPy and native radial setup — Codex
+
+**Status at this checkpoint** — Reproduced a BLAS load-order problem
+in full demonstrations and isolated it from propagation.
+
+**Did** — Added a separate [interoperability issue](../BACKLOG.md#numpy-and-the-qdht-blas-library)
+and compared import order using an exact inverse and an Agg draw.
+No solver, loader or FFI changes.
+
+**Design** — [Dependencies and units](PLANS.md#radial-example-dependencies-and-axis-units).
+
+**Gotchas** — The original plot fixture loaded NumPy before the Rust
+BLAS binding. A successful Julia inverse did not prove the NumPy
+backend worked.
+
+**Tests** — [Three fresh processes](../TEST_AUDIT_LOG.md#2026-12-30--numpy-after-radial-setup)
+under `.rust_test_logs/test-audit-20261226/`. Late PyPlot import
+failed 2/7 on the default path. Early import and a diagnostic with
+the binding off each passed 7/7.
+
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Proving queue workers participate — Codex
+
+**Status at this checkpoint** — Isolated participation controls passed.
+The final version adds shared checks on the live queue and cleanup.
+
+**Did** — Introduced `first_claim_barrier`, `default_queue_path` and
+`check_queue_workers` in the candidate `test/queue_participants.jl`.
+Applied the controls in the queue and scan fixtures. Preserved failed
+points, concurrent native handles and repeated four-worker execution.
+No queue implementation or FFI change.
+
+**Design** — [Queue worker participation](PLANS.md#queue-worker-participation-and-thread-budgets).
+
+**Gotchas** — A correct set of results can hide a missing worker.
+An error inside a callback can be caught by `runscan`. Inspect the
+worker IDs, recorded settings and completions in the parent.
+
+**Tests** — [Queue controls](../TEST_AUDIT_LOG.md#2026-12-30--queue-worker-participation)
+under `.rust_test_logs/test-audit-20261226/`. The single-worker
+substitution passed the prior 16 checks. The new participation
+checks caught six failures and the thread override caught two. The
+positive run passed 2,469 assertions and the cleanup probe passed 12.
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Example mode groups and propagation distances — Codex
+
+**Status at this checkpoint** — Slice checks and the full step-index
+demonstration passed. Full rectangular replay underway.
+
+**Did** — Grouped one-dimensional rectangular plots by the first mode
+index and corrected the saved distances in that example and the
+step-index envelope example. Updated three inactive plotting examples.
+Preserved the full simulations and the per-mode and summed plots.
+
+**Design** — [Rectangular modes](PLANS.md#rectangular-modal-example)
+and [step-index planes](PLANS.md#step-index-comparison-planes).
+
+**Gotchas** — Requests beyond the guide silently select the end.
+The time plot's bounds error concealed the same spectral failure.
+The five-style limit is a [separate issue](../BACKLOG.md#plotting-more-than-five-modes).
+
+**Tests** — [Mode controls](../TEST_AUDIT_LOG.md#2026-12-30--rectangular-modal-slices)
+and [plane checks](../TEST_AUDIT_LOG.md#2026-12-30--distance-selections-in-examples)
+under `.rust_test_logs/test-audit-20261226/`. Ten original controls,
+327 revised checks, 31 step-index checks and two runs of 61
+nearest-plane checks passed. All 60 active distance selections are
+in range and use distinct planes within each request.
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Julia without a release library — Codex
+
+**Status at this checkpoint** — Both targeted developer paths passed.
+Full group runs underway.
+
+**Did** — Checked requested and actual stepper selection for the three
+non-Marcatili propagations in `test/test_interface.jl`. Kept all
+distributed queue assertions in `test/test_queueexec_concurrency.jl`
+active when native steps are unavailable. Verified the automatic
+four-process check in `test/test_scans.jl` with a one-worker substitution.
+
+**Design** — [Developer checkout](PLANS.md#cpu-library-absent-in-a-developer-checkout).
+
+**Gotchas** — A caught worker error can surface as a missing point.
+Inspect the worker logs as well as the final set totals.
+
+**Tests** — [Faults and targeted checks](../TEST_AUDIT_LOG.md#2026-12-30--optional-library-and-required-preflight)
+in `.rust_test_logs/test-audit-20261226/`. Direct buckets went from
+six failures to 44 passes and two explicit skips. Required preflight
+rejected the same checkout. The worker-count fault failed six assertions.
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Radial plots with native QDHT — Codex
+
+**Status at this checkpoint** — The targeted panel checks and all
+three full runs passed.
+
+**Did** — In `examples/low_level_interface/freespace/radial{,_env,_hcf}.jl`,
+load PyPlot before QDHT setup. Correct axis units and label the
+mirrored fields and normalized intensity comparisons. Kept the
+native binding policy unchanged.
+
+**Design** — [Radial setup and units](PLANS.md#radial-example-dependencies-and-axis-units).
+
+**Gotchas** — The binding issue depends on which library loads first.
+The full example must use a fresh process with native initialization
+enabled. The [separate product issue](../BACKLOG.md#numpy-and-the-qdht-blas-library)
+still applies.
+
+**Tests** — [Rendering and units](../TEST_AUDIT_LOG.md#2026-12-30--radial-example-axes-and-rendering)
+under `.rust_test_logs/test-audit-20261226/`. After 36 failures in
+the original panels, 209/209 passed. All three full demonstrations
+finished with the Agg backend. The input comparison passed 187/187.
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Native exception and observation checks — Codex
+
+**Status at this checkpoint** — The shared helper passed focused
+controls. The Rust group is running with workflow flags locally.
+
+**Did** — In `test/backend_controls.jl`, distinguish an exception
+received by `catch` from an exception returned by the constructor.
+Checked the cleanup behavior of `observed_solve`.
+
+**Design** — [Native rejection](PLANS.md#distinguishing-native-rejection-from-a-return-value).
+
+**Gotchas** — A type and message assertion on the result of a
+`try` block accepts an ordinary return of that same type and message.
+
+**Tests** — [Isolated controls](../TEST_AUDIT_LOG.md#2026-12-30--native-rejection-and-observer-controls)
+under `.rust_test_logs/test-audit-20261226/`. The original missed
+one of five rejection controls. The candidate passed all five and
+20 additional diagnostic state checks.
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Named imports and shared helpers — Codex
+
+**Status at this checkpoint** — Static cleanup verified in the
+candidate copy. The full native validation follows integration.
+
+**Did** — Removed three obsolete macro imports and two redundant
+exception-type imports in `test/test_{interface,ionisation,stepper_rust,native_density_guard,native_ineligible_guards}.jl`.
+Preserved the two distinct integration libraries used by the
+mode normalization helper.
+
+**Design** — [Named imports](PLANS.md#named-imports-in-julia-test-items).
+
+**Gotchas** — An include evaluates in the caller module. A reference
+missing from the calling file can be needed by shared code.
+
+**Tests** — [Named import check](../TEST_AUDIT_LOG.md#2026-12-30--named-julia-test-imports)
+in `.rust_test_logs/test-audit-20261226/`. Seven candidates resolved
+to five removals and two retained bindings. The AST comparison and
+negative controls passed 16/16.
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Repeated CPU run and test integration — Codex
+
+**Status at this checkpoint** — Repeat agreed. Final changes are
+in the working tree and validation has restarted.
+
+**Did** — Verified the prior CPU run before copying the reviewed
+queue, interface, dispatch helper, named imports and example edits
+from isolated copies. Rechecked all 396 selected inputs against the
+final source copy and checked the library-free variant.
+
+**Design** — [Repository test audit](PLANS.md#66-repository-test-audit-2026-12-26-utc).
+
+**Gotchas** — Assertions and units changed after the initial runs.
+Preserve the earlier inputs and compare the actual differences
+before crediting a result to the final sources.
+
+**Tests** — [CPU and source proof](../TEST_AUDIT_LOG.md#2026-12-30--cpu-repeat-and-final-test-inputs)
+in `.rust_test_logs/test-audit-20261226/`. Two complete gates agreed
+on 2,853 Julia item and set records, 15,326 passes and 44 skips.
+The integrated example and dispatch controls passed 187 and 25 checks.
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Fresh installed-package references — Codex
+
+**Status at this checkpoint** — Export and repeatability checks passed.
+Installed package and comparison checks underway.
+
+**Did** — Re-exported all 20 families with
+`python-native/tools/export_oracles.py`. Cross-checked every artifact
+against the prior export, including the numerical contents of the
+six HDF5 caches. No previous manifest was edited.
+
+**Design** — [Test audit](PLANS.md#66-repository-test-audit-2026-12-26-utc)
+and [installed wheel validation](TESTING.md#standalone-wheel-validation).
+
+**Gotchas** — An updated source hash requires a fresh export even
+if numerics are unchanged. Absolute cache paths move with the export.
+
+**Tests** — [Generator and file checks](../TEST_AUDIT_LOG.md#2026-12-30--complete-julia-reference-export)
+in `.rust_test_logs/test-audit-20261226/oracles-final30d/` and adjacent
+logs. All 21 generators passed. Verified 92 sources and 7,130 outputs.
+All data arrays agreed byte for byte across both runs.
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Optional native library coverage — Codex
+
+**Status at this checkpoint** — Both direct Julia runs passed.
+
+**Did** — Exercised every group twice with the release library absent.
+Checked all worker assignments, thread settings, process results and
+the per-set inventory against the Julia summaries.
+
+**Design** — [Optional library](PLANS.md#cpu-library-absent-in-a-developer-checkout).
+
+**Gotchas** — A worker with only explicit skips has no Pass column
+in the Julia text summary. The worker reports and set inventories
+both show zero passes for that bucket.
+
+**Tests** — [Results by group](../TEST_AUDIT_LOG.md#2026-12-30--two-full-runs-without-a-release-library)
+under `.rust_test_logs/test-audit-20261226/{nolib-all,absent-ready}`.
+Both runs covered 139 items in 21 workers and matched all 2,570
+item and set records. Each recorded 10,266 passes and 88 skips.
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Final test-audit CPU and threading gates — Codex
+
+**Status at this checkpoint** — All eight CPU groups and the
+four-thread replay passed. CUDA validation is separate.
+
+**Did** — Rebuilt the checkout release library, exercised the audited
+tests, matched all changes to the earlier records and compared the
+printed numerical measurements. No production solver changes.
+
+**Design** — [Repository test audit](PLANS.md#66-repository-test-audit-2026-12-26-utc)
+and [tolerance tiers](TESTING.md#4-per-phase-acceptance-criteria).
+
+**Gotchas** — The coarse envelope case has a different bound from
+its fine-time control. Keep its exclusion from strict comparisons.
+
+**Tests** — [CPU and four-thread commands and measurements](../TEST_AUDIT_LOG.md#2026-12-30--final-cpu-and-thread-checks)
+in `.rust_test_logs/test-audit-20261226/complete-cpu-4/20261230T133324Z-cmulmgqz/`
+and `final-threads-ready.log`. Julia passed 15,355 with 44 skips and
+no broken assertions. Thread control passed 23/23. All 111 directly
+selected Rust tests and the eight strict HDF5 checks passed. Across
+three runs the same 495 numerical values were recorded per run.
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Installed comparison controls — Codex
+
+**Status at this checkpoint** — Correctness smoke passed. Profiling
+and performance claims remain separate.
+
+**Did** — Ran `test/python_performance/run.py --smoke` and its
+reporter with the installed source wheel. Recomputed comparisons
+from independently decoded array and HDF5 files. Preserved the
+CPU baseline and the gradient eligibility exception.
+
+**Design** — [Local modal comparisons](TESTING.md#local-modal-comparisons)
+and [audit](PLANS.md#66-repository-test-audit-2026-12-26-utc).
+
+**Gotchas** — The modal auto backend uses Rust projection and point
+kernels inside the Python RHS. A Julia gradient request fell back
+as expected and contributed no Rust sample.
+
+**Tests** — [All 11 cases](../TEST_AUDIT_LOG.md#2026-12-30--standalone-comparison-smoke)
+in `.rust_test_logs/test-audit-20261226/smoke-30/` and adjacent logs.
+44 active comparisons, 748 arrays and 145 HDF5 files passed. Maximum
+trajectory error 9.474e-7 or less against 1e-6. Minimum control
+effect 4.46e-4 against 1e-5.
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Modal plasma point bounds — Codex
+
+**Status at this checkpoint** — Completed the close-margin check.
+
+**Did** — Reviewed `check_plasma_point` on the gradient vector case
+and fault-tested the four returned plasma components in memory.
+Kept the tests and their thresholds.
+
+**Design** — [Repository test audit](PLANS.md#66-repository-test-audit-2026-12-26-utc).
+
+**Gotchas** — A bound computed for the two actual input fields can
+track a small error closely. Verify the intermediate operations and
+their sensitivity independently before interpreting that ratio.
+
+**Tests** — [Plasma controls](../TEST_AUDIT_LOG.md#2026-12-30--plasma-point-sensitivity)
+under `.rust_test_logs/test-audit-20261226/vector-margin-*.log`.
+On each wheel 16 roundoff probes passed, four 1e-7 defects failed
+as intended and four recoveries matched. Isolated error below 5e-16.
+
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Standalone package identity — Codex
+
+**Status at this checkpoint** — Both original artifacts verified.
+The full installed numerical checks are recorded separately.
+
+**Did** — Ran `python-native/tools/wheel_validation.py build`,
+verified the isolated installs and repeated checkout and source
+builds with remapped paths, then a common build location. No changes
+to package sources, artifacts or release requirements.
+
+**Design** — [Standalone validation](TESTING.md#standalone-wheel-validation)
+and [audit](PLANS.md#66-repository-test-audit-2026-12-26-utc).
+
+**Gotchas** — Compiler path remapping alone left different extension
+bytes. Independent builds at the same location produced identical
+package content. Retain each artifact's own manifest.
+
+**Tests** — [Artifact identification and controls](../TEST_AUDIT_LOG.md#2026-12-30--installed-package-identity).
+`.rust_test_logs/test-audit-20261226/` contains `wheels-30c/`,
+`installed-bytes-first.log`, `extension-paths.log` and
+`wheel-build-proof.log`. Checked six archives, 28 package files per
+install and 17 matching example outputs per wheel. Rejected two
+one-bit changes.
+
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Isolated report rejection checks — Codex
+
+**Status at this checkpoint** — Corrected and reverified the two
+affected test methods. Case counts unchanged.
+
+**Did** — Updated the JUnit samples in
+`test/test_python_native_validation.py` and `test/test_release.py`,
+and required meaningful global and per-interpreter rejection
+diagnostics in `GlibcReleaseChecks.rejected`.
+
+**Design** — [Report outcomes and counts](PLANS.md#distinguishing-report-status-from-a-short-test-inventory).
+
+**Gotchas** — A short report or missing name also fails validation
+and could mask a missing status check. A substring assertion with
+an empty expectation accepted blank error messages.
+
+**Tests** — [Prior and revised fixtures](../TEST_AUDIT_LOG.md#2026-12-30--testing-one-report-defect-at-a-time)
+in `.rust_test_logs/test-audit-20261226/`. Rejected ten ignored
+statuses and two blank diagnostics. 154 methods, 671 subtests,
+reverse order, four local interpreter checks and 94 combined
+integration and tooling cases passed. Input changes after the
+Julia runs are confined to the two Python test files.
+
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Required CUDA and final CPU restoration — Codex
+
+**Status at this checkpoint** — Hardware checks complete.
+Every explicit Julia skip has a passing counterpart.
+
+**Did** — Ran the strict host CUDA validation for the Rust group,
+compared each test path with CPU, library-free and threaded controls,
+and restored the release library to its original CPU digest.
+
+**Design** — [Audit and device checks](PLANS.md#66-repository-test-audit-2026-12-26-utc).
+
+**Gotchas** — The legacy dispatch check has fewer assertions on
+hardware. The 6 μJ argon control remains insensitive to plasma.
+The helium control resolved a 0.00705 contribution.
+
+**Tests** — [Command, hashes, numerical limits and reconciliation](../TEST_AUDIT_LOG.md#2026-12-30--required-cuda-and-skip-reconciliation)
+under `.rust_test_logs/test-audit-20261226/final-cuda/20261230T143254Z-hny8yhwk/`.
+111 direct Cargo cases plus the child, eight strict HDF5 and 8,764
+Julia assertions passed. No Julia skips or broken assertions.
+Spatial plasma maximum error 1.334e-15, spatial Raman 5.733e-7
+and matched adaptive interpolation 2.001e-15 or less.
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — VUV gradient diagnostic — Codex
+
+**Status at this checkpoint** — Reproduced a numerical issue in
+the zero-dispersion statistics on two Julia versions. Checking
+full examples in isolated copies.
+
+**Did** — Compared the scalar and multimode `Stats.zdw` paths,
+`Modes.zdw` and the unwrapped solver with controlled pressure and
+seed histories. Recomputed radial half maxima from the modal
+overlap matrix. Updated the full demonstration guidance in
+`TESTING.md`. Left the example inputs and solver untouched.
+
+**Design** — [Vacuum gradient](PLANS.md#zero-dispersion-in-a-guide-ending-in-vacuum).
+
+**Gotchas** — The seed history determines when convergence fails.
+Reusing a missing result can lose subsequent roots. An exception
+of this type was in flight during a Julia crash. Its precise
+origin and the cause of the crash are unknown.
+
+**Tests** — [Inputs, commands, failed hypotheses and results](../TEST_AUDIT_LOG.md#2026-12-30--tracking-zero-dispersion-near-vacuum)
+in `.rust_test_logs/test-audit-20261226/vuv-*`. The 21 bracketing
+and recovery checks agreed on Julia 1.11.9 and 1.12.6. Both showed
+a −7.389 nm wavelength. The 1.5 mm control had 1,036 passes,
+a half-maximum residual below 8.89e-16 and four successful draws.
+
+**Tracking** — [Zero dispersion](../BACKLOG.md#zero-dispersion-near-vacuum)
+and [test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Full installed Python suites — Codex
+
+**Status at this checkpoint** — Both installed origins and the
+checkout selection passed locally.
+
+**Did** — Rechecked build and fixture hashes, installed files,
+example transcripts, pytest XML, case identities, order and modal
+errors. Preserved copies of both wheel reports under `wheels-30c/`.
+
+**Design** — [Repository test audit](PLANS.md#66-repository-test-audit-2026-12-26-utc).
+
+**Gotchas** — The checkout selection exercises a subset of the
+source run. XML class names include a different path prefix when
+invoked from the checkout. Retained parameter IDs and compared
+the 1,000 full identities across the separate installations.
+
+**Tests** — [Commands, versions and numerical results](../TEST_AUDIT_LOG.md#2026-12-30--full-installed-suites)
+in `.rust_test_logs/test-audit-20261226/`. Both full suites
+passed 1,000/1,000. The checkout selection passed 39/39. Each
+offline run passed 17 examples. Across 51 modal comparisons the
+largest relative trajectory error was below 1.183e-7.
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Wrapper coverage and order — Codex
+
+**Status at this checkpoint** — Verified all original wrapper
+paths observed in the comparison and the revised case order.
+
+**Did** — Compared executed Python lines and branch destinations
+on matching package files. Checked the full reversed order with
+the real Julia integration required. Used temporary environments
+and preserved the reports under `.rust_test_logs/test-audit-20261226/`.
+
+**Design** — [Coverage after consolidation](PLANS.md#coverage-after-consolidation).
+
+**Gotchas** — The original suite copy needed its pytest marker
+configuration. Replaying it produced identical coverage with no
+marker warning.
+
+**Tests** — [Order and coverage controls](../TEST_AUDIT_LOG.md#2026-12-30--comparing-the-python-wrapper-before-and-after-review).
+33/33 before, 53/53 after and 53/53 in reverse. The new cases
+retained 128 lines and 45 edges and added eight lines and 22 edges.
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Rust coverage after consolidation — Codex
+
+**Status at this checkpoint** — Confirmed the Rust transition
+decisions against two CPU coverage passes per test executable.
+
+**Did** — In independent temporary copies compiled the original
+and revised Rust tests with line instrumentation. Matched source,
+Cargo case identities, process participation and per-binary reports.
+
+**Design** — [Coverage after consolidation](PLANS.md#coverage-after-consolidation).
+
+**Gotchas** — Combining unit and integration profiles produced
+mismatched function warnings. Exporting each executable against
+its own profiles removed the warnings. The four isolated opt-in
+checks generate additional profiles in the revised suite.
+
+**Tests** — [Detailed commands, basis and results](../TEST_AUDIT_LOG.md#2026-12-30--rust-coverage-after-consolidation)
+under `.rust_test_logs/test-audit-20261226/`. Verified 114
+original identities and 112 revised identities including the queue
+child in each. Retained all 5,312 CPU line hits and added 627.
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Independent rejection fixtures and transported reports — Codex
+
+**Status at this checkpoint** — Tooling checks passed with and without
+revision metadata. Local test audit in progress.
+
+**Did** — Isolated the non-Apple invocation and the unfinished
+manifest in `test/test_apple_diagnostic.py` and
+`test/test_python_native_validation.py`. In
+`test/test_wheel_collection.py`, check report agreement and minimum
+counts independently on checkout and source wheels. No production
+or FFI changes.
+
+**Design** — [Test audit](PLANS.md#66-repository-test-audit-2026-12-26-utc),
+[fixture separation](PLANS.md#independent-build-rejection-cases)
+and [transported test counts](PLANS.md#transported-test-counts).
+
+**Gotchas** — Git failed before two intended rejection paths in
+source copies. A deliberate premature write also interfered with
+the second invalid manifest. Comparing instrumented branches
+identified the missing independent equality check.
+
+**Tests** — [Isolation](../TEST_AUDIT_LOG.md#2026-12-30--isolating-the-tooling-fixtures)
+and [transport](../TEST_AUDIT_LOG.md#2026-12-30--transported-test-counts)
+under `.rust_test_logs/test-audit-20261226/`. Both controls passed
+and all 13 fixture and four collector faults were detected.
+`python -I test/test_NAME.py -v` passed 141 methods each on 3.12.3,
+3.12.12 and 3.13.11. Python 3.14.5 passed 154 methods and 676
+subtests using unittest and `python -m pytest -q test/test_*.py`.
+The combined wrapper selection passed 94 tests with 84 subtests.
+The real non-Apple command failed as required on Linux.
+
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Callable transverse fields — Codex
+
+**Status at this checkpoint** — Focused and full physics checks passed.
+
+**Did** — Extended `check_normalisation` in `test/mode_normalisation.jl`
+to exercise the raw and normalized callable fields and their magnitude
+at a fixed transverse position on all 111 geometries. No FFI changes.
+
+**Design** — [Callable transverse fields](PLANS.md#callable-transverse-fields).
+
+**Gotchas** — Replacing a normalized integrand with independent
+quadrature removed an implicit test of the captured position.
+
+**Tests** — [Checks and controls](../TEST_AUDIT_LOG.md#2026-12-30--callable-transverse-fields)
+in `.rust_test_logs/test-audit-20261226/`. The physics bucket for
+`test_capillary.jl` and `test_rect_modes.jl` passed 1,101/1,101.
+All 64 controls passed. Minimum stale-position effect 0.03889,
+well above the largest 1e-7 tolerance. The physics group of
+`python3 test/validate.py --all --max-workers 3` passed 3,533
+assertions in `complete-cpu-5/`.
+
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Shared assertion review — Codex
+
+**Status at this checkpoint** — Every body flagged for indirect
+assertions has an identified check.
+
+**Did** — Cross-checked the calls, inputs and run records for the
+delegations in `docs/dev/TEST_AUDIT_LOG.md`. Kept the shared
+assertions. No code or FFI changes.
+
+**Design** — [Review register](PLANS.md#reconciling-the-review-register).
+
+**Gotchas** — A CPU skip or setup assertion can coexist with a
+missing device check. Compared the 19 delegated GPU items with the
+strict CUDA run individually.
+
+**Tests** — Under `.rust_test_logs/test-audit-20261226/`,
+`python3 check-assertions.py` and `python3 shared-assertions.py`
+accounted for 62 Julia items, four Rust cases and 108 collected
+Python cases in 19 definitions. See the
+[shared checks](../TEST_AUDIT_LOG.md#2026-12-30--assertions-in-shared-helpers).
+
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Python workflow selection on the target minor version — Codex
+
+**Status at this checkpoint** — Combined 3.11 wrapper and tooling
+runs passed locally.
+
+**Did** — Verified the selection in a private editable installation
+on CPython 3.11.17. Explained JUnit counts for subtests in
+`docs/dev/native-port/TESTING.md`. No source or FFI change.
+
+**Design** — [Review register](PLANS.md#reconciling-the-review-register).
+
+**Gotchas** — The initial temporary wrapper copy lacked standalone
+tool modules. A separate release check also needs `CITATION.cff`.
+Restored the missing inputs in the isolated runs and repeated both.
+
+**Tests** — [Interpreter and selection evidence](../TEST_AUDIT_LOG.md#2026-12-30--python-311-integration-and-workflow-selection)
+under `.rust_test_logs/test-audit-20261226/`. With required integration,
+`python -I -m pytest python/tests/ test/test_parallel_group_tests.py test/test_validate.py test/test_python_performance.py -q`
+passed 94 cases and 84 subtests. The 3.11 unittest run passed 154
+methods. The nine direct 3.14.8 selectors passed 113. Verified
+editable import identity and the exact ordered case lists.
+
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Full demonstration reconciliation — Codex
+
+**Status at this checkpoint** — All 53 full demonstrations exercised
+successfully with plotting, including reruns of five changed scripts.
+
+**Did** — Checked the selected files, actual execution, failures and
+terminal status in each batch for the
+[example register](../TEST_AUDIT_LOG.md#2026-12-30--full-example-inventory).
+Added an explicit reliability follow-up in `docs/dev/BACKLOG.md`
+for the initial VUV signal. No FFI changes.
+
+**Design** — [Full examples](PLANS.md#manual-example-runner) and
+[figure drawing](PLANS.md#full-radial-example-and-figure-rendering).
+
+**Gotchas** — Two drawing batches had individual failures. The
+runner collected their names, continued with the remaining scripts
+and returned failure. Another script drew the same spectrum twice.
+The register selects the corrected executions.
+
+**Tests** — `exercise_examples.py` drove the isolated Julia runner
+with Agg. All 53 scripts have a complete successful run after
+reconciliation of 15 batches. `julia --startup-file=no --project demo-source.jl checkout`
+passed 187 assertions. Evidence under
+`.rust_test_logs/test-audit-20261226/`, including
+`full-demos-render-*.{log,json}` and `demo-source-checkout.log`.
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit) and
+[VUV signal](../BACKLOG.md#julia-signal-during-the-vuv-example).
+
+## 2026-12-30 — Integrated CPU and fallback runs — Codex
+
+**Status at this checkpoint** — Both eight-group runs completed.
+Every hardware and thread skip has execution evidence.
+
+**Did** — Recorded the [integrated results](../TEST_AUDIT_LOG.md#2026-12-30--integrated-cpu-and-fallback-results)
+and added eight tables in `docs/dev/test-audit/`. Linked the
+decisions and evidence from the [review register](../TEST_AUDIT_LOG.md#review-register).
+No FFI changes.
+
+**Design** — [Register](PLANS.md#reconciling-the-review-register)
+and [callable fields](PLANS.md#callable-transverse-fields).
+
+**Gotchas** — Worker summaries can have only a skipped count.
+The absent-library check reads that form and verifies all 88
+skips against directly exercised checks or their descendants.
+
+**Tests** — `python3 test/validate.py --all --max-workers 3`
+passed 15,688 Julia assertions with 44 skips, plus the Rust and
+strict HDF5 checks. `python3 test/run_full_gate.py --max-workers 3`
+without a release library passed 10,599 with 88 skips. The 495
+reported measurements were unchanged. Reconciled 1,458 current
+identities, 2,791 nested rows and 676 subtests. Evidence under
+`.rust_test_logs/test-audit-20261226/` in `complete-cpu-5/`,
+`absent-separated/`, `gatecheck-5.log`, `gate-errors-cpu5.log`,
+`absent-new.log` and `reconcile-final.log`.
+
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Physics with both reporting modes — Codex
+
+**Status at this checkpoint** — The current physics selection
+passed locally on both Julia versions.
+
+**Did** — Repeated the two-worker workflow with and without
+the optional test report on Julia 1.11.9. Compared the assignments,
+summaries and set counts with Julia 1.12.6. No FFI changes.
+
+**Design** — [Review register](PLANS.md#reconciling-the-review-register)
+and [field checks](PLANS.md#callable-transverse-fields).
+
+**Gotchas** — The earlier LTS report used the previous import
+list in the ionisation case. The repeated run used all current test
+sources and the offline 1.11.9 manifest.
+
+**Tests** — `python3 test/parallel_group_tests.py --group physics --max-workers 2 --ci`
+passed all 3,533 assertions. All 412 paths and occurrences matched.
+See the [comparison](../TEST_AUDIT_LOG.md#2026-12-30--physics-with-and-without-reporting)
+and `.rust_test_logs/test-audit-20261226/reports-111-checked.log`.
+
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Reversed standalone order — Codex
+
+**Status at this checkpoint** — All installed standalone tests
+passed in exact reverse order.
+
+**Did** — Verified invocation order, state after each fixture
+teardown, source and reference identity and numerical output.
+Recorded the cost of the combined full-plasma case. No FFI changes.
+
+**Design** — [Coverage after consolidation](PLANS.md#coverage-after-consolidation).
+
+**Gotchas** — Pytest unsets its own version variable on shutdown.
+Individual cases left no tracked state behind. The modal refinement
+shares a fixed trajectory with the main test.
+
+**Tests** — `python3 "$o/reverse-setup.py" standalone standalone-reverse`
+passed 1,000 cases. `python3 "$o/verify-reversed.py" standalone`
+matched 1,498 output rows. Refined full-plasma trajectory error
+1.60e-14. See the [audit entry](../TEST_AUDIT_LOG.md#2026-12-30--standalone-tests-in-reverse-order)
+and `.rust_test_logs/test-audit-20261226/reverse-standalone-checks.log`.
+
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Full VUV replay — Codex
+
+**Status at this checkpoint** — The seeded solve and all four
+figures completed. The auxiliary dispersion defect reproduced.
+
+**Did** — Replayed the original 1.5 m example in a separate
+project and depot. Checked the independent spatial half maximum,
+the accepted-step statistics and the four rendered figures.
+No FFI changes.
+
+**Design** — [Vacuum gradient](PLANS.md#zero-dispersion-in-a-guide-ending-in-vacuum).
+
+**Gotchas** — An accepted step beyond the endpoint can create
+additional invalid wavelengths. Two affected modes already show
+the problem within the guide. The initial process signal remains
+unexplained.
+
+**Tests** — `julia --startup-file=no --project=PROJECT trace-vuv.jl OUT`
+and `julia --startup-file=no --project=PROJECT vuv-radius.jl OUT/vuv-data.bin`
+completed all 13 expressions and 10,792 assertions. Maximum
+half-maximum residual below 7.78e-16. See the [measured results](../TEST_AUDIT_LOG.md#2026-12-30--full-vuv-field-and-diagnostic-replay)
+and `.rust_test_logs/test-audit-20261226/vuv-trace1/`.
+
+**Tracking** — [Dispersion](../BACKLOG.md#zero-dispersion-near-vacuum)
+and [signal](../BACKLOG.md#julia-signal-during-the-vuv-example).
+
+## 2026-12-30 — Gas-filled modes and scalar oscillator — Codex
+
+**Status at this checkpoint** — Both revised items passed with
+and without the native library. Full comparisons in progress.
+
+**Did** — In `test/test_interface.jl`, set the Vincetti gap and
+gas consistently, compare the index shift and check accepted-step
+energy for both prebuilt capillary modes. In `test/test_raman.jl`
+check causality and opposite extrema of the damped sine. No FFI changes.
+
+**Design** — [Geometry](PLANS.md#vincetti-interface-fixture),
+[prebuilt modes](PLANS.md#checking-prebuilt-modes-during-propagation)
+and [oscillator](PLANS.md#damped-raman-oscillator-samples).
+
+**Gotchas** — The previous geometry touched, and a bare mode
+retains its own index. The first local probe compared a complex
+index with zero. Repeated with its real part. The scalar response
+body executed even though a declaration line disappeared from LCOV.
+
+**Tests** — [Two item checks and seven injected errors](../TEST_AUDIT_LOG.md#2026-12-30--prebuilt-gas-modes-and-oscillator-shape)
+under `.rust_test_logs/test-audit-20261226/`. The exact buckets
+passed 23 interface and 20 Raman assertions in each configuration,
+with one dispatch skip without a library. All 40 fault controls and
+both seven-check geometry probes passed. See `counts-six-no-lib.log`
+and `vincetti-tests-one.log`. Maximum relative energy deviations
+3.60e-9 and 0.00138. The control lost 58%.
+
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Standalone coverage after consolidation — Codex
+
+**Status at this checkpoint** — No lost Python line or conditional
+branch in the installed standalone package.
+
+**Did** — Compared archived and revised suites on the same wheel
+and reference data. Verified execution order, case counts and
+25 source hashes. No FFI changes.
+
+**Design** — [Coverage after consolidation](PLANS.md#coverage-after-consolidation).
+
+**Gotchas** — Monitoring changes the cost of the Python quadrature
+cases. Use these runs for coverage only.
+
+**Tests** — `py-compare-run.py standalone` passed 974 original
+and 1,000 revised cases. `py-lines.py standalone` found 2,762
+lines and 1,893 branches retained, with 20 lines and 44 branches
+added. See [the audit evidence](../TEST_AUDIT_LOG.md#2026-12-30--standalone-coverage-after-consolidation)
+and `.rust_test_logs/test-audit-20261226/py-standalone-delta.json`.
+
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — VUV repeat and Julia 1.11 gas and oscillator checks — Codex
+
+**Status at this checkpoint** — Two complete VUV reruns. Focused
+tests agree across Julia versions.
+
+**Did** — Rechecked `examples/simple_interface/RDWemission_VUV_gradient.jl`,
+`test/test_interface.jl` and `test/test_raman.jl`. Verified the
+two isolated input lists and per-path outcomes. No FFI changes.
+
+**Design** — [Zero dispersion](PLANS.md#zero-dispersion-in-a-guide-ending-in-vacuum),
+[prebuilt modes](PLANS.md#checking-prebuilt-modes-during-propagation)
+and [Raman](PLANS.md#damped-raman-oscillator-samples).
+
+**Gotchas** — The earlier unwinder signal remains unexplained. Separate
+local commands stopped with exit 143. Retained incomplete logs and
+restarted affected checks.
+
+**Tests** — [Repeat results](../TEST_AUDIT_LOG.md#2026-12-30--repeating-the-vuv-demonstration-and-focused-checks)
+under `.rust_test_logs/test-audit-20261226/`. Both full VUV runs
+exited zero. The two focused buckets passed 43 assertions on both
+Julia versions. The copy without the library had one dispatch skip.
+
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit) and
+[signal](../BACKLOG.md#julia-signal-during-the-vuv-example).
+
+## 2026-12-30 — Test the Vincetti overlap warning explicitly — Codex
+
+**Status at this checkpoint** — Both logging expectations verified in
+isolation. Local physics suite passed on the candidate. Full comparisons
+continue.
+
+**Did** — In `test/test_antiresonant.jl`, tested valid and overlapping
+six-tube geometries with `@test_logs`. Preserved the valid loss check
+and the independent eight-tube check. No product or FFI change.
+
+**Design** — [Explicit tube overlap warning](PLANS.md#explicit-tube-overlap-warning).
+
+**Gotchas** — Correcting the propagation geometry removed an incidental
+warning hit. The diagnostic had to account for the Julia test set's
+conversion of a log mismatch to a regular failure.
+
+**Tests** — [Warning and integration checks](../TEST_AUDIT_LOG.md#2026-12-30--explicit-tube-overlap-warning)
+under `.rust_test_logs/test-audit-20261226/`. The four injected faults
+raised five expected failures on each Julia version. Local 1.12.6
+physics passed 3,535 assertions with one hit on the warning. Before
+this change, the CPU and no-library runs passed 15,695 and 10,606
+assertions with 44 and 88 skips. The 495 numerical samples agreed
+with both earlier CPU runs.
+
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — QDHT coverage attribution and physics repeat — Codex
+
+**Status at this checkpoint** — Four missing declaration records
+explained. Ordinary and recorded physics totals agree.
+
+**Did** — Compared LCOV for the original suite and selected current
+groups. Replayed the real and complex matrix checks in
+`test/test_qdht_rust.jl` using direct and dynamic dispatch.
+No source or FFI changes.
+
+**Design** — [Coverage after consolidation](PLANS.md#coverage-after-consolidation).
+
+**Gotchas** — Julia can report a function body without a separate
+entry for its declaration. An uncovered header alone cannot establish
+a missing numerical case.
+
+**Tests** — [Coverage controls](../TEST_AUDIT_LOG.md#2026-12-30--qdht-function-declarations-in-coverage)
+under `.rust_test_logs/test-audit-20261226/`. Both QDHT runs passed
+72 assertions. Only the four declaration counts changed. Physics
+passed 3,535 on both Julia versions. All 412 set paths and counts
+agreed apart from the two planned additions against the previous revision.
+
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Linux wheel compatibility during the test audit — Codex
+
+**Status at this checkpoint** — Four local CPython minor versions verified.
+
+**Did** — Exercised `python-native/tools/wheel_validation.py` and its
+installed tests under CPython 3.11 through 3.14. Compared identities,
+file digests, isolation and numerical readings across separate builds.
+No package, dependency or FFI changes.
+
+**Design** — [Test audit](PLANS.md#66-repository-test-audit-2026-12-26-utc).
+
+**Gotchas** — A cross-interpreter check rejected a CPython 3.11 wheel.
+Rechecked with its own interpreter. A terminated 3.11 run was repeated
+with new builds and installations.
+
+**Tests** — [Commands and versions](../TEST_AUDIT_LOG.md#2026-12-30--standalone-wheels-on-four-python-versions)
+under `.rust_test_logs/test-audit-20261226/`. Each interpreter passed
+39 direct-build cases, 1,000 source-build cases and 17 offline examples
+on each wheel. All 51 modal readings agreed across versions. The
+largest trajectory discrepancy was 1.183 × 10⁻⁷.
+
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Julia test discovery controls — Codex
+
+**Status at this checkpoint** — Reproduced two discovery hazards and a
+summary incompatibility. The two interrupted CPU gates are excluded.
+
+**Did** — Compared private Julia 1.10.14, 1.13.6 and 1.14.0-rc2
+environments under the existing dependency bounds. Exercised
+`test/run_group_bucket.jl` in a two-root project. Added runner guidance
+in `TESTING.md`. No product changes or checkout dependency resolution.
+
+**Design** — [Worker reporting](PLANS.md#stable-worker-results-across-testitemrunner-versions)
+and [discovery](PLANS.md#discover-julia-tests-only-inside-the-maintained-roots).
+
+**Gotchas** — Post-parse name filtering cannot prevent a separate
+checkout or a temporary Julia file from breaking discovery. The old
+runner failed to precompile on 1.14.0-rc2. The newer one changed
+the label and grouping of successful results.
+
+**Tests** — [Controls and evidence](../TEST_AUDIT_LOG.md#2026-12-30--julia-version-and-discovery-controls)
+in `.rust_test_logs/test-audit-20261226/`. Physics on 1.10 and 1.13
+agreed on 3,535 assertions. Both runner layouts gave 12 correct
+inventory rows in the preliminary reporting check.
+
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Runner selection and inventory sensitivity — Codex
+
+**Status at this checkpoint** — Candidate verified in isolated packages.
+
+**Did** — Staged the serial and parallel root selection in
+`test/run_test_roots.jl`, the inventory reader in
+`test/worker_inventory.jl` and seven assertions in
+`test/test_test_manifest.jl`. Kept exact selections and the scheduler's
+two success conditions. No FFI changes.
+
+**Design** — [Discovery](PLANS.md#discover-julia-tests-only-inside-the-maintained-roots).
+
+**Gotchas** — A shorter test root list also threw on unmatched items.
+An extra unselected root isolates the truncated-zip check.
+
+**Tests** — [Process and mutation controls](../TEST_AUDIT_LOG.md#2026-12-30--stable-worker-results-across-testitemrunner-versions)
+under `.rust_test_logs/test-audit-20261226/`. All 22 process outcomes
+agreed across two Julia and runner versions. All nine faulty variants
+failed the intended assertions.
+
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Apply root selection and strengthen scheduler controls — Codex
+
+**Status at this checkpoint** — Local changes applied. Full validation resumed.
+
+**Did** — Installed the tested Julia runners and manifest assertions.
+Updated the documentation in `test/parallel_group_tests.py` and
+`TESTING.md`. Strengthened three tests and added a successful timing
+refresh in `test/test_parallel_group_tests.py`. No runtime or FFI changes.
+
+**Design** — [Scheduler](PLANS.md#separate-worker-exit-status-and-assertion-summaries)
+and [Julia roots](PLANS.md#discover-julia-tests-only-inside-the-maintained-roots).
+
+**Gotchas** — The timing fixture shared a file across failures. A single
+fault caused two failing subtests until each received a private directory.
+The retry of the old Julia gate failed in three workers on an external
+temporary file. Kept both failed runs.
+
+**Tests** — [Scheduler controls](../TEST_AUDIT_LOG.md#2026-12-30--worker-exit-status-and-timing-reports)
+in `.rust_test_logs/test-audit-20261226/`. All 18 methods passed on
+four Python versions and all 15 injected faults were detected.
+`live-scheduler-398.log` matched 398 checkout inputs. `parity-first.log`
+matched 139 Julia identities and the 425 previous manifest assertions
+plus seven new ones on Julia 1.12.6.
+
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Test required release jobs independently — Codex
+
+**Status at this checkpoint** — Local release checks complete.
+
+**Did** — Added a literal job fixture in `test/test_release.py` and
+checked it against the expanded workflow. Kept all existing outcomes,
+isolated missing jobs and tested duplicate success. Documented fixture
+maintenance in [TESTING](TESTING.md#5-commands). No workflow, release
+tool or FFI changes.
+
+**Design** — [Release job fixture](PLANS.md#release-job-fixture-and-reproducible-omissions).
+
+**Gotchas** — A policy change previously altered both sides of the
+assertion. Hash order also decided which missing job failed first.
+
+**Tests** — [Release checks](../TEST_AUDIT_LOG.md#2026-12-30--release-job-fixture-and-reproducible-omissions)
+under `.rust_test_logs/test-audit-20261226/`. All 24 methods passed
+on each of CPython 3.11 through 3.14. All six injected faults were
+detected. Rechecked the order of 176 identities across hash seeds.
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Repeat all tooling checks after fixture changes — Codex
+
+**Status at this checkpoint** — Final tooling order and coverage verified.
+
+**Did** — Matched live unittest discovery, pytest XML, reverse order
+and direct selections to the isolated Python runs. Compared line and
+branch events. Updated the [audit record](../TEST_AUDIT_LOG.md#2026-12-30--final-tooling-order-and-coverage).
+
+**Design** — [Test audit](PLANS.md#66-repository-test-audit-2026-12-26-utc).
+
+**Gotchas** — The temporary wrong-path parameter varies across runs.
+Replaced only its directory in the comparison. Generated the method
+inventory before retrying the reverse run.
+
+**Tests** — `python -m unittest discover -s test -p 'test_*.py' -v`
+and `python -m pytest -q test/test_*.py` passed 155 methods with
+714 subtests. All nine script selections matched on two 3.14 patch
+versions. The 3.11 run matched 155 method identities. See
+`.rust_test_logs/test-audit-20261226/tools-jobs-proof.log`.
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Verify the combined wrapper and threaded selections — Codex
+
+**Status at this checkpoint** — Both focused checks passed.
+
+**Did** — Repeated Python integration and the four-thread Julia callback
+test. Reconciled the workflow commands, method identities, subtest
+counts and callback paths. No API or FFI changes.
+
+**Design** — [Test audit](PLANS.md#66-repository-test-audit-2026-12-26-utc).
+
+**Gotchas** — Pytest records successful subtests in its summary. Matched
+the 95 case elements and accounted for 86 subtests separately.
+
+**Tests** — [Selection evidence](../TEST_AUDIT_LOG.md#2026-12-30--combined-wrapper-selection-and-threaded-callbacks)
+in `.rust_test_logs/test-audit-20261226/selected-jobs.log`. All 53 wrapper
+and 42 tooling cases passed. All 23 Julia callback assertions passed
+with four Julia threads.
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Verify all groups with the two-root runner — Codex
+
+**Status at this checkpoint** — Local CPU gate passed.
+
+**Did** — Checked the checkout build, loaded path, 21 assignments and
+2,854 item and nested paths. Matched paired measurements by worker.
+No FFI changes.
+
+**Design** — [Test audit](PLANS.md#66-repository-test-audit-2026-12-26-utc).
+
+**Gotchas** — Within-worker ordering changed in all three Rust-group
+buckets. Retained multiplicity and the pairs printed on one line.
+The release fixture changed during the gate and runs separately.
+
+**Tests** — `python3 test/validate.py --all --max-workers 3` passed at
+`.rust_test_logs/test-audit-20261226/complete-cpu-8/20261230T183826Z-5juwcx3l/`.
+111 direct Rust tests, one queue child and eight HDF5 repeats passed.
+Julia passed 15,704 assertions with 44 skips and zero broken. All
+495 measurements matched the previous CPU build. The coarse N₂ step
+and field errors stayed below 2.508e-6 and 1.500e-5 respectively
+against 5e-6 and 2e-5. See the [CPU evidence](../TEST_AUDIT_LOG.md#2026-12-30--cpu-gate-with-both-test-roots).
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Match discovery and physics across five local Julia versions — Codex
+
+**Status at this checkpoint** — Selection, scheduler and physics checks passed.
+
+**Did** — Verified metadata, runner dependencies, assignments and direct
+outcomes with Julia 1.10.14 through 1.14.0-rc2. Used separate projects
+and depots. No source or manifest changes.
+
+**Design** — [Test audit](PLANS.md#66-repository-test-audit-2026-12-26-utc).
+
+**Gotchas** — Four versions omitted the SimpleFibre test file in LCOV.
+The reports show 14 assertions on each. The release candidate used
+TestItemRunner 1.3.2.
+
+**Tests** — At `.rust_test_logs/test-audit-20261226/`,
+`parity-5.log` and `roots-five.log` record 139 identities,
+432 manifest assertions and 3,535 physics assertions for each version.
+All 412 physics paths matched. See [runtime details](../TEST_AUDIT_LOG.md#2026-12-30--five-julia-versions-and-two-runner-versions).
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Verify strict CUDA, fallback and every skip — Codex
+
+**Status at this checkpoint** — All local configurations verified.
+Original CPU release library restored.
+
+**Did** — Checked both builds with `test/validate.py`, the library-free
+copy with `test/run_full_gate.py` and the four-thread callback report.
+Compared device measurements and all skipped paths. No FFI changes.
+
+**Design** — [Test audit](PLANS.md#66-repository-test-audit-2026-12-26-utc).
+
+**Gotchas** — The repeatability comparison found 21 of 701 printed
+device-build values differed. Absolute differences were below 3.278e-18.
+All per-case checks passed with the original tolerances. A worker
+assigned only unavailable tests emitted a summary without a pass column.
+
+**Tests** — Host `python3 test/validate.py --cuda --groups rust --max-workers 3`
+passed under `.rust_test_logs/test-audit-20261226/final-cuda-roots/20261230T192943Z-sps_z47d/`.
+111 direct Rust tests, the queue child, eight HDF5 repeats and 8,771
+Julia assertions passed. Spatial plasma and Raman were below 1.334e-15
+and 5.733e-7. All eight groups without the library passed 10,615
+assertions and skipped 88. Verified every skipped path in another
+configuration. See [evidence and CPU restoration](../TEST_AUDIT_LOG.md#2026-12-30--required-device-and-fallback-verification).
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Isolate mixture propagation fixtures — Codex
+
+**Status at this checkpoint** — Targeted verification passed. Full
+workflow, serial, CPU and fallback comparisons follow.
+
+**Did** — Updated `test/test_mixtures.jl` to construct independent
+fixtures in `propagate`, check both density histories, compare every
+save and include a zero-Kerr control. No FFI changes.
+
+**Design** — [Mixture setups](PLANS.md#independent-propagation-setups-for-equal-density-mixtures).
+
+**Gotchas** — A repeated method definition captured a reassigned
+mode. A combined norm diluted a one-save error. Linear propagation
+alone satisfied the original evolution assertion.
+
+**Tests** — [Targeted results and fault controls](../TEST_AUDIT_LOG.md#2026-12-30--independent-mixture-propagation-setups)
+under `.rust_test_logs/test-audit-20261226/`. Three runs passed
+2,316 assertions each. Maximum relative error was zero at 201 saves
+against 1e-8. Removing Kerr changed the final field by 1.377 relative.
+All ten isolated controls behaved as expected.
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Attribute mirror and phase warnings — Codex
+
+**Status at this checkpoint** — Reviewed the warnings. Track the
+[tabulated mirror](../BACKLOG.md#tabulated-mirror-deprecation)
+as a separate compatibility issue.
+
+**Did** — Retained the tabulated propagation test and spectral phase
+compatibility calls. Compared public table and precomputed transfer
+function paths in an isolated control. No FFI or product changes.
+
+**Design** — [Classify Julia warnings](PLANS.md#classify-warnings-from-the-final-julia-runs).
+
+**Gotchas** — The table test used the documented order. The internal
+delegation at `src/Fields.jl` line 846 produced the warning.
+Deprecation messages for the old phase name are intentional.
+
+**Tests** — [Control results](../TEST_AUDIT_LOG.md#2026-12-30--mirror-and-spectral-phase-warnings)
+in `.rust_test_logs/test-audit-20261226/mirror-check-{112,113}.log`.
+Thirty checks passed on each Julia version. Equal output fields,
+largest signed dispersion recovery error below 2.885e-9 relative.
+The previous serial suite also matched its 15,704-pass CPU gate.
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Trace Julia coverage transfers — Codex
+
+**Status at this checkpoint** — Accounted for the original source
+line hits on two intermediate revisions and compared the final
+mixture case separately.
+
+**Did** — Reconciled ordinary Julia workflow selections with previous
+coverage and traced lines that moved across groups. No FFI changes.
+
+**Design** — [Coverage after consolidation](PLANS.md#coverage-after-consolidation).
+
+**Gotchas** — Precomputed PPT rates change line counts by worker.
+The mixture comparison used a separate run. Four inline QDHT declaration
+counters depend on the call form. Body checks passed in both forms.
+
+**Tests** — [Coverage transfers](../TEST_AUDIT_LOG.md#2026-12-30--julia-coverage-transfers-across-groups)
+under `.rust_test_logs/test-audit-20261226/`. All eight groups ran
+on Julia 1.12.6, with 15,665 then 15,667 passes and 45 skips. The
+overlap case restored the last implementation line. Rechecked all
+139 item assignments and the QDHT controls. The revised mixture case
+retained all observed source lines on Julia 1.12.6 and 1.13.6.
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Cross-version mixture and fallback checks — Codex
+
+**Status at this checkpoint** — Five local Julia versions agreed.
+All eight groups completed without a native library.
+
+**Did** — Compared final selection and propagation results across
+Julia versions and checked the isolated fallback reports. No source
+or FFI changes in this check.
+
+**Design** — [Mixture controls](PLANS.md#independent-propagation-setups-for-equal-density-mixtures).
+
+**Gotchas** — The worker assigned only unavailable Rust items printed
+30 skips without a pass column. Verified the TOML records directly.
+
+**Tests** — [Five-version results](../TEST_AUDIT_LOG.md#2026-12-30--final-mixture-and-discovery-checks-on-five-julia-versions)
+under `.rust_test_logs/test-audit-20261226/`. Each runtime matched
+139 identities and passed 432 manifest and 2,316 mixture assertions
+with zero measured field error. The fallback suite passed 10,623,
+skipped 88 and reported no broken assertions.
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Final local CPU gate and skip coverage — Codex
+
+**Status at this checkpoint** — The final checkout CPU gate and the
+isolated fallback checks passed. All conditional paths have evidence.
+
+**Did** — Reconciled worker inventories and numerical observations,
+mapped skipped paths to completed cases and checked native diagnostics.
+No FFI changes.
+
+**Design** — [Test audit](PLANS.md#66-repository-test-audit-2026-12-26-utc)
+and [warning classification](PLANS.md#classify-warnings-from-the-final-julia-runs).
+
+**Gotchas** — CPU rejection of an explicit device request is expected
+in a CPU build. Verified the device-only assertions independently in the
+required build. The invalid dimension errors were rejection controls.
+
+**Tests** — `python3 test/validate.py --all --max-workers 3` under
+`.rust_test_logs/test-audit-20261226/complete-cpu-9/20261230T200508Z-1luw8yco/`
+passed 111 direct Rust tests, the queue child, eight HDF5 repeats and
+15,712 Julia assertions. All 495 CPU observations matched the earlier
+run. [Skip comparison](../TEST_AUDIT_LOG.md#2026-12-30--final-cpu-gate-and-individual-skip-checks)
+covers 44 CPU and 88 missing-library skips.
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Interrupted local physics worker — Codex
+
+**Status at this checkpoint** — One local workflow simulation failed.
+Independent repeats are in progress.
+
+**Did** — Preserved the failed worker records, identified the process
+and unwinder in the host core and checked input hashes. Added guidance
+on concurrent Julia depots and per-item evidence in `TESTING.md`.
+No change to tests, thresholds or FFI.
+
+**Design** — [Isolation checks](PLANS.md#isolate-repeated-workflow-runs-from-diagnostic-precompilation).
+
+**Gotchas** — My separate diagnostic precompiled Amalthea in a depot
+still used by physics. The previous image was deleted while mapped.
+The association with the signal is plausible and remains unproven.
+
+**Tests** — The [failure record](../TEST_AUDIT_LOG.md#2026-12-30--physics-worker-signal-during-local-verification)
+covers the two-worker `--ci` physics assignment in
+`.rust_test_logs/test-audit-20261226/plain-mix/`. One worker exited
+with SIGSEGV, the other passed 1,651 assertions. The scheduler
+rejected the group.
+
+**Tracking** — [Julia reliability](../BACKLOG.md#julia-signal-during-the-vuv-example).
+
+## 2026-12-30 — Independent physics replay — Codex
+
+**Status at this checkpoint** — The exact two-worker physics group
+passed in isolation. The full rerun and cache checks continue.
+
+**Did** — Verified the first depot, package location, loaded library
+and compiled files and traced the one- and two-mode fixture separately.
+No change to the mode test, runtime or FFI.
+
+**Design** — [Handled index error](PLANS.md#distinguish-a-handled-index-error-from-the-signal).
+
+**Gotchas** — The zero field in mode two has no half-maximum crossing.
+The diagnostic observed a handled index error at each statistics
+record. The original signal remains unexplained.
+
+**Tests** — [Local replay](../TEST_AUDIT_LOG.md#2026-12-30--isolated-physics-worker-and-empty-mode)
+in `.rust_test_logs/test-audit-20261226/private-physics/` passed 3,535
+checks across 14 items. The instrumented process passed 16 checks.
+
+**Tracking** — [Julia reliability](../BACKLOG.md#julia-signal-during-the-vuv-example).
+
+## 2026-12-30 — Julia cache replacement controls — Codex
+
+**Status at this checkpoint** — Confirmed that the diagnostic and
+the local workflow can replace each other's compiled package.
+
+**Did** — Compared each sequential load with `JULIA_DEBUG=loading`
+and verified the original worker's mapped `Printf` file. Linked the
+control in `BACKLOG.md`. No runtime or FFI changes.
+
+**Design** — [One-variable cache controls](PLANS.md#distinguish-a-handled-index-error-from-the-signal).
+
+**Gotchas** — Changing the depot search alone was sufficient for
+invalidating the package. The test did not reproduce or induce a crash.
+
+**Tests** — [Ten successful loads](../TEST_AUDIT_LOG.md#2026-12-30--replacing-a-compiled-julia-package-in-one-depot)
+with two object replacements. Checked the 398 inputs throughout and
+recorded all results in `.rust_test_logs/test-audit-20261226/private-control/`
+and `depot-final.log`.
+
+**Tracking** — [Julia reliability](../BACKLOG.md#julia-unwinder-signals-during-local-validation).
+
+## 2026-12-30 — Complete runner comparison before the mixture change — Codex
+
+**Status at this checkpoint** — The intermediate discovery and
+inventory revisions retained coverage.
+
+**Did** — Compared the complete local Linux worker selections, item
+results, warning classes and implementation line sets independently
+for each Julia release. No product or FFI change.
+
+**Design** — [Incremental coverage](PLANS.md#compare-incremental-worker-coverage-on-the-second-runtime).
+
+**Gotchas** — Progress logging and handle finalization changed groups.
+The union of implementation lines stayed fixed on Julia 1.13.6.
+
+**Tests** — [Four full local runs](../TEST_AUDIT_LOG.md#2026-12-30--full-workflow-comparisons-across-runner-revisions)
+in `.rust_test_logs/test-audit-20261226/` completed 139 items each.
+The two runs with both test roots agreed on 15,674 passes and 45
+skips. The separate comparison of the latest fixture is pending.
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Scan ownership negative controls — Codex
+
+**Status at this checkpoint** — The item detected the ownership
+regression on both runner versions. Isolated repeats agreed.
+
+**Did** — Checked `test/test_scan_arguments.jl` with normal and
+aliased vectors and optional reports on and off. Modified only copies
+of `_scan_default_args` in isolated fixtures. No checkout or FFI change.
+
+**Design** — [Missing file hits](PLANS.md#check-execution-when-a-julia-test-file-has-no-lcov-entries)
+and [independent repeats](PLANS.md#recheck-ownership-with-independent-package-caches).
+
+**Gotchas** — Four retries lacked TestItemRunner 1.3.2 on the depot
+path. Excluded these before checking the assertion or process result.
+
+**Tests** — [Two sets of eight controls](../TEST_AUDIT_LOG.md#2026-12-30--scan-argument-ownership-without-a-file-hit)
+in `.rust_test_logs/test-audit-20261226/`. Each set had four clean
+32-check passes and four single assertion failures. All restored the
+entry arguments. All omitted the test file from LCOV.
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Test audit tables and execution records — Codex
+
+**Status at this checkpoint** — Reconciled the case decisions and
+the four local configurations. Final independent runs continue.
+
+**Did** — Regenerated the [eight review tables](../TEST_AUDIT_LOG.md#review-register)
+in `docs/dev/test-audit/`, refreshed the guide and independently
+reconstructed direct and nested counts. No runtime or FFI change.
+
+**Design** — [Test audit](PLANS.md#66-repository-test-audit-2026-12-26-utc).
+
+**Gotchas** — Repeated child names require occurrence numbers. Verified
+each joined path against its separate original description strings.
+
+**Tests** — [Register checks](../TEST_AUDIT_LOG.md#2026-12-30--published-case-register-and-nested-result-checks)
+in `.rust_test_logs/test-audit-20261226/` reconciled 1,459 runnable
+identities, 714 subtests, 2,792 nested testsets and 127 mappings.
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Final serial selection and observation counts — Codex
+
+**Status at this checkpoint** — Serial results match the parallel
+CPU counts. The thread settings differ and are being checked separately.
+
+**Did** — Checked all input hashes, selections, summaries, numerical
+messages and warnings from `test/runtests.jl`. No FFI or case changes.
+
+**Design** — [Execution modes](PLANS.md#compare-numerical-observations-across-execution-modes).
+
+**Gotchas** — One process and the 21-worker CPU gate can agree on
+all outcomes while producing different floating-point diagnostics.
+
+**Tests** — [Full serial run](../TEST_AUDIT_LOG.md#2026-12-30--independent-serial-run-on-the-reviewed-inputs)
+in `.rust_test_logs/test-audit-20261226/serial-mix.log` completed all
+139 items with 15,712 passes and 44 skips. Matched all 398 inputs.
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Julia 1.13.6 workflow verification — Codex
+
+**Status at this checkpoint** — Final local eight-group simulation
+passed with per-item reports on Julia 1.13.6.
+
+**Did** — Matched all assignments, 2,850 item and nested records,
+diagnostics and coverage against the reviewed tests. No new FFI.
+
+**Design** — [Second runtime](PLANS.md#compare-incremental-worker-coverage-on-the-second-runtime)
+and [numerical comparison](PLANS.md#compare-numerical-observations-across-execution-modes).
+
+**Gotchas** — The first group can initialize cached rates. The
+6,443-line union remained identical through four complete selections.
+
+**Tests** — [Local Linux workflow](../TEST_AUDIT_LOG.md#2026-12-30--final-local-workflow-run-on-julia-1136)
+in `.rust_test_logs/test-audit-20261226/all-mix-113/` passed 15,682,
+skipped 45 and had zero broken. Verified the four queue child sets
+in the run without CI settings.
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Scheduler failure and default budget tests — Codex
+
+**Status at this checkpoint** — Both improvements verified locally.
+
+**Did** — Strengthened the UTF-8 failure and default batch methods in
+`test/test_parallel_group_tests.py`. Covered sibling status and the
+actual assignments made by `run_full_gate.main`. Explained partial
+totals in [TESTING](TESTING.md#5-commands). No scheduler or FFI change.
+
+**Design** — [Worker status](PLANS.md#keep-failure-status-across-sibling-workers)
+and [worker budgets](PLANS.md#verify-the-actual-default-group-batches).
+
+**Gotchas** — A failed group printed 1,651/1,651 because only its
+successful worker emitted a summary. The old budget test also passed
+with two empty roots.
+
+**Tests** — [Fault controls](../TEST_AUDIT_LOG.md#2026-12-30--scheduler-failures-and-worker-budgets)
+under `.rust_test_logs/test-audit-20261226/` rejected 18 of 18
+injected faults, up from three. [Tooling and wrapper](../TEST_AUDIT_LOG.md#2026-12-30--tooling-verification-with-sibling-workers)
+passed 155 methods with 715 subtests and the combined 95 with 87.
+Compared all 18 scheduler identities on CPython 3.11 through 3.14.
+No earlier coverage hits were lost.
+
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Repeated bodies and case register — Codex
+
+**Status at this checkpoint** — Kept both independent resident
+solver controls. Reconciled the scheduler and parameter results.
+
+**Did** — Matched the parsed Julia, Rust and Python bodies and
+collected Python parameters against the current register. Verified
+the four order and solver variants in `test_real_resident.py` and
+`test_resident.py` against separate faults. Updated the references
+in `docs/dev/test-audit/python.tsv` and the scheduler subtests in
+`unittest-subtests.tsv`. No new FFI.
+
+**Design** — [Repeated cases](PLANS.md#check-repeated-bodies-and-parameter-values).
+
+**Gotchas** — The one matching method pair uses separate bindings
+and equations. The initial comparison needed mock sentinel support.
+The fault diagnostic needed pytest's short-form assertion output.
+
+**Tests** — [Body and input comparison](../TEST_AUDIT_LOG.md#2026-12-30--repeated-bodies-and-parameter-values)
+under `.rust_test_logs/test-audit-20261226/` verified four baseline
+and restored solves, two failures confined to each injected fault,
+and a maximum field difference of 6.579e-16 against 1e-6. Matched
+931 parameterized variants and 715 subtests. The two successive
+exports in `pool-delta.log` and `distinct-delta.log` added a subtest
+and linked the new evidence. `tables-verified.log` matched all eight
+tables, including the 2,792 Julia nested records. `reconcile-final.log`
+checked 2,177 references to 96 review entries.
+
+**Tracking** — [Test audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Native group repeatability — Codex
+
+**Status at this checkpoint** — Three isolated Julia native selections
+passed with unchanged limits.
+
+**Did** — Rechecked the [serial and parallel results](../TEST_AUDIT_LOG.md#2026-12-30--repeating-numerical-comparisons-with-fixed-threads)
+using `test/runtests.jl` and a diagnostic hook. Compared each labelled
+result, field pair, thread setting and loaded image. No FFI change.
+
+**Design** — [Execution modes](PLANS.md#compare-numerical-observations-across-execution-modes)
+and [repeat](PLANS.md#repeat-the-single-thread-control).
+
+**Gotchas** — The single-thread suite and isolated group differ
+slightly even with matching thread counts. No individual kernel
+is implicated by aggregate differences.
+
+**Tests** — Each isolated run passed 5,607 assertions with 43 device
+skips. The two single-thread repeats matched all 495 values in order.
+In the four-thread comparison the largest positional difference in
+reported field errors was below 1.803e-13. Evidence in
+`.rust_test_logs/test-audit-20261226/thread-comparison/`,
+`thread-repeat/` and `repeat-ordered.log`.
+
+**Tracking** — [Audit](../BACKLOG.md#test-suite-audit).
+
+## 2026-12-30 — Julia 1.12.6 local workflow repeat — Codex
+
+**Status at this checkpoint** — All eight groups passed on isolated
+inputs. The cause of the interrupted physics run remains open.
+
+**Did** — Compared the ordinary 1.12.6 workers with the 1.13.6 item
+reports, native diagnostics and the 139 reviewed selections. Verified
+package file identities, reconciled LCOV with the individual cases
+and retained the failed run separately. No new FFI.
+
+**Design** — [Concurrent runs](PLANS.md#isolate-repeated-workflow-runs-from-diagnostic-precompilation)
+and [LCOV omissions](PLANS.md#check-execution-when-a-julia-test-file-has-no-lcov-entries).
+
+**Gotchas** — The `.ji` timestamp changed while the package files
+kept their hashes and inodes. Both successful workflow simulations
+omitted 55 test source files from the coverage reports. All 59
+corresponding cases were accounted for.
+
+**Tests** — [Full results](../TEST_AUDIT_LOG.md#2026-12-30--final-local-workflow-run-on-julia-1126)
+in `.rust_test_logs/test-audit-20261226/private/` passed 15,682
+assertions with 45 skips. Both private physics runs passed 3,535.
+Confirmed 6,384 retained source hits, 56 additional lines and calls
+through the four uncounted QDHT declarations. The scalar and vector
+spectra agreed within 1.51e-12 against 1e-6.
+
+**Tracking** — [Julia reliability](../BACKLOG.md#julia-unwinder-signals-during-local-validation).
+
+## 2026-12-30 — Test audit completion — Codex
+
+**Status at this checkpoint** — All five [audit requirements](../BACKLOG.md#test-suite-audit)
+completed locally on `main` at `4cb62814`. Nothing staged, committed
+or pushed. The next local item is [modal temporal profiling](../BACKLOG.md#modal-temporal-profile).
+
+**Did** — Reconciled the final definitions, selections, timing keys,
+reported counts, transfers and coverage with the
+[review register](../TEST_AUDIT_LOG.md#review-register). Closed the
+backlog checklist, indexed [22 separate follow-ups](../BACKLOG.md#findings-from-the-test-audit)
+and updated the ignored `AGENTS.md` handoff. No new FFI exports.
+The original 40 tracked local changes include 16 files untouched
+by this audit and 24 with additional work. Of 107 library and build
+inputs, 82 match the original bytes, seven Julia files differ in
+documentation, three Rust files contain dedicated tests and 15 Rust
+files passed the [source comparison](../TEST_AUDIT_LOG.md#2026-12-30--scope-and-local-source-identity)
+including the cuFFT teardown status binding.
+
+**Design** — [Repository test audit](PLANS.md#66-repository-test-audit-2026-12-26-utc).
+
+**Gotchas** — Excluded interrupted executions and setup failures.
+The VUV and physics signals remain unexplained after successful
+isolated repeats. The independent benchmark check rejected 32
+numerical comparisons and had no valid reference for six. Preserved
+the limits, all 41 frozen files and five release records. Local
+Linux runs do not establish results on other hosts.
+
+**Tests** — The [final reconciliation](../TEST_AUDIT_LOG.md#2026-12-30--final-test-audit-reconciliation)
+records the commands, numerical evidence and limitations through
+the linked checks. Matched 1,382 original identities to 1,459
+reviewed cases and 127 transfers. The CPU and serial runs each
+passed 15,712 with 44 skips, covered in the required CUDA and
+threaded selections. Each local workflow simulation passed 15,682
+with 45 skips. Both builds passed 111 direct Rust tests plus the
+queue child. Python passed 53 integration-enabled wrapper cases,
+155 tooling methods with 715 subtests and 1,000 standalone cases
+on each supported CPython minor version. All 53 full Julia examples
+completed. Manual and link checks covered 27 pages. See
+`.rust_test_logs/test-audit-20261226/`, including `case-final.log`,
+`timing-final.log`, `tables-final.log`, `links-final-audit.log`,
+`rendered-final-audit.log`, `followups-final.log`, `final-tree.log`
+and `final-local.sha256`.
+
+**Tracking** — [Current queue](../BACKLOG.md#start-here--current-resume-queue).
+
+## 2026-12-31 — Post-audit priority order — Codex
+
+**Status at this checkpoint** — Reordered the local work queue.
+[Variable spatial interpolation](../BACKLOG.md#variable-spatial-operators-in-dense-output)
+comes first. Modal temporal profiling is deferred to Phase 6.
+
+**Did** — Organized the 22 findings in `docs/dev/BACKLOG.md` by
+priority, kept the original evidence and linked the first reproducer
+from the queue and the local `AGENTS.md` handoff. Preserved the
+completed audit, release history, external dependencies and §65
+profiling instructions. No source or FFI changes.
+
+**Design** — The [audit plan](PLANS.md#66-repository-test-audit-2026-12-26-utc)
+and [dense-output reproducer](../TEST_AUDIT_LOG.md#2026-12-27--variable-spatial-dense-output)
+explain why saved fields need a separate check from accepted states.
+
+**Gotchas** — The 32 measured benchmark failures overlap with the
+numerical findings. The six unsupported envelope plasma comparisons
+require a separate scope decision in Phase 5.
+
+**Tests** — Ran `python3 .rust_test_logs/priority-order-20261231/check.py --final`
+and `git diff --check`. Verified phase order, unique coverage of all
+22 findings, preserved anchors, local links, the 147 benchmark records
+and the audit file hashes. Evidence is in
+`.rust_test_logs/priority-order-20261231/verification.log`. This
+documentation change required no simulation runs.
+
+**Tracking** — [Current queue](../BACKLOG.md#start-here--current-resume-queue).
+
+## 2027-01-02 — Numerical corrections after the audit — Codex
+
+**Status at this checkpoint** — Focused local checks complete. Broader
+workflow validation and the isolated full VUV run follow separately.
+
+**Did** — In `amalthea/src/native.rs`, use `ensure_linop_at` for stage
+and dense updates and the linear operator probe. Correct reduced-model
+tapers and `src/Capillary.jl`'s loss sign. Gate mixed taper models in
+`src/RK45.jl`. Use libm J₀/J₁ in `diffraction.rs` and the device
+functions in `kernels.cu`. Update both Cargo locks. Fix the CPU
+Hilbert mask and test device parity. In `src/Maths.jl` centre odd
+frequencies and align the Wigner delays. Bound `Modes.zdw` and retain
+each mode's last valid crossing in `Stats.zdw`. No changed FFI exports.
+
+**Design** — [Numerical corrections](PLANS.md#67-numerical-corrections-after-the-test-audit).
+
+**Gotchas** — Interpolation used the cached stage operator, including
+in the diagnostic getter. Immediately below the endpoint the tapered
+and graded errors were 5.792e-4 and 8.773e-4. The accepted endpoints
+were accurate. A pressure-independent waveguide term changes sign
+when subtracted from the core. With reduced loss the variable operator
+previously clipped the entire band. Odd Wigner padding also changed the
+transform length. A negative or missing wavelength could poison later
+statistics independently of field accuracy.
+
+**Tests** — Retained in `.rust_test_logs/priority-20270102/` (denoted
+`$o`). Snapshot manifests identify the uncommitted inputs. Julia 1.12.6,
+one Julia and BLAS thread, estimate planning for propagation checks.
+For each bucket below run `julia --startup-file=no --project test/run_group_bucket.jl`
+with `LUNA_BUCKET_TAG` as listed and `LUNA_BUCKET_ITEMS` set to the
+newline-separated `test_<name>.jl` files.
+
+- Replayed `julia --startup-file=no --project "$o/dense-before.jl"`
+  before and after. At θ=0.8 the two errors fell from 3.085e-4 and
+  4.751e-4 to 3.730e-10 and 1.855e-11. At the float below the endpoint
+  they were 6.612e-10 and 2.749e-11. The focused regression failed
+  18 checks first. See `dense-{before,after}.log`, `spatial-{red,green}.log`.
+  Replayed `"$o/reduced.jl"` with `AMALTHEA_USE_RUST_DISPERSION` set to
+  0 and 1. Both give −0.07075908906101201 at the reference frequency,
+  matching scalar loss. All 2,912 active bins attenuate.
+- CPU `rust` bucket `native_modal_taper native_free_zdep native_modal
+  dispersion_rust native_zdep_linop native_raman_nothg qdht_rust`
+  passed 1,403 checks (`profiles.log`). Adaptive four-mode HE1m and
+  HE2m saved-field errors were 7.254e-16 and 1.124e-15 or less.
+  `python3 test/performance_audit/diagnose_modal_cubature.py --output "$o/projections.json"`
+  completed 24 comparisons. Worst relative RHS difference 4.004e-16,
+  independent projection errors below 8.820e-9 on both sides.
+- In `amalthea/`, `AMALTHEA_CUDA_BUILD=off RUSTFLAGS="" cargo test
+  --locked --release --lib -- jn_matches_j0_j1 test_qdht_self_inverse
+  portable_hilbert field_lifecycle --nocapture` passed five checks.
+  QDHT worst absolute reconstruction error 1.839e-13 or less
+  (`rust-edges.log`). On host CUDA 13.3 with
+  `AMALTHEA_REQUIRE_CUDA_TESTS=1`, `cargo test --release --locked --lib
+  hilbert -- --nocapture` passed three checks and the `rust` bucket
+  `native_cuda_modal native_cuda_raman native_cuda_modal_raman
+  native_cuda_radial_raman native_cuda_free_raman` passed 1,735
+  (`gpu-numeric-build.log`, `gpu-numeric.log`).
+- `physics` bucket `maths modes rect_modes capillary` passed 1,935,
+  `io` bucket `stats` passed 64. `julia --startup-file=no --project
+  "$o/bins.jl"` recovered the odd time marginal to 6.662e-16.
+  `julia --startup-file=no --project .rust_test_logs/test-audit-20261226/vuv-physical.jl`
+  passed 21. Replaying the original `vuv-trace1/vuv-data.bin` with
+  `"$o/replay.jl"` checked 4,883 in-range positions plus one beyond
+  the end. No lost, negative, out-of-range or non-crossing results.
+  See `physics-1.log`, `stats-1.log`, `bins-final.log`, `vuv-1.log`,
+  `replay.log`.
+
+**Tracking** — [Numerical correctness](../BACKLOG.md#phase-1--numerical-correctness).
+
+## 2027-01-02 — Output, queues, PPT and callback safeguards — Codex
+
+**Status at this checkpoint** — Four Phase 2 fixes passed their local
+regressions. The long isolated VUV replay is being checked separately.
+
+**Did** — Route both `src/Output.jl` HDF5 writes and `Utils.save_dict_h5`
+through `Utils._write_h5_dict`. Preflight the hierarchy and stage
+replacement leaves. In `amalthea/src/scans.rs`, reject invalid indices
+and missing files at `mark_completed` without changing the ABI.
+Retire Julia queues inside the pidlock and report lost claims in
+`src/Scans.jl`. Handle nonfinite fields in `kernels.cu` and share the
+checked PPT launch in `cuda_native.rs`. Gate legacy stepping on both
+runtime pointers in `src/RK45.jl`. Removed the environment override
+in `test/load_package.jl` after fresh direct imports.
+
+**Design** — [Data integrity and startup](PLANS.md#68-data-integrity-and-startup-after-the-audit).
+
+**Gotchas** — Both output entry points updated existing values after a
+warning. Forced writes through the utility attempted to create a dataset
+at an occupied name. The Rust queue cannot distinguish a retired file
+from a lost one. Julia can recognize retirement between claims. The GPU
+kernel's NaN skipped both field comparisons, and three resident callers
+ignored the strict error flag. Package warm-up can run before `__init__`.
+
+**Tests** — Local evidence under `.rust_test_logs/priority-20270102/`
+(`$o`). `$a` is `.rust_test_logs/test-audit-20261226/`. Bucket commands
+use `LUNA_BUCKET_TAG` and newline-separated `LUNA_BUCKET_ITEMS` with
+`julia --startup-file=no --project test/run_group_bucket.jl`.
+
+- `julia --startup-file=no --project "$o/overwrite-before.jl"` retained
+  1.0 in both duplicate cases and replaced 1.0 with 2.0 on explicit
+  force. `fields` with `test_utils.jl` passed 55. `io` with
+  `test_output.jl` passed 133 including byte-level checks and resume.
+  See `overwrite-{before,after}.log` and `h5-{utils,output}.log`.
+- After `cargo build --release --locked` under `amalthea/`, ran
+  `julia --startup-file=no --project "$a/queue-probe.jl" amalthea/target/release/libamalthea.so`.
+  Status −1 for index 2 and −2 after removal. The saved queue
+  retained [2, 1]. `rust` with `amalthea/tests/test_scans_io.jl`
+  passed 23. `io` with `test_queueexec_concurrency.jl` and
+  `test_scans.jl` passed 2,481 using host loopback. See
+  `queue-{before,after,rust,workers}.log`.
+- CUDA 13.3 host with `AMALTHEA_REQUIRE_CUDA_TESTS=1`. In `amalthea/`,
+  `cargo test --release --locked --lib -- resident_ppt test_gpu_ionization_numerical_equivalence --nocapture`
+  passed both. `julia --startup-file=no --project "$o/ppt-after.jl"`
+  gave 20.085536923187668 for NaN on both sides of initializing device
+  path 5. `rust` with `test_native_cuda_free_ppt.jl`,
+  `test_native_cuda_radial_plasma.jl` and `test_native_cuda.jl`
+  passed 742 including rejection and recovery. See
+  `ppt-{before,hw,after,trials}.log`.
+- With a private writable depot and no package loader, ran
+  `AMALTHEA_USE_RUST_STEPPER=1 AMALTHEA_USE_RUST_NATIVE=0 julia --startup-file=no --project "$o/cold-check.jl"`
+  twice. Both selected `RustPreconStepper` and differed from exp(it)
+  by at most 4.332e-12. Image hashes matched. The `rust` bucket
+  `test_stepper_rust.jl` passed 122. See `load-{cold,warm,focus}.log`.
+
+**Tracking** — [Data integrity and stability](../BACKLOG.md#phase-2--data-integrity-and-stability).
+
+## 2027-01-02 — Pressure frames and sampled vibration — Codex
+
+**Status at this checkpoint** — Both mechanisms reproduced. Focused
+comparisons pass. The complete workload matrix is being repeated.
+
+**Did** — In `src/Capillary.jl`, evaluate the group delay in
+`ZDepLinopMarcatili` with `_gradient_beta1` using the existing high
+precision derivatives. Leave the generic linear operator available
+for arbitrary profiles. In `src/RK45.jl` use the existing
+`native_set_raman_fft_samples` for one CPU mode-averaged envelope
+vibration at the actual density. No FFI changes. Updated checks in
+`test/native_gradient.jl`, `test/test_linops.jl` and
+`test/native_raman.jl`, and the derivation, support and testing notes.
+
+**Design** — [Numerical admission](PLANS.md#69-numerical-admission-of-cpu-workloads).
+
+**Gotchas** — The generic finite-difference frame and the analytic
+one differ by enough to affect even one propagation step. The first
+focused run and then ten assertions in the full physics group compared
+these two frames directly. Retained exact equality against the delegated
+operator at the same frame and after the signed shift. Check the frame
+itself independently. The envelope discrepancy decreased by about four
+for every halving of the time spacing at fixed propagation step.
+
+**Tests** — Evidence in `.rust_test_logs/priority-20270102/` (`$o`).
+Private checkouts and writable depots, Julia 1.12.6, CPU, one thread.
+
+- Before the change, `AMALTHEA_USE_RUST_DISPERSION=0 julia --startup-file=no --project "$o/pressure.jl" modeavg_real_zdependent`
+  compared all three sizes, both with Kerr and without it.
+  First-step errors spanned 5.261e-9 to 5.267e-9. Density matched
+  exactly. Against a 1024-bit derivative of the full scalar β the
+  Julia and Rust delays differed by −2.2334e-22 and +4.136e-25 s/m
+  respectively. Using the independent delay reduced the worst step
+  error to 1.052e-11. See `pressure.log`.
+- `julia --startup-file=no --project "$o/raman-compare.jl" modeavg_env_raman_sdo`
+  exercised the original and 2×, 4×, 8× temporal resolutions for
+  every size. At the original spacing the ADE differed by 2.508e-6
+  on the first step and 1.251e-5 across requests. The largest error
+  with sampled convolution at that spacing was 5.003e-17 across
+  first, terminal and requested fields. Removing Raman changed the
+  field by 6.905e-4. See `raman-compare.log`.
+- `AMALTHEA_USE_RUST_STEPPER=1`, `LUNA_BUCKET_TAG=rust`,
+  `LUNA_BUCKET_ITEMS` containing `test_native_zdep_linop.jl`,
+  `test_native_raman_env_rotational.jl` and `test_stepper_rust.jl`
+  on separate lines with `julia --startup-file=no --project test/run_group_bucket.jl`
+  passed 685 checks (`admit-focus2.log`). The equivalent physics
+  bucket with `test_linops.jl` passed 254 (`linops-after.log`).
+  Keep the initial failures in `admit-focus.log` and
+  `validation-cpu/20270102T141048Z-2tuailgz/`.
+
+**Tracking** — [CPU benchmark exclusions](../BACKLOG.md#cpu-benchmark-exclusions).
+
+## 2027-01-02 — Public inputs and plotting compatibility — Codex
+
+**Status at this checkpoint** — Focused API and rendering checks
+passed. Installed wheel and long demonstrations have separate gates.
+
+**Did** — Scope the BLAS handle locally in `amalthea/src/blas.rs`.
+Use count-first mirror transfers and valid heterogeneous varargs
+in `Fields.jl`, `Amalthea.jl`, `Modes.jl` and `Capillary.jl`.
+Split wrapped pulses recursively in `Interface.ellfields`. Use TOML
+and the keyword constructor for file and named-tuple registration in
+`PhysData.jl`, read the requested output in `Processing.makemodes`
+and normalize direct PPT inputs in `Ionisation.jl`. Check finite
+projection output in `python-native/src/points.rs`. Share a bounded
+mixture diagnostic in `RK45._mixture_kerr_factor`. In `Plotting.jl`
+and `ext/AmaltheaPyPlotExt.jl`, distinguish species from modes, use
+mode colours and distance styles, handle one-panel statistics and
+give long legends space. Adjusted the example comments. No FFI changes.
+
+**Design** — [API, plotting and compatibility](PLANS.md#70-api-plotting-and-compatibility-after-the-audit).
+
+**Gotchas** — Promoting Julia's trampoline to the global symbol scope
+could affect the integer ABI seen by NumPy. A one-panel PyPlot result
+is a single axes object. Six initial pulse assertions assumed an
+imaginary component was possible at DC and Nyquist in a real FFT.
+The replacement compares the full spectrum with an explicitly shifted
+linear pulse and checks the signed carrier phase separately.
+
+**Tests** — `.rust_test_logs/priority-20270102/` (`$o`), one thread,
+estimate plans. `$a` denotes `.rust_test_logs/test-audit-20261226/`.
+
+- `julia --startup-file=no --project "$a/qdht-order.jl" late` had
+  two errors before the fix. Repeated with `late`, `early` and
+  the disabled control `off`, 7/7 each, Julia 1.12.6 ILP64,
+  NumPy 2.4.6. Rust bucket `test_qdht_rust.jl` passed 99, last plane
+  1.960e-15 relative error with nonlinear effect 0.01323.
+  See `blas-{before,late,early,off,dispatch}.log`.
+- `$o/api-runs.sh` records the commands on Julia 1.11.9 and 1.12.6.
+  Fresh `julia --startup-file=no --project --depwarn=yes` imports
+  produced no Vararg warnings. `$o/public-probe.jl` recovered 2 and
+  2 pJ for circular input, 3.2 and 0.8 pJ at ellipticity 0.5,
+  and index 1.5 from both file and named tuple. Direct PPT returned
+  2.8313364618e9 for omitted, integer zero, float zero and missing
+  corrections and 2.7322606868e9 for 1e-40. `$o/mirror-check.jl`
+  passed 32 per version with relative GDD error 2.885e-9 or lower.
+- `julia --startup-file=no --project test/run_group_bucket.jl`
+  used `LUNA_BUCKET_TAG` and newline-separated `LUNA_BUCKET_ITEMS`.
+  Each version passed 823 in physics (`test_dynamic_materials.jl`,
+  `test_ionisation.jl`, `test_modes.jl`), 288 in fields
+  (`test_fields.jl`, deprecations enabled), and 166 for
+  `test_interface.jl::Interface propagators and Gaussian beam pulses`
+  in sim_interface. See `api111-*.log`, `api112-*.log` including
+  the corrected `pulse2` runs. Julia 1.12.6 also passed 74 in
+  `test_stats.jl` and 385 across four `test_native_*mixture.jl`
+  cases in `stat-plots.log` and `mix.log`. The latter included an
+  oversized dummy buffer, since replaced by a real ADK response.
+- [Both PyPlot import orders](TESTING.md#full-julia-demonstrations)
+  passed 428 checks in named sets per process on Agg, including
+  pointwise power and spectra at two positions, modal sums and
+  subsets, unchanged data and the legend bounds. No layout warnings
+  remained in `plots4-{early,late}.log`. `$o/plot-full.jl` included
+  the full `mixture_modeAvg.jl`, drew all six figures, and checked
+  raw and summed density at 1,332 positions independent of 201 saves.
+  Passed 7 canvas and 14 raw-data checks in `plot-demos-mixture_modeAvg.log`.
+
+**Tracking** — [API and compatibility](../BACKLOG.md#phase-4--api-and-compatibility).
+
+## 2027-01-02 — Envelope plasma boundary — Codex
+
+**Status at this checkpoint** — Scope decision complete. Defer a new
+model for complex fields. Keep all six comparisons excluded.
+
+**Did** — In `src/Interface.jl` report the full-field requirement for
+the two symbolic requests as well as `true`. Document the default by
+grid and exercise all three requests in `test/test_interface.jl`.
+The low-level test inputs, CPU gate and physical model are unchanged.
+
+**Design** — [Complex envelope fields](PLANS.md#complex-envelope-fields).
+
+**Gotchas** — A Boolean condition on the model name threw a type
+error before the explanatory diagnostic. Independently, the low-level
+carrier code attempts to store a complex sample in a real current array.
+
+**Tests** — In `.rust_test_logs/priority-20270102/` (`$o`),
+`julia --startup-file=no --project "$o/plasma-public.jl"` before and
+after showed the type errors for `:PPT` and `:ADK` replaced with the
+same message as `true`. False and default constructed no plasma
+response. See `plasma-public-{before,after}.log`.
+`LUNA_BUCKET_TAG=sim_interface LUNA_BUCKET_ITEMS="test_interface.jl::Interface defaults" julia --startup-file=no --project test/run_group_bucket.jl`
+passed 275 on Julia 1.12.6 (`defaults.log`).
+
+**Tracking** — [Envelope plasma](../BACKLOG.md#phase-5--envelope-plasma).
+
+## 2027-01-02 — Dispersion bounds and HDF5 conversion failures — Codex
+
+**Status at this checkpoint** — Additional edge cases passed in isolation.
+
+**Did** — In `src/Stats.jl`, retry a failed sign probe at a smaller
+interval in `_zdw_crossing`. Exercise a moving limit on usable dispersion
+data in `test/test_stats.jl`. Strengthen `test/test_utils.jl` with two
+representations of the same path and a conversion failure during
+explicit replacement. No new exports.
+
+**Design** — [Dispersion tracking](PLANS.md#67-numerical-corrections-after-the-test-audit)
+and [dataset replacement](PLANS.md#68-data-integrity-and-startup-after-the-audit).
+
+**Gotchas** — With a 699.95 nm cutoff the ordinary probe at 699.93 nm
+failed even though the root at 700 nm remained valid. The narrower
+probe is for domain and finiteness failures only. A valid same-sign
+pair still rejects a candidate. Propagate unrelated exceptions.
+
+**Tests** — Julia 1.12.6 in `.rust_test_logs/priority-20270102/` (`$o`).
+
+- `julia --startup-file=no --project "$o/zdw-edge.jl"` reproduced the
+  domain error. The corrected tracker returned 700 nm at all three
+  positions (`zdw-edge{,-after}.log`).
+- `julia --startup-file=no --project "$o/overwrite-error.jl"` rejected
+  an untyped array, an embedded NUL, an array of missing values and a
+  symbol. Reopening after each attempt returned just the original
+  `parent/old = [5,6]` (`overwrite-error.log`).
+- `julia --startup-file=no --project test/run_group_bucket.jl` with
+  `LUNA_BUCKET_TAG=io LUNA_BUCKET_ITEMS=test_stats.jl` passed 79/79
+  and `LUNA_BUCKET_TAG=fields LUNA_BUCKET_ITEMS=test_utils.jl` passed
+  58/58. See `stats-edge.log` and `h5-stage-test.log`.
+
+**Tracking** — [Dispersion](../BACKLOG.md#zero-dispersion-near-vacuum)
+and [HDF5](../BACKLOG.md#hdf5-overwrite-behavior).
+
+## 2027-01-02 — Full plotting examples and Julia integration — Codex
+
+**Status at this checkpoint** — All five demonstration scripts drew
+their figures using the native BLAS path. Local manual and Julia
+wrapper checks passed.
+
+**Did** — Verified the changes to `src/Plotting.jl`,
+`ext/AmaltheaPyPlotExt.jl`, `amalthea/src/blas.rs` and the examples.
+Recorded follow-up test decisions in
+[the audit log](../TEST_AUDIT_LOG.md#2027-01-02--regression-checks-for-the-audit-findings).
+Kept the earlier inventory intact.
+
+**Design** — [API and compatibility](PLANS.md#70-api-plotting-and-compatibility-after-the-audit)
+and [plasma scope](PLANS.md#complex-envelope-fields).
+
+**Gotchas** — Matplotlib warned when the rectangular demonstration
+kept more than 20 figures open. All canvases rendered and were closed
+by the harness. The local manual build warned about remote edit links
+in the private clone. No deployment ran.
+
+**Tests** — In `.rust_test_logs/priority-20270102/` (`$o`).
+
+- `AMALTHEA_QDHT_BLAS=on MPLBACKEND=Agg julia --startup-file=no --project="$o/plot-demos" "$o/plot-full.jl" "$name.jl"`
+  ran copied files in separate directories with seed `0x20261230`.
+  Alongside the [mixture run](#2027-01-02--public-inputs-and-plotting-compatibility--codex),
+  `radial`, `radial_env` and `radial_hcf` drew 7, 7 and 6 figures
+  and passed 8, 8 and 7 checks. `rectangular_modal` drew 54 (55/55),
+  then passed 84/84 checks of paired time and spectral slices, subsets
+  and sums. The field was 4097 × 18 × 201, with planes 68 and 134 at
+  0.005025 and 0.009975 m. See `plot-demos-*.log`.
+- Julia 1.11.9 `julia --startup-file=no --project --depwarn=yes test/run_group_bucket.jl`
+  passed all 3,622 physics assertions and the 275 interface defaults
+  assertions (`physics111.log`, `defaults111.log`).
+- Julia 1.12.6 `julia --startup-file=no --project=docs -e 'using Amalthea; @assert Base.pkgdir(Amalthea) == pwd(); include("docs/local.jl")'`
+  used a copy of `docs/make.jl` ending before deployment. The doctest
+  passed 1/1 and the HTML build produced its index (`manual.log`).
+- `AMALTHEA_REQUIRE_INTEGRATION=1 .venv/bin/python -m pytest python/tests/ test/test_parallel_group_tests.py test/test_validate.py test/test_python_performance.py -v -s`
+  with the local project and Julia 1.12.6 passed 95 tests and 87
+  subtests (`wrapper.log`). The isolated Python 3.14 environment ran
+  `python -B -m unittest discover -s test -p 'test_*.py'`, passing
+  155 tests (`tooling.log`).
+
+**Tracking** — [Compatibility](../BACKLOG.md#phase-4--api-and-compatibility).
+
+## 2027-01-02 — CPU workload admission — Codex
+
+**Status at this checkpoint** — Completed all 147 comparisons. All 109
+previously admitted comparisons stayed within their original tolerances,
+and all 32 numerical exclusions passed. Six still lack a Julia reference.
+
+**Did** — Ran the unmodified `test/performance_audit/run_correctness.py`
+and rechecked each record with `audit_checks.check_gate_result`, retaining
+the [individual results](../test-audit/fixtures-2027-01-02.tsv). The
+`previous` column refers to [the original register](../test-audit/fixtures.tsv).
+No changes to workload definitions, the harness or the frozen CPU audit.
+
+**Design** — [Numerical admission](PLANS.md#69-numerical-admission-of-cpu-workloads)
+and [unsupported complex plasma](PLANS.md#complex-envelope-fields).
+
+**Gotchas** — The strict runner returned 1 for each size. All six errors
+were the original `InexactError` in Julia's `PlasmaScalar!` for
+`modeavg_env_adk` and `modeavg_env_ppt`. A cleanly rejected public
+request does not supply either missing reference. Some large free-space
+fixtures exceeded 25 GiB resident memory, so keep concurrency bounded.
+
+**Tests** — Julia 1.12.6, estimate plans, one thread, local portable CPU
+release library verified before launch. In the isolated `admit` snapshot
+of `.rust_test_logs/priority-20270102/` (`$o`) run
+`python3 test/performance_audit/run_correctness.py --size "$size" --timeout 2400 --workers "$workers" --output "$o/admit-$size.json"`
+with 4, 4 and 2 workers respectively. The Julia image and library digests
+matched after each size. `python3 "$o/admission-summary.py" admit` checked
+the 49 identities for every size, grid lengths, limits and failures.
+See `admit.sha256`, `admit-images`, `admit-*.json` and `admit-summary.log`.
+
+| Grid | Retained | Recovered | Unsupported |
+|---|---:|---:|---:|
+| Small | 43 | 4 | 2 |
+| Medium | 33 | 14 | 2 |
+| Large | 33 | 14 | 2 |
+
+Among the 32 recovered comparisons the largest first-step error was
+6.873e-10 and the largest accepted or requested error was 4.300e-8.
+They used at most 68.73% and 4.30% of their respective limits. Both
+effect controls exceeded 690 times the required floor. The pressure
+gradient was within 1.250e-11 on the first step and 1.494e-10 over the
+solve. The envelope vibration was within 5.003e-17 across all three
+measures. The 109 retained comparisons used at most 49.93% and 83.33%
+of their step and solve limits. Their smallest feature margin was
+2.36 times the floor. No timings are admitted by this check.
+
+**Tracking** — [Benchmark admission](../BACKLOG.md#cpu-benchmark-exclusions).
+
+## 2027-01-02 — CUDA sampled envelope vibration — Codex
+
+**Status at this checkpoint** — Focused hardware and CPU checks passed.
+
+**Did** — In `amalthea/src/native.rs` share the response validation and
+padding in `padded_raman_samples`. In `amalthea/src/cuda_native.rs`
+implement `set_raman_fft_samples` using the existing cuFFT convolution
+setup. Wire the same samples in `src/RK45.jl`. Exercise invalid inputs,
+an upload failure, retry and single installation on hardware. Extend
+`test/cuda_raman.jl`, `test/native_gnlse.jl` and
+`test/test_native_raman_sio2.jl`. The exported
+`native_set_raman_fft_samples` now accepts the eligible CUDA handle.
+No ABI or automatic selection changes.
+
+**Design** — [Sampled vibration on CUDA](PLANS.md#sampled-vibration-on-cuda).
+
+**Gotchas** — The first strict run in
+`validation-gpu/20270102T142210Z-nths6nyy/` caught 15 mismatches
+for the envelope vibration. The initial GPU stage differed from the
+new CPU implementation by 5.400e-4. The old recurrence also passed
+the looser Julia trajectory bound. Keep the CPU versus GPU limits
+and the 2e-5 effect floor, and tighten the Julia comparison.
+
+**Tests** — Under `.rust_test_logs/priority-20270102/` (`$o`), snapshot
+`gpuvib`, CUDA 13.3, Julia 1.12.6, one thread. Host execution used
+`PATH=/usr/local/cuda-13.3/bin:$PATH`, `AMALTHEA_CUDA_BUILD=required`,
+`AMALTHEA_REQUIRE_CUDA_TESTS=1`, `RUSTFLAGS=""`.
+
+- In `amalthea/`, `cargo test --release --locked --lib -- raman_fft_setup_failures sampled_raman_setup raman_samples_require --nocapture`
+  passed 3/3. Then `cargo build --locked --release` succeeded
+  (`gpuvib-device.log`).
+- `LUNA_BUCKET_TAG=rust`, `LUNA_BUCKET_ITEMS` set to
+  `test_native_cuda_raman.jl` and `test_native_raman_env_rotational.jl`
+  on separate lines, `julia --startup-file=no --project test/run_group_bucket.jl`
+  passed 757/757 (`gpuvib-compare.log`). Relative GPU error versus Julia
+  was 4.617e-16 at stage zero and 1.444e-16 at the requested position.
+  Disabling Raman changed the field by 6.905e-4.
+- `julia --startup-file=no --project "$o/test-sdo.jl"` used the updated
+  shared GNLSE test helper from the `baseline` snapshot on the same
+  local library. All 230 assertions passed across three resolutions
+  on both backends. On CUDA the largest step error was 1.285e-16 and
+  the largest accepted or requested error was 4.322e-16. The smallest
+  CUDA trajectory effect exceeded 0.036 (`gpuvib-sdo.log`).
+
+**Tracking** — [Envelope vibration](../BACKLOG.md#cpu-benchmark-exclusions).
+
+## 2027-01-02 — First integrated validation after the audit — Codex
+
+**Status at this checkpoint** — Two failures isolated and corrected
+in later snapshots. Preserve both failed reports.
+
+**Did** — Ran the shared validation wrapper in isolated CPU and CUDA
+checkouts with private Julia depots and the local release library.
+The CPU report identified a comparison of different frame derivatives
+in `test/test_linops.jl`. The CUDA report identified a physical
+difference in `test/cuda_raman.jl`. See the [frame checks](#2027-01-02--pressure-frames-and-sampled-vibration--codex)
+and [CUDA correction](#2027-01-02--cuda-sampled-envelope-vibration--codex).
+
+**Design** — [CPU workload admission](PLANS.md#69-numerical-admission-of-cpu-workloads).
+
+**Tests** — Julia 1.12.6. Paths relative to
+`.rust_test_logs/priority-20270102/` (`$o`).
+
+- In `cpu-gate`, `python3 test/validate.py --all --max-workers 3 --log-dir "$o/validation-cpu"`
+  exited 1. Physics had 3,599 passes and 10 failures at the exact
+  equality assertion for the gradient. Rust had 6,179 passes and 45
+  hardware skips. Simulation interface, multimode and propagation
+  passed 721, 78 and 88 respectively with one multimode hardware
+  skip. IO, fields and examples passed 5,049, 643 and 173. See
+  `validation-cpu/20270102T141048Z-2tuailgz/`.
+- In `gpu-gate`, on the host with CUDA 13.3 and
+  `AMALTHEA_REQUIRE_CUDA_TESTS=1`,
+  `python3 test/validate.py --cuda --groups physics rust --max-workers 2 --log-dir "$o/validation-gpu"`
+  exited 1. Physics passed 3,622/3,622 including the updated frame
+  controls. Rust had 9,390 passes, 15 failures on envelope vibration
+  and no skips. See `validation-gpu/20270102T142210Z-nths6nyy/`.
+- Both snapshots passed the Cargo library and integration runs
+  (106, 7 and 1 with one ignored), and the separate HDF5 checks
+  (7 and 1). These runs predate the device installation test.
+
+**Tracking** — [Audit follow-ups](../BACKLOG.md#findings-from-the-test-audit).
+
+## 2027-01-02 — Graded capillary curvature near vacuum — Codex
+
+**Status at this checkpoint** — Corrected the derivative and verified
+all in-guide crossings on two recorded trajectories.
+
+**Did** — In `src/Capillary.jl`, specialize `Modes.dispersion_func` at
+order two for a graded core and constant bore. Difference the excess
+propagation constant. Preserve scalar β and other derivatives.
+In `src/Stats.jl` check short brackets on both sides of a seed for
+nearer crossings. Extend `test/test_stats.jl` with independent
+three-point differences at 256 bits. No FFI changes.
+
+**Design** — [Curvature in a graded capillary](PLANS.md#curvature-in-a-graded-capillary).
+
+**Gotchas** — The first replay used the production derivative on
+both sides of a candidate. Its agreement did not establish physical
+curvature near the fine structure of the cladding table. A second
+probe using full β at 512 bits with offsets of ±0.2 nm disagreed at
+4 of 118 probes before and 6 of 118 after changing the derivative.
+The offsets could span multiple crossings. See `vuv-curvature.log`,
+`uv2-old-curve.log`, `vuv-branch.log` and `vuv-stable.log`. Use closer
+probes and verify stability when halving the difference spacing.
+
+**Tests** — Julia 1.12.6, one thread. In
+`.rust_test_logs/priority-20270102/` (`$o`), the two inputs were
+`.rust_test_logs/test-audit-20261226/vuv-trace1/vuv-data.bin`
+and `$o/vuv-result/vuv-data.bin`.
+
+- In `uv2`, `julia --startup-file=no --project "$o/replay.jl" "$file"`
+  passed 4/4 on each input. Checked scalar and collection results,
+  constant and varying pressure, bounds, sign changes and the extra
+  step outside the guide. Replacing the script with `vuv-focus.jl`
+  passed 6/6 per input, including 118 independent sign checks per
+  trace at its final 15 in-range positions. See `uv2-{old,new}.log`
+  and `uv2-{old,new}-focus.log`. The IO bucket for `test_stats.jl`
+  passed 79/79 and the additional `uv-reg2.jl` cases passed 23/23.
+- In `vuvpaired`, `julia --startup-file=no --compiled-modules=existing --pkgimages=existing --project "$o/all-curves.jl" "$old" "$new"`
+  passed 12/12 (`all-curves.log`). Independent five-point differences
+  of full β at 512 bits used relative steps 5e-5 and 2.5e-5.
+  All 19,531 and 19,391 finite wavelengths had positive curvature at
+  0.9999λ and negative curvature at 1.0001λ for both steps. Each
+  trace had one missing fourth-mode result at the last in-guide step,
+  1.4998165557772696 and 1.4997696986457614 m respectively. Both
+  derivative spacings and the production calculation were negative
+  at every one of 84,001 wavelengths per case from 100 to 3,000 nm,
+  sampled every 0.002 nm below 170 nm, 0.01 nm to 400 nm and 0.1 nm
+  thereafter. This is a resolution-limited check.
+
+**Tracking** — [Zero dispersion near vacuum](../BACKLOG.md#zero-dispersion-near-vacuum).
+
+## 2027-01-02 — Julia 1.11 and 1.13 compatibility — Codex
+
+**Status at this checkpoint** — Focused CPU validations passed.
+
+**Did** — Rechecked the Julia APIs, material inputs, mirror transfer,
+pressure frames, capillary curvature and sampled Raman with matching
+local release libraries on Julia 1.11.9 and 1.13.6. No API or ABI
+changes in this check.
+
+**Design** — [Julia compatibility](PLANS.md#julia-compatibility),
+[curvature](PLANS.md#curvature-in-a-graded-capillary)
+and [sampled vibration](PLANS.md#69-numerical-admission-of-cpu-workloads).
+
+**Tests** — In `.rust_test_logs/priority-20270102/` (`$o`), snapshots
+`api113`, `uv111` and `uv113`, private depots and compatible
+per-version manifests. Used the corresponding Julia executable with
+`--startup-file=no --project --depwarn=yes` and one thread.
+
+- Import `-e 'using Amalthea; @show VERSION; @assert Base.pkgdir(Amalthea)==pwd(); @assert isfile(RK45._LIBAMALTHEA_RK45)'`
+  passed in each. No Vararg or mirror deprecations. Ran
+  `"$o/public-probe.jl"` and `"$o/mirror-check.jl"`. Results matched
+  the [earlier probes](#2027-01-02--public-inputs-and-plotting-compatibility--codex)
+  including 32/32 mirror checks per run and relative GDD error below
+  2.885e-9. See `{api113,uv111,uv113}-{import,public,mirror}.log`.
+- Used `test/run_group_bucket.jl`, `LUNA_BUCKET_TAG` as given below
+  and `LUNA_BUCKET_ITEMS` with the listed `test_<name>.jl` files,
+  one per line. In `api113` before the last curvature and CUDA changes,
+  `fields` (fields, utils) passed 346, `io` (stats, output) 212,
+  `physics` (linops, dynamic_materials, ionisation, modes, maths)
+  1,294 and `sim_interface` (interface items “Interface defaults”
+  and “Interface propagators and Gaussian beam pulses”) 441.
+  The five IO overwrite warnings came from the restart controls.
+  See `api113-{fields,io,physics,interface}.log`.
+- Both `uv111` and `uv113` passed 102 in `io` (stats), 1,577 in
+  `physics` (linops, capillary, modes) and 721 in `rust`
+  (native_zdep_linop, native_raman_env_rotational, native_raman_sio2).
+  Each CPU build skipped the one sampled SDO device control. See
+  `uv{111,113}-{io,physics,rust}.log` and the [hardware results](#2027-01-02--cuda-sampled-envelope-vibration--codex).
+
+**Tracking** — [API and compatibility](../BACKLOG.md#phase-4--api-and-compatibility).
+
+## 2027-01-02 — Fallback coverage and worker partitions — Codex
+
+**Status at this checkpoint** — Two complete Julia-only runs and
+the four-thread control passed. Native validation is separate.
+
+**Did** — Verified discovery on both test roots and fallback execution
+on Julia 1.12.6. Compared both schedules by group, and the second by
+path and occurrence with the [earlier fallback review](../TEST_AUDIT_LOG.md#2026-12-30--final-mixture-and-discovery-checks-on-five-julia-versions).
+No source or FFI edits.
+
+**Design** — [Isolated validation](TESTING.md#5-commands)
+and [audit follow-ups](PLANS.md#68-data-integrity-and-startup-after-the-audit).
+
+**Tests** — Under `.rust_test_logs/priority-20270102/` (`$o`), used
+the same Julia files and manifests in `fallback`, `julia-final` and
+`jthreads`. The local release library was absent. Set
+`AMALTHEA_RUST_SKIP_DOWNLOAD=1`, `AMALTHEA_NATIVE_GPU=off`,
+`JULIA_PKG_OFFLINE=true`. Ran the distributed tests with local
+loopback access. No native downloads.
+
+- `python3 test/run_full_gate.py --max-workers 3 --log-dir "$o/validation-fallback"`
+  used 21 workers across all batches. `AMALTHEA_TEST_REPORT_DIR="$o/validation-julia-sets" python3 test/run_full_gate.py --max-workers 2 --log-dir "$o/validation-julia"`
+  used 15. Both passed 10,926 assertions with 88 skips. By group
+  (pass/skip), physics 3,622/0, Rust 533/84, interface 724/1,
+  multimode 78/1, propagation 73/1, IO 5,077/1, fields 646/0 and
+  examples 173/0. The reports identify zero broken assertions.
+  The eight warnings in each run were three deliberate scan errors
+  and five duplicate-key controls.
+- `JULIA_NUM_THREADS=4 LUNA_BUCKET_TAG=sim_multimode LUNA_BUCKET_ITEMS=test_transmodal_julia_threading.jl AMALTHEA_TEST_REPORT_DIR="$o/jthreads-sets" julia --startup-file=no --project test/run_group_bucket.jl`
+  passed 23/23. See `jthreads.log`.
+- `LIST_DEST="$o/serial.tsv" julia --startup-file=no --project "$o/serial.jl"`
+  with four threads recorded the serial selection without running it.
+  `bash "$o/check-fallback.sh"` matched the 139 items in 120 files
+  against both schedules and the audit. All 2,571 existing test set
+  paths and occurrences were present, with the same skip counts and
+  no decline in direct passes. The new run recorded 2,584 paths and
+  occurrences with 303 additional passes, 221 in new sets and 82 in
+  existing ones. See `serial.log`, `verify-fallback.log` and
+  `reconcile.py`.
+
+**Tracking** — [Data integrity and stability](../BACKLOG.md#phase-2--data-integrity-and-stability).
+
+## 2027-01-02 — Independent Python frames and the silica slope — Codex
+
+**Status at this checkpoint** — Reproduced two independent errors.
+The derivative controls and first installed-wheel regressions passed.
+Full profile and release checks follow separately.
+
+**Did** — In `python-native/python/amalthea_native/`, factored the gas
+fits in `materials.py`, added `modes._gradient_frame` and used it in
+`capillary._Capillary._frame_beta1` for single-gas fixed-bore gradients
+on real grids. Kept the public dispersion calculation. Separated
+the mode derivative and actual propagation frame in the profile
+exporter and tests. Preserved the mixture format. In `src/Maths.jl`
+evaluate `RealBSpline` with BigFloat work arrays for BigFloat
+queries. No change to the fitted data, Float64 hot path or FFI.
+
+**Design** — [Independent frames](PLANS.md#independent-python-pressure-frame)
+and [cladding derivatives](PLANS.md#precision-of-the-cladding-derivative).
+
+**Gotchas** — Substituting the generic mode derivative for the actual
+frame in an operator with strong cancellation changed one input
+to the supposedly identical-input comparison. Separating the two
+then exposed a shared blind spot in the Julia reference and fast
+frame. Both discarded the slope of the complex wall index. At
+1.03, 0.8 and 0.128 μm the real spline slopes per μm were zero
+instead of −0.0123830, −0.0169632 and −38.8202. The last imaginary
+slope was zero instead of −34.9272. No tolerance changes.
+
+**Tests** — Under `.rust_test_logs/priority-20270102/` (`$o`), used
+`wh=$(cat "$o/wheel-dir")`, local wheels only, Python 3.14.6,
+NumPy 2.5.5, SciPy 1.18.1, CoolProp 8.0.0 and one thread.
+
+- In `art` without a local native library, ran
+  `python-native/tools/export_oracles.py --output "$o/oracles"` and
+  `python-native/tools/check_validation.py oracles "$o/oracles"`.
+  All 20 families exported. Ran the [build and test commands](TESTING.md#standalone-wheel-validation)
+  with `--output "$wh/portable"`, `--manifest "$wh/portable/build.json"`
+  and `--oracles "$o/oracles"`. Both sets of 17 offline examples and
+  all 39 checkout controls passed. The source distribution passed 984
+  and failed 18, all `test_independent_profile_capillary`. Only the
+  same-input assembly exceeded 1e-13, reaching 2.6202e-9 in the fourth
+  multipoint argon sample. See `export-oracles.log`, `wheel-test.log`,
+  `artifacts/portable/validation/` and the diagnostic
+  `diagnose-frame.py` with `frame-discrepancy.log`.
+- Built and installed `framefix` by the same protocol. Ran
+  `julia --startup-file=no --project python-native/tools/export_profile_capillary_oracle.jl "$o/frame-refs"`
+  before the spline correction and repeated with `"$o/frame2-refs"`
+  after it. For each ran
+  `"$wh/framefix-env/bin/python" -I "$o/diag-frames.py" <directory>/frames.toml`
+  and the packaged `test_profiles.py -k pressure_frames` with
+  `AMALTHEA_PROFILE_CAPILLARY_ORACLE` set to that directory.
+  Before the correction 25 of 28 configurations exceeded 1e-13
+  against 1024-bit full β differentiation, worst 8.1916e-10.
+  Setting only the wall index slope to zero in Python reduced this
+  to 6.662e-16. After the correction all 28 agreed at three positions,
+  max 7.772e-16. Removing the wall slope again failed 25. See
+  `diag-frames{,2}.log` and `frame-direct{,2}.log`.
+- Ran `julia --startup-file=no --project "$o/spline-check.jl"` on
+  Julia 1.12.6. Centered differences with a displacement of 1e-50
+  and adaptive differences now recover all six spline derivatives.
+  See `spline-current.log` and `spline-verify.log`. With
+  `LUNA_BUCKET_TAG` as below, newline-separated `LUNA_BUCKET_ITEMS`
+  containing the listed `test_<name>.jl` files, ran
+  `julia --startup-file=no --project test/run_group_bucket.jl`.
+  Physics (maths, linops, capillary, modes) passed 1,799, IO
+  (stats) 102, Rust (native_zdep_linop, native_modal_taper,
+  dispersion_rust) 1,031. Tapered requested fields agreed within
+  1.045e-10. See `spline-{physics,stats,native}.log`.
+- Used the installed source wheel with `-I -X utf8 -m pytest -q -s`
+  and the matching packaged tests. Materials, modes and gradient
+  batching passed 111. Mixtures passed 90. In `test_profiles.py`,
+  `-k 'Ar-real-rise or Ar-real-fall or Ar-real-multi'` passed three
+  on each export. On the corrected reference all 12 same-input
+  assemblies matched exactly. Largest adaptive relative error
+  6.568e-14. See `frame-{invariance,mixtures,old-operator,operator2}.log`
+  and `python3 "$o/profiles.py" "$o/frame-operator2.log"`.
+
+**Tracking** — [CPU comparisons](../BACKLOG.md#cpu-benchmark-exclusions)
+and [API checks](../BACKLOG.md#phase-4--api-and-compatibility).
+
+## 2027-01-02 — Graded profile and compatibility reruns — Codex
+
+**Status at this checkpoint** — All 18 installed regressions passed
+on the corrected references. The [spline precision change](#2027-01-02--independent-python-frames-and-the-silica-slope--codex)
+passed the focused Julia 1.11 and 1.13 checks. A later VUV
+diagnostic concerns interval history on nonfinite arguments.
+
+**Did** — Repeated the two profile exports and all packaged scalar
+profile checks, plus the Julia compatibility checks with spline tests.
+No new API or FFI changes.
+
+**Design** — [Graded frame](PLANS.md#independent-python-pressure-frame)
+and [cladding precision](PLANS.md#precision-of-the-cladding-derivative).
+
+**Tests** — Under `.rust_test_logs/priority-20270102/` (`$o`) on
+Julia 1.12.6, after the profile export in `frame2`, ran
+`julia --startup-file=no --project python-native/tools/export_profile_limits_oracle.jl "$o/frame2-refs"`.
+Used the installed `framefix` distribution, setting
+`AMALTHEA_PROFILE_CAPILLARY_ORACLE="$o/frame2-refs"`, and ran
+`python -I -X utf8 -m pytest "$suite/test_profiles.py" -q -s --junitxml=pytest.xml`
+from an empty directory, with `$suite` from the matching source
+archive. Passed 73/73. Among 41 independent profiles all 156
+same-input samples matched exactly. The maximum relative frame
+error was 2.480e-16 at 72 positions. The remaining setup errors
+were at most 3.918e-14, the interval error at most 2.175e-16,
+and the fixed and adaptive errors at most 7.366e-12. See
+`frame2-profile_{capillary,limits}.log`, `frame-profiles.log`,
+`frame-profiles/pytest.xml` and `frame-profiles-summary.log`.
+
+In `glass111` and `glass113` repeated the [compatibility commands](#2027-01-02--julia-111-and-113-compatibility--codex)
+for `uv111` and `uv113`, adding `test_maths.jl` to physics. Per
+version the mirror checks passed 32, IO 102, physics 1,799 and Rust
+721, with the sampled device control skipped on CPU. No Vararg or
+mirror deprecations. See `glass{111,113}-{import,public,mirror,io,physics,rust}.log`.
+
+**Tracking** — [API and compatibility](../BACKLOG.md#phase-4--api-and-compatibility).
+
+## 2027-01-02 — Full VUV tracking and initial FFTW state — Codex
+
+**Status at this checkpoint** — The corrected tracker preserved the
+entire simulation in a controlled on/off pair. The comparison with
+December's saved trace identified a separate interpolation problem.
+
+**Did** — Repeated all 13 expressions in
+`examples/simple_interface/RDWemission_VUV_gradient.jl`, including
+drawing all four figures. Used the isolated local scripts below.
+No production instrumentation. Added guidance on matching the initial
+Julia FFTW cache in [TESTING](TESTING.md#full-julia-demonstrations)
+and extended `test/test_stats.jl` for independent missing modes.
+
+**Design** — [Curvature and continuation](PLANS.md#curvature-in-a-graded-capillary)
+and [isolated processes](PLANS.md#local-process-stability).
+
+**Gotchas** — The first comparison of `vuv-result` with the
+[December run](../TEST_AUDIT_LOG.md#2026-12-30--repeating-the-vuv-demonstration-and-focused-checks)
+failed three exact equalities. The relative field difference was
+0.008392. The first proposed step already differed before the first
+change in the stored wavelength. The Julia FFTW cache is distinct
+from the native cache. Even with estimate planning, changing only
+the initial Julia cache reproduced three different adaptive histories.
+These data do not identify the cause of a past process signal.
+
+**Tests** — Under `.rust_test_logs/priority-20270102/` (`$o`),
+used `vuvpaired`, Julia 1.12.6, one thread, seed `0x20261230`,
+`MPLBACKEND=Agg`, `AMALTHEA_NATIVE_GPU=off`,
+`AMALTHEA_NATIVE_FFTW_WISDOM=0`, separate writable depots with
+the same read-only compiled images and the same local CPU library.
+Built with `AMALTHEA_CUDA_BUILD=off RUSTFLAGS="" cargo build --release --locked`
+in `amalthea`. Compared image inodes and SHA-256 before and after
+each child. See `vuvpaired-{mapped,lib.sha256,inodes,warm.log}`.
+The Julia command below was
+`julia --startup-file=no --compiled-modules=existing --pkgimages=existing --project`.
+
+- Ran `"$o/vuv-prefix.jl" "$dest" "$dec" "$jan"`, with `$dec` and
+  `$jan` the `vuv-data.bin` files in the audit's `vuv-trace1` and
+  `$o/vuv-result`. Empty initial cache reproduced the first 16
+  December (z, dz) pairs, first proposal 0.00018553352738002026 m.
+  Starting with `1ed0db29b9a9…` reproduced January's first 16 pairs,
+  first proposal 0.0001855335273801325 m. The on/off cache
+  `b639679ae59e…` gave 0.00018553352738015077 m. See
+  `vuv-prefix-{cold,first,matched}-{inputs,result/trace.log}`,
+  `vuv-compare-stored.log`, `vuv-diag.log` and the short controls
+  in `wischeck.log`.
+- Ran `TRACK_ZDW=0` and `1` with `"$o/vuv-paired.jl" "$dest"` on
+  the same 1.5 m input using only a switch on the statistics callback.
+  Each produced 4,910 accepted positions through 1.5005032087991363 m
+  and 201 finite saved planes through 1.5 m. Both field digests
+  were `c4fe99cae4cf6061b74b849a871ebcb8dd831f4f62d100d04f59ee90c7187386`.
+  The command `"$o/vuv-pair-compare.jl" "$off" "$on"` passed 14/14
+  with the two stores in `vuvfull{off,on}-result`, including all
+  other statistics, step proposals and independent replay. Same
+  result with the corrected BigFloat evaluator. See `vuvfull-paired.log`
+  and `pair-verify2.log`. The 1.5 mm controls also passed 14/14.
+- `"$o/replay.jl" "$on"` passed 4/4. `vuv-focus.jl` passed 9/10.
+  All 116 independent sign pairs held but the probe assumed that
+  only one mode could lack a crossing at the last in-guide position.
+  At 1.4999476287049005 m both the third and fourth lacked one.
+  See `vuvfull-{replay,vuv-focus}.log`. In `spline` ran
+  `"$o/all-curves2.jl" "$dec" "$jan" "$on"` with the corrected
+  derivative and position-specific missing indices. Passed 21/21.
+  All 58,556 finite results had the expected sign change at both
+  512-bit difference spacings. For each of the four missing results
+  across these traces, the [84,001-sample scan](#2027-01-02--graded-capillary-curvature-near-vacuum--codex)
+  was strictly negative with all three methods. See `all-curves2.log`.
+  In `stats3`, `LUNA_BUCKET_TAG=io LUNA_BUCKET_ITEMS=test_stats.jl julia --startup-file=no --project test/run_group_bucket.jl`
+  passed 110/110 including the new regression (`stats3.log`).
+
+**Tracking** — [Dispersion](../BACKLOG.md#zero-dispersion-near-vacuum)
+and [process reliability](../BACKLOG.md#julia-unwinder-signals-during-local-validation).
+
+## 2027-01-02 — The missing wavelength changed a later field — Codex
+
+**Status at this checkpoint** — Isolated the first changed
+operator entry. The local cache, material and statistics checks pass.
+An independent full run with just the cache change is separate.
+
+**Did** — In `src/Maths.jl`, `FastFinder` handles NaN without
+mutating either cached value. It uses a binary search for a different
+query type to keep an index computed at extended precision from being
+associated with a rounded coordinate. Added fresh, warm, mixed-precision
+and cladding history checks to `test/test_maths.jl`. Clarified the
+material precision requirements in `src/Capillary.jl`. No FFI changes.
+
+**Design** — [Spline interval after missing dispersion](PLANS.md#preserve-the-spline-interval-after-missing-dispersion).
+
+**Gotchas** — When the fourth-mode crossing failed at accepted
+position 4,874, the historical statistics callback reused NaN for
+the next search. A NaN in `xlast` forces the next finite query to
+search forwards from the **last** knot. The result can be finite
+and wildly inaccurate. A separate lookup at 800 nm returned
+2,004.373 instead of 1.453316858. In the VUV operator, the old
+search at position 4,875 changed only the first active frequency of
+the fourth mode, index (17, 4). The real part went from −3.40e-58
+to −3,000 m⁻¹ and the imaginary part from 5,598.65 to −27,821.98 m⁻¹.
+The new tracker already rejected the invalid seed. The cache itself
+also needed a fix for independent nonfinite queries.
+
+**Tests** — In `.rust_test_logs/priority-20270102/` (`$o`), used
+the [same pinned environment](#2027-01-02--full-vuv-tracking-and-initial-fftw-state--codex)
+and an empty initial Julia cache. Ran
+`TRACK_ZDW=1 julia --startup-file=no --compiled-modules=existing --pkgimages=existing --project "$o/vuv-direct.jl" "$o/vuvfresh-result"`.
+All 13 expressions and four figures completed. Used the same Julia
+options to run `"$o/vuv-compare.jl" "$dec" "$fresh"` and
+`"$o/vuv-delta.jl" "$dec" "$fresh"` on the December and fresh
+`vuv-data.bin` stores. See `vuvfresh-{compare-direct,delta}.log`.
+
+- Exact historical agreement failed for three checks out of 11.
+  There were 4,884 accepted positions in both. Step proposals first
+  differed at 4,876, positions at 4,877. Fields were identical on
+  200 of 201 planes. Last-plane relative difference 1.851e-7,
+  full array 1.038e-8. Negative wavelengths fell from five to zero
+  and nonfinite wavelengths from 12 to five including the four
+  at the step outside the guide. No stored vs replay discrepancies.
+- On Julia 1.12.6 before and after the change ran
+  `julia --startup-file=no --project "$o/finder.jl"` and
+  `julia --startup-file=no --project "$o/nan-cache.jl" "$dec"`
+  in `spline` (existing images only) and `cleanlookup`.
+  The focused suite improved from four passes, three failures and one
+  error to eight passes. Replayed the original root search, a direct
+  NaN probe, the new search and a no-op at positions 4,873–4,877.
+  All 20 post-fix operators matched the controls exactly. See
+  `finder-before.log`, `nan-cache.log`, and `cleanlookup-{finder,nan}.log`.
+- With the [same physics and IO selections](#2027-01-02--independent-python-frames-and-the-silica-slope--codex)
+  passed 1,807/1,807 and 110/110 in `cleanlookup-{physics,io}.log`.
+  Repeated the modal Julia fixture exports and compared all 36
+  arrays before and after the cache change. All were byte-identical.
+  See `bench{3,4}-refs.log`, `ref3/` and `ref4/`.
+
+**Tracking** — [Dispersion near vacuum](../BACKLOG.md#zero-dispersion-near-vacuum).
+
+## 2027-01-02 — Local modal temporal breakdown — Codex
+
+**Status at this checkpoint** — Profile complete before selecting
+an optimization. The measurements are local to this host.
+
+**Did** — Rebuilt uninstrumented §65 from the preserved input tree
+including the audit work. Built a second uninstrumented wheel with
+the numerical and API corrections, then an instrumented copy of the
+second. Kept counters, clocks and the temporary PyO3 reader in the
+private `sampling` tree. No shipped instrumentation or FFI changes.
+
+**Design** — [Local modal profile](PLANS.md#local-modal-profile)
+and [paired comparisons](TESTING.md#local-modal-comparisons).
+
+**Setup** — AMD Ryzen 5 5600X, Linux x86_64, CPU 11 pinned, one
+thread, rustc 1.98.1, CPython 3.14.6, NumPy 2.5.5, SciPy 1.18.1,
+CoolProp 8.0.0 and h5py 3.16.0. Local `4cb62814` plus the preserved
+changes under `.rust_test_logs/priority-20270102/` (`$o`).
+See `base/`, `control65-hashes.log`, `corrected.sha256`,
+`instrument3.py` and `artifacts/<name>/{build.json,sdist,wheels}`.
+The original §65 wheel was unavailable. The three source-wheel
+SHA-256 digests for this new comparison are
+
+- `control65` — `8bfabdd56db3530928e8bc1fc5239ceee2ef70bb04ae87f81e2b08a70690e876`
+- `corrected` — `36beefc30428ed7c03c8257daf754b9ccd5f36a7a573dc09a7c3830c85c7f5de`
+- `sampling` — `3c5141e48f1b178e5f817b2094f46021395ac80e827b9d761f7f8df27ab8bba9`
+
+**Tests** — Used `python-native/tools/wheel_validation.py build --output "$wh/$name"`
+and installed each wheel in `$wh/$name-env`, with `wh=$(cat "$o/wheel-dir")`.
+In `cleanlookup` with the local CPU library and Julia 1.12.6,
+ran `python -I "$o/julia-reference4.py" modal-vector modal-envelope`.
+Rechecked the reference planes after the spline history change.
+Used the corresponding installed Python for
+`python -I "$o/point-check4.py" "$name"`. In both cases three regions
+and 93 sampled nodes agreed with NumPy within 9.618e-16 for point
+responses and 7.536e-16 for projection. The signed Kronrod and
+absolute difference arrays were exact. The packaged pytest selection
+`test_native_points.py test_spatial.py -k 'gk21 or radial_pilot or test_point_arrays_and_repeated_calls or test_radial_overflow_rejected_and_reusable'`
+passed 20 including the forced adaptive retry and one-evaluation-short
+budget. See `*-points4.log` and `corrected-radial.log`.
+
+For both `modal-vector` and `modal-envelope`, ran
+`python -I "$o/paired4.py" timings "$case" paired-base control65 corrected`
+and `python -I "$o/paired4.py" profile "$case" "$label" corrected sampling`
+for `profile-measure` and `profile-repeat`. Checked manifest sources,
+installed files, affinity, runtime, all array digests and every
+sample. Each solve had 5 accepted steps, 0 rejections, 39 RHS calls,
+6,084 charged evaluations, 117 batches and 2,652 distinct evaluations.
+Both FFT lengths were 256. Every paired array was byte-identical.
+Maximum field error across cold, check and control was 6.396e-15
+against Julia, RHS 1.255e-15. Feature effects were 4.464e-4 and
+6.696e-4. See `$label/$case/results.json`, `$label-checks.log`
+and `$label-short.log` from `verify-runs.py` and `measured.py`.
+
+Two warmups, alternating order, 20 pairs for baseline, 30 per
+profile. Maximum timing relative MAD 0.75%, bootstrap 95%
+relative half-width 0.62%. Medians in ms per solve, with setup
+and complete wall times reported separately.
+
+| Case | §65 setup / solve / complete | Corrected setup / solve / complete | Paired solve ratio, 95% CI |
+|---|---|---|---|
+| Vector | 5.989 / 32.042 / 38.078 | 6.018 / 31.470 / 37.458 | 0.9798 [0.9785, 0.9824] |
+| Scalar | 4.440 / 18.195 / 22.613 | 4.393 / 17.945 / 22.300 | 0.9858 [0.9835, 0.9867] |
+
+**Diagnostic breakdown** — Each cell gives ms per solve for the
+first profile and repeat. Synthesis, evaluation, projection and
+reduction are consecutive. The remaining rows subdivide evaluation.
+
+| Operation | Vector | Scalar |
+|---|---|---|
+| Synthesis | 1.735 / 1.726 | 0.681 / 0.669 |
+| Point evaluation | 14.158 / 14.164 | 8.115 / 8.184 |
+| Reverse projection | 4.174 / 4.165 | 1.595 / 1.585 |
+| Signed reduction | 1.400 / 1.399 | 0.696 / 0.685 |
+| Packing and padding | 0.619 / 0.614 | 0.521 / 0.498 |
+| Inverse FFT | 1.704 / 1.716 | 0.895 / 0.902 |
+| Inverse and field scaling | 0.349 / 0.349 | 0.362 / 0.364 |
+| Kerr response | 4.306 / 4.306 | 1.084 / 1.095 |
+| Temporal window | 0.826 / 0.827 | 0.499 / 0.539 |
+| Forward FFT | 1.707 / 1.696 | 0.899 / 0.897 |
+| Crop and spectral scaling | 0.927 / 0.999 | 0.563 / 0.576 |
+| Final normalization and frequency window | 0.752 / 0.758 | 1.110 / 1.136 |
+| Temporal subtotal | 11.197 / 11.266 | 5.936 / 6.006 |
+
+**Gotchas** — Scalar padding varied with order in the first run
+(raw relative MAD 4.02%) and windowing in the repeat (8.47%).
+For every diagnostic interval used the median of 15 means of adjacent
+opposite-order pairs, retaining all 30 samples. Max relative MAD
+0.65% and 95% relative half-width 1.35% on these block means.
+The short intervals also depend on process layout. See
+`python -I "$o/balanced.py" profile-measure profile-repeat` and
+`balanced.log`. No averaging or exclusions in setup, solve or complete
+timings. Instrumentation increased paired solve time by 4.47% and
+5.22% on vector and 5.67% and 6.80% on scalar. Empty timer loops
+(`taskset -c 11 "$o/calibrate"` and `estimateclock.py`) cost 1.071
+and 1.196 ms per solve respectively. No subtraction. Only compare
+uninstrumented releases for speed.
+
+**Tracking** — [Modal profiling](../BACKLOG.md#modal-temporal-profile).
+
+## 2027-01-02 — Envelope transforms and modal timings — Codex
+
+**Status at this checkpoint** — Local paired comparisons complete.
+Selected the uninstrumented implementation for integration checks.
+
+**Did** — In `amalthea/src/native.rs` use a real Kerr coefficient
+and assign each sample in `CpuNativeSim::rhs_mode_avg_env` and
+`modal_temporal`. The latter applies the time window in the same
+pass. The former retains the Raman addition before windowing and
+performs the two final spectral multiplications in order.
+`resize_envelope_spectrum`, `inverse_envelope` and
+`forward_envelope` share the resizing convention. Equal even lengths
+allow a direct transform, retaining the FFTW input copy where required.
+`PortableComplex` in `amalthea/src/transforms.rs` uses RustFFT's
+immutable input and plan-specific workspace. No diagnostic hooks,
+changed exports or adaptive solver changes. Updated the
+[kernel map](ARCHITECTURE.md#python-modal-temporal-kernels),
+[formulas](MATH.md#87-standalone-modal-projection) and changelog.
+
+**Design** — [Envelope work per temporal sample](PLANS.md#envelope-work-per-temporal-sample)
+after [the instrumented measurements](#2027-01-02--local-modal-temporal-breakdown--codex).
+[Regression cases](../TEST_AUDIT_LOG.md#2027-01-02--envelope-transforms-and-point-responses).
+
+**Tests** — Used the preceding entry's host, pinned process,
+versions, builds and `.rust_test_logs/priority-20270102/` (`$o`).
+From `amalthea/` with `AMALTHEA_CUDA_BUILD=off RUSTFLAGS=""`,
+ran `cargo test --release --locked --lib portable_` (8 passes),
+then with the odd-length case
+`cargo test --release --locked --lib native::portable_tests`
+(7 passes). Both direct DFT checks require relative error below
+1e-13. Rebuilt with `cargo build --release --locked`. See
+`portable-candidate.log`, `portable-odd.log` and `root-build.log`.
+
+For each of `kerr`, `packed`, `immutable` and `ship` repeated
+`point-check4.py` and the same installed radial selection. Each
+passed 20 tests. At 93 nodes per case the final maximum errors
+against NumPy were 8.468e-16 vector and 9.618e-16 scalar for
+responses, 7.194e-16 and 7.536e-16 for projection. All six signed
+and error reductions matched exactly. Evidence in
+`$name-points4.log`, `$name-radial.log` and `artifacts/$name.sha256`.
+
+With `$wh/corrected-env/bin/python`, repeated
+`python -I "$o/paired4.py" timings "$case" "$label" "$base" "$candidate"`,
+`python -I "$o/verify-runs.py" "$label"` and
+`python -I "$o/measured.py" "$label"` for both cases. Two warmups
+and 20 alternating pairs per row per case. All rows passed the
+stability and numerical checks. Each entry gives the percent
+reduction in solve / complete wall time from paired medians.
+
+| Label under `$o` | Base → candidate | Vector | Scalar |
+|---|---|---:|---:|
+| `paired-kerr2` | corrected → kerr | 4.09 / 3.53 | 7.03 / 5.72 |
+| `paired-pack` | kerr → packed | 4.66 / 3.91 | 7.61 / 6.06 |
+| `paired-fullpack` | corrected → packed | 10.93 / 9.30 | 13.26 / 10.67 |
+| `paired-immutable` | packed → immutable | 2.40 / 1.93 | 2.85 / 2.30 |
+| `paired-checkimm` | packed → immutable | 2.11 / 1.69 | 2.76 / 1.99 |
+| `paired-finalist` | corrected → immutable | 12.05 / 10.20 | 14.84 / 12.31 |
+| `paired-65finalist` | control65 → immutable | 14.36 / 12.37 | 15.69 / 12.86 |
+| `paired-ship` | corrected → ship | 12.09 / 10.09 | 14.71 / 12.01 |
+| `paired-ship-repeat` | corrected → ship | 12.39 / 10.36 | 14.83 / 11.89 |
+| `paired-65ship` | control65 → ship | 13.79 / 11.73 | 15.83 / 13.04 |
+| `paired-65ship-repeat` | control65 → ship | 13.46 / 11.18 | 15.18 / 12.51 |
+
+The final `ship` wheel includes the same implementation and updated
+Rust tests. Its source-wheel SHA-256 is
+`af91c630c34368d09a8b1cedffeec4e42edf18fba4217c3b1fe3f40eba951481`.
+Against restored §65, medians in ms and 95% bootstrap intervals
+for ratios were
+
+| Case | §65 setup / solve / complete | Final setup / solve / complete | Solve ratio interval | Complete ratio interval |
+|---|---|---|---|---|
+| Vector | 5.984 / 31.823 / 37.831 | 5.980 / 27.432 / 33.363 | 0.8575–0.8668 | 0.8763–0.8879 |
+| Vector repeat | 5.975 / 31.562 / 37.500 | 5.950 / 27.298 / 33.290 | 0.8618–0.8697 | 0.8842–0.8896 |
+| Scalar | 4.416 / 18.161 / 22.567 | 4.386 / 15.324 / 19.716 | 0.8344–0.8454 | 0.8663–0.8750 |
+| Scalar repeat | 4.432 / 18.246 / 22.665 | 4.368 / 15.465 / 19.832 | 0.8446–0.8510 | 0.8727–0.8775 |
+
+Across the last four rows maximum relative MAD was 1.22% and
+maximum relative half-width 0.77% for individual setup, solve
+and complete times. No claim about setup speed. Cold, check,
+control and RHS comparisons were byte-identical across each pair.
+The final field and RHS relative errors against Julia stayed below
+6.396e-15 and 1.255e-15. Five accepted steps, zero rejections,
+39 RHS calls, 6,084 charged evaluations and 2,028 in the control.
+See `$label/$case/results.json`, `$label-checks.log` and
+`$label-short.log` including the fresh installed file checks.
+
+**Gotchas** — The attempted `paired-kerr` started before the
+environment had finished installing. Its worker failed during
+import before any sample. Preserved that log and started fresh
+with installed environments. The separate wheel builds have
+different digests. All performance statements use within-run
+comparisons on this host.
+
+**Tracking** — [Local modal profile](../BACKLOG.md#modal-temporal-profile).
+
+## 2027-01-02 — Repeating the January VUV trajectory — Codex
+
+**Status at this checkpoint** — With matching initial FFTW state,
+the original January run and the revised dispersion tracker agree
+exactly on propagation. The [empty-cache December comparison](#2027-01-02--the-missing-wavelength-changed-a-later-field--codex)
+is a separate control.
+
+**Did** — Repeated the full 1.5 m example in `vuvpaired`, using
+the initial one-thread Julia FFTW cache with SHA-256
+`1ed0db29b9a9be1d853324a4abaa28753b8a1375a418e4ac8a6c3c5374a0957d`.
+The selected Julia package predates the separate spline history
+change. No code or export changes in this run.
+
+**Design** — [Matched adaptive comparisons](PLANS.md#curvature-in-a-graded-capillary)
+and [process isolation](PLANS.md#local-process-stability).
+
+**Tests** — In `.rust_test_logs/priority-20270102/` (`$o`) on Julia
+1.12.6 used the [isolated setup](#2027-01-02--full-vuv-tracking-and-initial-fftw-state--codex).
+Ran `TRACK_ZDW=1 julia --startup-file=no --compiled-modules=existing --pkgimages=existing --project "$o/vuv-direct.jl" "$o/vuvfirstcase-result"`.
+All 13 expressions completed and all four figures rendered. Ran
+`"$o/vuv-compare.jl" "$first" "$repeat"` and
+`"$o/vuv-delta.jl" "$first" "$repeat"` with the same Julia flags
+and the stores in `vuv-result` and `vuvfirstcase-result`. Passed
+11/11. Only `zdw` differed. The 4,849 accepted positions, step
+proposals and all 201 saved planes were identical. Field SHA-256
+`d21abb6a41d0ba0e7205573b02aff988ce3dbf1faec7876741a42f7980e510f0`.
+No discrepancies in independent replay of the reported statistics.
+See `vuv-prefix-first-inputs`, `vuvfirstcase-result/trace.log`
+and `vuvfirstcase-{compare-direct,delta}.log`.
+
+**Tracking** — [VUV run stability](../BACKLOG.md#julia-unwinder-signals-during-local-validation).
+
+## 2027-01-02 — Runtime and dependency checks — Codex
+
+**Status at this checkpoint** — Local runtime diagnostics passed.
+The deployed cloud image was unavailable. The registered dependency
+combination for CoolProp 8.1 remains unavailable.
+
+**Did** — Added a reproducible [Linux runtime check](TESTING.md#inspect-the-loaded-linux-runtime)
+and checked the registry constraint against this project's
+`Project.toml`. No deployment, package upgrade or FFI change.
+Updated the Julia quickstart and standalone Python guide to specify
+carrier and envelope plasma settings. Matched the quickstart's
+wavelength description to its 150 nm grid and documented the
+unreleased scalar pressure frame.
+
+**Design** — [Earlier runtime scope](#2026-12-12--julia-runtime-candidate-verification--codex),
+[nitrogen control](#2026-12-02--coolprop-81-nitrogen-comparison),
+[plasma scope](PLANS.md#complex-envelope-fields) and
+[graded pressure](PLANS.md#independent-python-pressure-frame).
+
+**Tests** — Used `.rust_test_logs/priority-20270102/` (`$o`).
+Ran the exact `julia --startup-file=no --project -e` probe in
+[TESTING](TESTING.md#inspect-the-loaded-linux-runtime) from the
+`libprobe112` and `libprobe113` copies. Both read the local
+checkout revision, reopened HDF5 data, and retrieved the bytes
+through a file URL. Julia 1.12.6 reported libgit2 1.9.0 and
+libcurl 8.15.0. The isolated 1.13.6 reported libgit2 1.9.8 and
+libcurl 8.24.0. Both loaded `libcurl.so.4.8.0` from their own
+runtime directories. On the latter ran
+`AMALTHEA_CUDA_BUILD=off RUSTFLAGS="" julia --startup-file=no --project test/run_rust_hdf5.jl`.
+Seven serial checks and the separate process-queue test passed.
+See `libprobe{112,113}.log` and `hdf5-113.log`.
+The activation path `/workspace/.amalthea-cloud/activate.sh`
+was absent. These results establish neither cloud library paths
+nor a release download in that image.
+
+Used General's [wrapper versions](https://github.com/JuliaRegistries/General/blob/master/C/CoolProp/Versions.toml),
+[compatibility](https://github.com/JuliaRegistries/General/blob/master/C/CoolProp/Compat.toml)
+and [binary versions](https://github.com/JuliaRegistries/General/blob/master/jll/C/CoolProp_jll/Versions.toml).
+Saved them in `$o/registry` and verified their Git blobs with
+`git hash-object` against `68744acfbe238ff38e0d8c386e4eecb57b9f9384`,
+`48a96955260250c064dc92c91099e72b7f50bbca` and
+`22b34b33c8e02a3ad09c2888e7c52d1db62bbb92`.
+Ran `julia --startup-file=no --project "$o/registry-check.jl" "$o/registry"`.
+Pkg's version ranges permit at most CoolProp.jl 0.2.2 with
+CoolProp_jll 7.2.0+0. Both manifest trees matched. The most recent
+binary was 8.0.0+0. No 8.1 combination met the requirements.
+See `registry-check.log`.
+
+**Tracking** — [Cloud image](../BACKLOG.md#verify-the-cloud-runtime-in-its-deployment-environment)
+and [dependency pin](../BACKLOG.md#wait-for-compatible-julia-dependencies).
+
+## 2027-01-02 — Rust checks with explicit numerical libraries — Codex
+
+**Status at this checkpoint** — Debug tests and the threaded FFTW
+release checks passed. Clippy reported warnings outside the lines
+changed since the start of the follow-up work.
+
+**Did** — Verified the [envelope implementation](PLANS.md#envelope-work-per-temporal-sample)
+and [process queue](PLANS.md#queue-completion) with the Julia
+artifacts selected explicitly in a fresh copy, `lint-final`.
+No source changes. Compared `nm -D --defined-only` symbol types
+and names between the original CPU library and the local release
+build. The 71 entries match in `exported-{65,final}.txt`. These
+names alone do not establish binary compatibility.
+
+**Tests** — Local evidence in `.rust_test_logs/priority-20270102/`
+(`$o`). Under `amalthea/`, set `RUSTFLAGS="" AMALTHEA_CUDA_BUILD=off`,
+`AMALTHEA_FFTW_LIB` from `$o/fftw.path`, `AMALTHEA_HDF5_LIB`
+from Julia 1.12.6's `HDF5.API.libhdf5`, its JLL library search
+path and `AMALTHEA_REQUIRE_HDF5_TESTS=1`.
+`cargo test --locked -- --test-threads=1 --nocapture` passed
+109 unit tests, seven HDF5 integration tests and one process
+queue test. Only `queue_worker` was ignored for independent
+discovery. Its parent invokes it as a subprocess. See `rustdebug.log`.
+`cargo test --locked --release --lib fftw::tests -- --nocapture`
+passed 8/8. The real and complex 3D comparisons each reported
+one and four planner threads in both profiles. See `fftw-jll.log`.
+
+In `amalthea/` and `python-native/`, `cargo fmt --all -- --check`
+and `cargo clippy --locked --all-targets --message-format=json`
+completed. `python3 "$o/lint-final-find.py"` counted 144 and seven
+distinct warning sites, respectively, by file, primary line and
+diagnostic. All primary paths resolved. None of the primary spans
+intersected changed lines relative to `$o/base`. See
+`{amalthea,python-native}-lint-final.jsonl` and `lint-final-find.log`.
+
+**Tracking** — [Post-audit checks](../BACKLOG.md#findings-from-the-test-audit).
+
+## 2027-01-02 — Sensitivity of the modal checks — Codex
+
+**Status at this checkpoint** — Seven portable faults and one
+separate Julia-driven fault detected. Clean controls passed.
+
+**Did** — Changed one expression at a time in isolated copies of
+`amalthea/src/native.rs` to verify the tests for the
+[envelope changes](PLANS.md#envelope-work-per-temporal-sample).
+No faults applied to the working tree. No changed FFI exports.
+
+**Tests** — Under `.rust_test_logs/priority-20270102/` (`$o`)
+ran `python3 "$o/check-sensitivity.py"` and
+`python3 "$o/check-sensitivity2.py"` from `sensitivity`.
+Each uses `cargo test --release --locked --lib native::portable_tests`
+in `amalthea/` and selects the single affected test with `--exact`
+for each fault. Seven tests passed before and after. In the direct
+Kerr comparison, dropping a conjugation or the second component's
+window raised relative error to 0.304 and 2.223. Omitting oversampling
+normalisation raised it to 0.556. Accumulation into old scalar or
+vector samples broke the exact-zero check. Removing the even-length
+restriction on input and output separately gave odd-grid errors
+0.442 and 0.161. See `sensitivity*.log`.
+
+**Gotcha** — The first harness stopped when the portable case
+passed with a change to the one-polarisation `modal_temporal` loop.
+The scalar point engine uses `rhs_mode_avg_env`. The second harness
+exercised that path and the two-polarisation loop separately.
+To test the first change, built CPU releases in `finalproof` and
+`stage-mutation`, the latter with the single `=` to `+=` change
+in `stage-mutation.diff`. Ran
+`julia --startup-file=no --project "$o/stage-mutation.jl"`.
+This isolates the existing `modal_fixture` and `check_step!` calls
+for both `full` settings. Passed 30/30 in the control, relative
+errors 1.681e-19 and 1.836e-19. The changed library failed six
+assertions. It rejected both steps, left the endpoint at zero
+and differed by over 5.30e-4 against a 1e-10 limit in each case.
+See `stage-{control,mutation}.log`. Ran
+`python3 "$o/verify-sensitivity.py"` to verify the differences,
+restoration, error magnitudes and test outcomes in `sensitivity-checks.log`.
+
+**Tracking** — [Coverage decisions](../TEST_AUDIT_LOG.md#2027-01-02--which-tests-detect-stale-modal-samples).
+
+## 2027-01-02 — Final CUDA validation — Codex
+
+**Status at this checkpoint** — The strict hardware run passed,
+including the [15 earlier failures](#2027-01-02--cuda-sampled-envelope-vibration--codex).
+No Julia skips or broken tests.
+
+**Did** — Checked the release build with all corrections and the
+[envelope optimisation](PLANS.md#envelope-work-per-temporal-sample).
+No new source changes or FFI exports. The separate change in
+`test/test_fields.jl` lies outside the selected groups.
+
+**Tests** — On the host in the `gpu-final` copy under
+`.rust_test_logs/priority-20270102/` (`$o`) with Julia 1.12.6 and
+a private depot ran
+`PATH=/usr/local/cuda-13.3/bin:$PATH AMALTHEA_CUDA_BUILD=required AMALTHEA_REQUIRE_CUDA_TESTS=1 python3 test/validate.py --cuda --groups physics rust --max-workers 3 --log-dir "$o/validation-gpufinal"`.
+The package and library resolved to this copy. SHA-256
+`06178ea92d760907e3421bab8be0f41446f725792b40b492e9b1257f26d8c24e`.
+In `validation-gpufinal/20270102T165111Z-smjf38dj/` the ten commands
+succeeded. Cargo passed 109 unit tests, seven HDF5 tests and the
+queue process test. The separately launched queue helper remains
+ignored in discovery. The required HDF5 run repeated all eight cases.
+
+Ran `python3 "$o/gateproof.py" gpufinal` and
+`python3 "$o/compare-reports.py" physics-gpu gpu` from the project.
+Matched 100 Julia items in six worker summaries to 1,055 sets in
+`validation-gpufinal-sets`. Physics passed 3,635 and Rust integration
+passed 9,530. All 46 CPU Rust skips ran here, 45 directly and one
+under the CUDA child of the sampled vibration item. See
+`cpu-rust-alternates.json`, `gateproof-gpu.log` and
+`delta-verified-gpu.log`.
+
+**Gotcha** — The three old grid paths in the sampled oscillator
+test moved below `CPU`. Each grew from 35 to 38 checks and the
+increasing-size check moved with them. The same checks under
+`CUDA` give 115 per backend. See
+[the step errors and feature controls](#2027-01-02--cuda-sampled-envelope-vibration--codex)
+and `compared-gpu.json`. All other prior physics and native set
+paths were retained.
+
+**Tracking** — [CUDA PPT](../BACKLOG.md#cuda-ppt-nan) and
+[envelope Raman](../BACKLOG.md#cpu-benchmark-exclusions).
+
+## 2027-01-02 — Eight CPU groups after the modal changes — Codex
+
+**Status at this checkpoint** — All groups passed on Julia 1.12.6.
+Every conditional skip has an executed counterpart. This run started
+before the separate [test-only change for Julia 1.14](PLANS.md#continuous-wave-power-fluctuations).
+The changes to the package and native engine are identical.
+
+**Did** — Verified [the corrections after the audit](PLANS.md#67-numerical-corrections-after-the-test-audit)
+through the [envelope changes](PLANS.md#envelope-work-per-temporal-sample).
+No new implementation changes. The checkout remained on
+`4cb62814` with local edits. Content hashes are in
+`.rust_test_logs/priority-20270102/` (`$o`), including `cpu-final.sha256`
+and `fthreads.sha256`. Kept the runs in separate copies with private
+writable depots and enabled host loopback for the distributed tests.
+
+**Tests** — In `cpu-final` ran
+`python3 test/validate.py --all --max-workers 4 --log-dir "$o/validation-final"`.
+All ten commands passed in
+`validation-final/20270102T165104Z-v_eqw2zj/`. The validated
+CPU library and the release library in the checkout have SHA-256
+`6d6deda50117e8f432d782327491b83c4f99d9f41565d786586c80937bf313af`.
+The 117 Rust tests matched the [hardware run](#2027-01-02--final-cuda-validation--codex)
+by name. The eight required HDF5 checks passed again.
+
+In the independent `fthreads` copy with no native library and
+`AMALTHEA_RUST_SKIP_DOWNLOAD=1 JULIA_NUM_THREADS=4`, ran
+`LIST_DEST="$o/serial-final.tsv" julia --startup-file=no --project "$o/serial.jl"`
+to collect the serial selection without executing the test bodies.
+Then ran
+`LUNA_BUCKET_TAG=sim_multimode LUNA_BUCKET_ITEMS=test_transmodal_julia_threading.jl julia --startup-file=no --project test/run_group_bucket.jl`.
+Passed 23/23. See `serial-final.log` and `fthreads.log`.
+
+From the checkout ran `python3 "$o/gateproof.py" final` and
+`python3 "$o/compare-reports.py" cpu`. Serial and parallel selection
+matched 139 items in 120 files. The 27 worker summaries agreed with
+2,885 test sets in `validation-final-sets`. Passed 16,617,
+skipped 47 and no broken assertions.
+
+| Group | Passed | Skipped |
+|---|---:|---:|
+| Physics | 3,635 | 0 |
+| Rust integration | 6,188 | 46 |
+| Interface | 724 | 0 |
+| Multimode | 78 | 1 |
+| Propagation | 88 | 0 |
+| IO | 5,085 | 0 |
+| Fields | 646 | 0 |
+| Examples | 173 | 0 |
+
+**Gotchas** — The CPU build skips the three additional device
+comparisons for the sampled oscillator and higher HE1m and HE2m
+radial orders. The hardware run covered all 46 device skips. The
+four-thread run covered the remaining Julia skip. Relative to
+December the CPU total increased by 905 passed assertions. The only
+disappearing paths were the three grid cases relocated below `CPU`
+in the oscillator test. See `gateproof-cpu.log`,
+`delta-verified-cpu.log`, `compared-cpu.json` and `cpu-alternates.json`.
+
+**Tracking** — [API and compatibility](../BACKLOG.md#phase-4--api-and-compatibility).
+
+## 2027-01-02 — Python wrapper, test tooling and manual — Codex
+
+**Status at this checkpoint** — Local Julia-backed Python integration,
+tooling and rendered manual passed. No documentation deployment.
+
+**Did** — Verified the [API changes](PLANS.md#70-api-plotting-and-compatibility-after-the-audit)
+and [plasma boundary](PLANS.md#complex-envelope-fields) in fresh local
+copies. Clarified that the carrier default described in the Julia
+quickstart applies to its helium example. No implementation or FFI
+change. Evidence below is in `.rust_test_logs/priority-20270102/`
+(`$o`). `$a` denotes `.rust_test_logs/test-audit-20261226/`.
+
+**Tests** — Repeated the [integration and documentation commands](#2027-01-02--full-plotting-examples-and-julia-integration--codex)
+with separate first depots.
+
+- In `wrapperfinal` with Julia 1.12.6, Python 3.14.5, the local
+  Julia project and `AMALTHEA_REQUIRE_INTEGRATION=1`, the checkout
+  venv's `python -m pytest python/tests/ test/test_parallel_group_tests.py test/test_validate.py test/test_python_performance.py -v -s`
+  passed 95 tests and 87 subtests. See `wrapper-final.log`.
+  `python3 "$o/caseproof.py" --partial` confirmed all 53 wrapper
+  identities. The other 42 are also in the tooling suite.
+- In `tooling-final` copied `$a/collect_tooling-pool.py`, changing
+  its result file to `tooling-final.json`. The build-tool interpreter
+  lacked NumPy, so `test_python_performance` failed to import.
+  Preserved `tooling-final.log`. Repeated with
+  `"$wh/ship-env/bin/python" -IB "$o/collect-tooling-final.py"`
+  and NumPy 2.5.5, with `$wh` from `$o/wheel-dir`. Passed 155
+  methods and 715 subtests. `python3 "$o/check-tooling-final.py"`
+  matched every row to the December register, normalising the temporary
+  directory name and checking that line 44 of the profile test moved
+  to 46 with the same reference lookup. See `tooling-final-env.log`
+  and `check-tooling-final.log`.
+- In `manual2`, with the docs environment pointing at this copy,
+  ran `julia --startup-file=no --project=docs -e 'using Amalthea; @assert Base.pkgdir(Amalthea) == pwd(); include("docs/local.jl")'`.
+  Used the build portion of `docs/make.jl` through the line before
+  `deploydocs`. The doctest passed 1/1. Documenter warned that the
+  private clone had no remote HEAD for computing edit links.
+  `python3 "$o/manual-links.py"` checked 1,821 local links and
+  fragments across 27 HTML pages, 761 identifiers, zero broken.
+  The 54 references to `siteinfo.js` and `versions.js` are emitted
+  for deployment and counted separately. See `manual2.log` and
+  `manual-links.log`.
+
+**Tracking** — [API and compatibility](../BACKLOG.md#phase-4--api-and-compatibility).
+
+## 2027-01-02 — Fallback and continuous-wave compatibility — Codex
+
+**Status at this checkpoint** — All groups passed in the absence
+of a native library. The revised continuous-wave check passed on
+five Julia versions. Full field reruns with and without the native
+library matched the earlier counts.
+
+**Did** — In `test/test_fields.jl`, reused the flat-window power
+matrix and computed sample deviations across the five realisations
+with `mean(std, eachrow(power))`. No change to simulation code,
+package constraints, the checkout manifest or FFI exports.
+
+**Design** — [Continuous-wave fluctuations](PLANS.md#continuous-wave-power-fluctuations)
+and [test decision](../TEST_AUDIT_LOG.md#2027-01-02--continuous-wave-fluctuation-check).
+
+**Tests** — Under `.rust_test_logs/priority-20270102/` (`$o`),
+in `fallback-final` without the shared library and with
+`AMALTHEA_RUST_SKIP_DOWNLOAD=1`, ran
+`python3 test/run_full_gate.py --max-workers 3 --log-dir "$o/validation-fallback2"`
+on Julia 1.12.6 with host loopback. As in the
+[CPU run](#2027-01-02--eight-cpu-groups-after-the-modal-changes--codex),
+the source copy predates the row-wise test edit.
+`python3 "$o/reconcile-final.py"` and
+`python3 "$o/compare-final.py" physics physics-gpu cpu gpu julia threads`
+matched all 139 items and all 21 worker summaries to 2,584 sets.
+Passed 10,947 with 88 conditional skips and no broken assertions.
+Every skip matched the same path or its executed children, 65 on
+CPU, 22 on CUDA and one in the four-thread run. All 2,571 former
+set paths were present. See `reconciled-{final,delta}.log` and
+`julia-alternates.json`.
+
+Repeated the [compatibility commands](#2027-01-02--julia-111-and-113-compatibility--codex)
+with the local CPU library, private writable depots, `--depwarn=yes`
+and the December environments under
+`.rust_test_logs/test-audit-20261226/local-OrKYQR/`. Used
+`workflow-tree111` for Julia 1.11.9 and `workflow-roots-{110,113,114}`
+for 1.10.14, 1.13.6 and 1.14.0-rc2. TestItemRunner versions were
+1.1.5 on 1.11 and 1.3.2 elsewhere. The latter runner and TestItems
+1.1.0 were missing locally. After the sandboxed install failed,
+`julia --startup-file=no --project "$o/runner114-check.jl"`
+on the host fetched both pinned trees to a private depot and
+verified their hashes and unchanged manifest. See
+`runner114-{install,fetch}.log`.
+
+**Gotcha** — With the 1.14 release candidate the original fields
+bucket passed 345 checks and errored once. Statistics 1.11.1 calls
+`Base.reducedim1(R, A)`. The runtime has only the one-argument
+form. In `std-probe.jl` a 2 × 3 matrix reproduced the exception
+without loading Amalthea. Julia 1.13.6 with the same dependency and
+1.14.0-rc2 with its bundled Statistics 1.11.5 returned [1, 2].
+Ran with `--startup-file=no --compiled-modules=no --project` and
+the expected version followed by `old` for the failing pair or
+`ok` otherwise. In `stdj114` only the Statistics manifest entry
+was changed, using the bundled copy. The original fields bucket
+passed 346/346 in that environment. See `std-{donej113,donej114,stat114}.log`
+and `{donej114,stdj114}-fields.log`.
+
+For each environment ran the package import, `public-probe.jl`,
+`mirror-check.jl` and five selections with
+`julia --startup-file=no --project --depwarn=yes test/run_group_bucket.jl`.
+Set `LUNA_BUCKET_TAG` and `LUNA_BUCKET_ITEMS` as follows.
+
+| Group | Selection | Passed |
+|---|---|---:|
+| `io` | `test_stats.jl`, `test_output.jl` | 243 |
+| `physics` | All 14 items | 3,635 |
+| `rust` | `test_native_zdep_linop.jl`, `test_native_raman_env_rotational.jl`, `test_native_raman_sio2.jl` | 721 |
+| `fields` | `test_fields.jl`, `test_utils.jl` | 346 |
+| `sim_interface` | Interface defaults and propagators/Gaussian beam pulses from `test_interface.jl` | 441 |
+
+Ran `python3 "$o/crosscheck2.py"` and `python3 "$o/crosscompare.py"`.
+For the original 1.14 manifest used the corrected fields bucket
+from `cw114` alongside its four successful buckets. Each run
+covered 26 items, 676 sets and 5,386 passes. Only the sampled
+vibration CUDA branch skipped. The mirror probe passed 32/32
+per environment, with maximum relative GDD error 2.885e-9 or
+less and no deprecation messages. One generated memory-output
+type name in `test_output.jl` differs between Julia versions.
+Its six checks matched. See `crosscheck-final.log`,
+`cross-sets-final.log`, `donej*-*.log` and `stdj114-*.log`.
+
+In `cw{110,111,112,113,114,bundled}` ran the same fields bucket
+after `julia --startup-file=no --project --depwarn=yes "$o/cw-probe.jl" regular`
+(`old` for `cw114`). All six buckets passed 346/346.
+Across the 55,027 rows the old and new deviations were identical
+where both worked. Mean spread was 17.516 W on 1.10 and 17.243 W
+elsewhere. Repeating one column five times gave at most 3.146e-16 W,
+below the unchanged 10 W threshold. All averages matched 20 W at
+the original relative tolerance of 5e-16.
+
+On Julia 1.12.6 ran
+`python3 test/validate.py --groups fields --max-workers 2 --log-dir "$o/validation-fccpu"`
+in `fc-cpu`, and
+`python3 test/run_full_gate.py --groups fields --max-workers 2 --log-dir "$o/validation-fcalone"`
+in `fc-fallback` without the library. The rebuild retained the CPU
+library digest. Both runs passed 646/646 across the same nine
+items and 129 sets. All six continuous-wave assertions were
+retained. Serial selection remained unchanged. See
+`validation-fccpu/20270102T174524Z-7cw_roid/`, `validation-fcalone/`,
+`gateproof-fccpu.log`, `serial-cw.tsv` and `verify-cw-final.log`
+from `python3 "$o/verify-cw.py" cw110 cw111 cw112 cw113 cw114 cwbundled`.
+
+**Tracking** — [Julia compatibility](../BACKLOG.md#julia-vararg-deprecations).
+
+## 2027-01-02 — Matched VUV fields and dispersion — Codex
+
+**Status at this checkpoint** — The one-line cache guard reproduced
+the corrected field on the original implementation. The complete
+candidate gave identical fields with tracking enabled and disabled.
+Neither historical Julia unwinder signal recurred. Their cause
+remains unknown.
+
+**Did** — Completed the [controlled cache comparison](PLANS.md#preserve-the-spline-interval-after-missing-dispersion)
+and [curvature checks](PLANS.md#curvature-in-a-graded-capillary).
+No new production or FFI change. In `originalnan`, compared 649
+inputs including `Manifest.toml` to the preserved original checkout.
+The only difference was `isnan(x0) && return f.N` before changing
+the interval cache in `src/Maths.jl`, recorded in `originalnan.patch`.
+The shared library was the original CPU build (`4bd31157d7a8…`).
+`finalproof` used [the validated CPU build](#2027-01-02--eight-cpu-groups-after-the-modal-changes--codex).
+
+**Tests** — Used the [isolated setup](#2027-01-02--full-vuv-tracking-and-initial-fftw-state--codex)
+and evidence root `.rust_test_logs/priority-20270102/` (`$o`).
+Each process started with empty FFTW scratch and its own writable
+depot. Julia 1.12.6, one thread, seed `0x20261230`, estimate planning.
+Used `julia --startup-file=no --compiled-modules=existing --pkgimages=existing --project`.
+Passed `EXPECTED_LIBRARY` with the corresponding library SHA-256,
+and `"$o/$name-result"` as the destination.
+
+| Name | Copy | Driver | `TRACK_ZDW` |
+|---|---|---|---|
+| `oldguard` | `originalnan` | `vuv-direct.jl` | 1 |
+| `newdirect` | `finalproof` | `vuv-direct.jl` | 1 |
+| `newoff` | `finalproof` | `vuv-paired.jl` | 0 |
+
+Each ran all 13 expressions of the full 1.5 m example and drew
+four figures. `python3 "$o/proof-images.py"` checked the source,
+the recorded binary and compiled image hashes and inodes against
+the files after execution. See `proof-images.log`, the three
+`trace.log` files and `{originalnan,finalproof}-{mapped,inodes,lib.sha256}`.
+
+Each comparison read `vuv-data.bin` from the named result directories.
+
+- Ran `vuv-compare.jl` on `oldguard` and `newdirect` (11/11) and
+  `vuvfresh` and `newdirect` (11/11). Ran `vuv-pair-compare.jl` on
+  `newoff` and `newdirect` (14/14). All 4,884 accepted positions,
+  step proposals, other statistics and 201 saved fields agreed
+  exactly. The (2049, 4, 201) field SHA-256 was
+  `7439b26a80410e1226a67271a5d4bc35f0da34da8f0b1c4c74fa8a915a77ed44`.
+  The guard alone left 14 missing wavelengths. The corrected
+  tracker reported five, with zero negative results and zero
+  differences on replay. One was mode four at the last in-guide
+  sample. The other four followed the final step beyond the guide.
+  See `newdirect-compare-{direct,fresh,off}.log`.
+- Ran `vuv-delta.jl` on the December `vuv-trace1` and `oldguard`.
+  The first step proposal changed at sample 4,876 and the first
+  position at 4,877. The first 200 saved fields were identical.
+  At 1.5 m the relative difference was 1.85004e-7, or 1.03752e-8
+  over all planes. See `oldguard-delta.log`. Together with
+  [the operator replay](#2027-01-02--the-missing-wavelength-changed-a-later-field--codex)
+  this isolates the cache error in the historical calculation.
+- Ran `all-curves3.jl` on `newdirect`, `vuvfirstcase` and
+  `vuvfullon` (21/21). Across 14,640 in-guide positions, checked
+  the sign on both sides of 58,556 reported crossings from the
+  full propagation constant at 512-bit precision and two stencil
+  spacings. No reversed or missing sign changes. For the four
+  missing in-guide values, both stencils and the production
+  curvature were negative at all 84,001 sampled wavelengths per
+  case. See `all-curves3.log`. This is a sampled check over
+  100–3,000 nm.
+
+**Gotcha** — Matching the statistics alone would have missed the
+field error. Isolate both initial FFTW state and interval-cache
+history before comparing adaptive trajectories. The numerical
+reproducer does not establish a cause for a process signal.
+
+**Tracking** — [Historical unwinder signals](../BACKLOG.md#julia-unwinder-signals-during-local-validation).
+
+## 2027-01-02 — Executable quickstart and plots — Codex
+
+**Status at this checkpoint** — All eight Julia blocks from the
+[quickstart](../../../README.md#quickstart) through the GNLSE example
+ran in order, including all five plots.
+
+**Did** — Corrected the frequency count in `README.md`, assigned
+`output_multimode` before use, distinguished the time window from
+the wavelength limits and documented the optional PyPlot import.
+Replaced stale REPL output, timings and repeated calls with executable
+blocks. Kept the original physical parameters and existing image assets.
+
+**Design** — [Inputs and plots](PLANS.md#70-api-plotting-and-compatibility-after-the-audit)
+and [envelope plasma](PLANS.md#complex-envelope-fields).
+
+**Tests** — In `finalproof` under
+`.rust_test_logs/priority-20270102/` (`$o`), ran
+`julia --startup-file=no --compiled-modules=existing --pkgimages=existing --project "$o/readme-final.jl"`
+on 1.12.6. Used the optional demonstration project on the load path,
+a private first depot, estimate plans, one thread, CPU, Agg and seed
+`0x20261230`. Verified the local library and package, the README hash
+and the compiled images before and after execution. See
+`readme-final.log`, `readme-final.sha256` and `finalproof-lib.sha256`.
+
+| Case | Field shape | Statistics positions | Stepper |
+|---|---|---:|---|
+| Helium, mode average | (4097, 201) | 367 | RustNativeStepper |
+| Helium, four modes | (2049, 4, 201) | 569 | PreconStepper |
+| GNLSE | (16384, 201) | 2,732 | RustNativeStepper |
+
+The two documented shape checks, 21 field checks and 39 plotting
+checks passed. Each spectrum was finite with nonzero total power at
+every saved position. Checked the number of axes, line counts and
+finite data for line plots, forced canvas rendering and saved each
+figure. All five PNGs matched the preceding sequential run exactly.
+The four RNG checks passed. Two fresh `MersenneTwister(42)` instances
+gave identical fields even with intervening random draws. Seed 43
+changed both input and output.
+
+**Gotchas** — The first extractor counted the GNLSE figure as a
+capillary plot. A later loop looked up a newly defined Julia global
+in the old world age. Scoped the extraction by heading and fetched
+the bindings with `invokelatest`. Both errors were in the temporary
+driver. Input shot noise is enabled by default. A four-mode call run
+alone starts at a different point in the noise stream than the same
+call after the mode average.
+
+**Tracking** — [API and compatibility](../BACKLOG.md#phase-4--api-and-compatibility).
+
+## 2027-01-02 — Fresh Julia references and the installed Python wheel — Codex
+
+**Status at this checkpoint** — On Linux x86_64, CPython 3.14.6,
+both installations passed all 17 offline examples. The checkout
+wheel passed 39 tests and the source-rebuilt wheel passed all
+1,003 tests. No skips or failures. This includes the 18 failures
+from the [first profile comparison](#2027-01-02--independent-python-frames-and-the-silica-slope--codex).
+
+**Did** — Regenerated the Julia references from the corrected
+sources without a local native library. Checked the same portable
+wheel used in the [paired timings](#2027-01-02--envelope-transforms-and-modal-timings--codex)
+and its checkout counterpart against the complete export.
+Compared the installed test names to the December register and
+the earlier January failure report.
+
+**Design** — [Independent pressure frame](PLANS.md#independent-python-pressure-frame),
+[cladding slope](PLANS.md#precision-of-the-cladding-derivative),
+[portable transforms](PLANS.md#envelope-work-per-temporal-sample)
+and [installed wheel procedure](TESTING.md#standalone-wheel-validation).
+
+**Tests** — Under `.rust_test_logs/priority-20270102/` (`$o`), used
+`wh=$(cat "$o/wheel-dir")`, the local Python 3.14.6 build environment,
+cached binary packages, NumPy 2.5.5, SciPy 1.18.1, h5py 3.16.0 and
+CoolProp 8.0.0. Commands below use paths from each isolated root.
+
+- From `final-art`, ran
+  `python python-native/tools/export_oracles.py --output "$o/final-oracles"`
+  and `python python-native/tools/check_validation.py oracles "$o/final-oracles"`.
+  Julia 1.12.6, CoolProp_jll 7.2.0, 20 families, 92 source hashes
+  and 7,131 verified files. The manifest SHA-256 was
+  `bc90e7d42a0d5b9cd6a7a0e706da1f230835917a3c05d81d53e08f9714b50cda`.
+  See `export-final.log` and `final-oracle-checked.log`.
+- Ran `"$wh/ship-env/bin/python" -I "$o/verify-profile-repeat.py" "$o"`
+  to compare all 854 profile files with the earlier corrected
+  export in `frame2-refs`. Of 109 differing file hashes, one TOML
+  file recorded the new cache directory and both datasets in a
+  regenerated HDF5 cache were identical. The other 107 were numeric
+  tables. The material data and linear operators agreed exactly.
+  Maximum relative changes were 5.346e-16 for the nonlinear RHS,
+  3.113e-13 for an adaptive field and 8.234e-13 for any one plane.
+  See `profiles-repeat-checked.log`.
+- From `ship`, ran `python python-native/tools/wheel_validation.py build --output "$wh/ship"`.
+  The 143 inputs matched `final-art` and the working tree. Ran
+  `python python-native/tools/wheel_validation.py test --manifest "$wh/ship/build.json" --oracles "$o/final-oracles"`
+  and `python python-native/tools/check_validation.py pytest "$wh/ship/"*-tests.xml`.
+  See `ship-build.log`, `wheel-final.log`, `final-xml.log`,
+  `wheel-reconcile.json`, `artifacts/ship/` and
+  `artifacts/ship-final.sha256`. The checkout tests are a subset of
+  the source tests. All 1,000 December names and all 1,002 names
+  from the earlier January run are present.
+- Ran `python3 "$o/gradient-metrics.py" ship` on the full log.
+  Reconciled 1,484 numerical results from 41 profile cases. All
+  156 comparisons of linear operators built from identical inputs
+  agreed exactly. The 72 graded frame comparisons were within
+  2.480e-16. Maximum relative errors were 3.918e-14 over all setup
+  values and 2.175e-16 over individual intervals, both below 1e-13.
+  Fixed and adaptive fields were within 7.366e-12 against 1e-6.
+  See `gradient-metrics-ship.log`.
+
+**Gotchas** — Profile and constant-fill log lines share several
+labels. Read the four-position profile section separately. Use
+the actual pytest names from JUnit to reconcile case identities.
+The exact equality of the paired performance arrays is specific
+to those inputs. Separate Julia exports can differ numerically.
+
+**Tracking** — [API and compatibility](../BACKLOG.md#phase-4--api-and-compatibility)
+and [workload admission](../BACKLOG.md#cpu-benchmark-exclusions).
+
+## 2027-01-02 — Linux wheels on four Python versions — Codex
+
+**Status at this checkpoint** — The local Linux x86_64 wheel suites
+passed on all four supported CPython minors. Eight installations,
+17 offline examples each, 39 checkout tests and 1,003 source-wheel
+tests per version. No skips, failures or duplicate JUnit identities.
+
+**Did** — Repeated the [3.14 procedure](#2027-01-02--fresh-julia-references-and-the-installed-python-wheel--codex)
+in three additional private copies. Compared the installed package
+contents, examples, JUnit names and numerical observations. Kept
+the same export and the same acceptance thresholds throughout.
+No source, package metadata or release changes.
+
+**Design** — [Independent Python frame](PLANS.md#independent-python-pressure-frame),
+[portable transforms](PLANS.md#envelope-work-per-temporal-sample)
+and [standalone wheel validation](TESTING.md#standalone-wheel-validation).
+
+**Tests** — Set `o="$PWD/.rust_test_logs/priority-20270102"`
+and `wh=$(cat "$o/wheel-dir")`. For the three additional versions,
+`python3 "$o/cross-prepare.py" "$rt" "$packages" "$wh" "$o"`
+verified the CPython archive sizes and digests against the
+20261009 recipes in `test/standalone_wheels/glibc228_release.py`
+and all ten cached wheels per minor against their provenance.
+The local input directories under `.rust_test_logs/` were
+`pr-completion-20261012/authenticated-cpython-runtimes` (`$rt`)
+and `release-execution-20261004/runtime/wheelhouse` (`$packages`).
+
+| Directory | CPython | NumPy | SciPy | pytest |
+|---|---|---|---|---|
+| `cp311` | 3.11.17 | 2.4.6 | 1.17.1 | 9.1.1 |
+| `cp312` | 3.12.15 | 2.5.3 | 1.18.1 | 9.1.1 |
+| `cp313` | 3.13.16 | 2.5.3 | 1.18.1 | 9.1.1 |
+| `ship` | 3.14.6 | 2.5.5 | 1.18.1 | 9.2.0 |
+
+For each new directory (`$name`), created a separate build environment
+with `python3 -IB -m venv "$wh/$name-tools"`. Installed maturin 1.15.0,
+ziglang 0.16.0 and auditwheel 6.8.2 from the local wheel cache. With
+that environment first on PATH, `PIP_NO_INDEX=1`, binary packages
+from the matching minor, Cargo offline and one numerical thread, ran
+`python python-native/tools/wheel_validation.py build --output "$wh/$name"`
+then `python python-native/tools/wheel_validation.py test --manifest "$wh/$name/build.json" --oracles "$o/final-oracles"`.
+Used host network namespaces for the offline examples. Each recorded
+only loopback and a failed connection with error 101. Each loaded the
+installed extension without Julia or the shared Amalthea library.
+
+- Ran `python python-native/tools/check_validation.py pytest "$wh"/{cp311,cp312,cp313,ship}/*-tests.xml`
+  and repeated `python python-native/tools/check_validation.py oracles "$o/final-oracles"`.
+  See `cross-xml.log`, `cross-oracle.log` and `cp3*-{build,test}.log`.
+- Ran `python "$o/compare-wheels.py"`. All eight installed extensions
+  matched the corresponding archive bytes, and all 27 package files
+  matched per installation. All four builds used the same 143 inputs,
+  92 reference inputs and source distribution with SHA-256
+  `1b0cb8064affa2fcf2fbd979a1dc7f9108940d4e5f7937317c0f743c6c4cbbab`.
+  The JUnit name sets and example sets matched across all four Python
+  environments. See `compare-wheels.{log,json}` and `artifacts/`.
+  Verified 49 files per build with `sha256sum --check --quiet`
+  on each `*-receipts.sha256` in that directory.
+- Ran `python3 "$o/gradient-metrics.py" ship cp311 cp312 cp313`.
+  All 1,484 values from the 41 pressure profiles matched across
+  versions. So did the full-plasma modal refinement errors, with
+  trajectory differences of 1.116e-10 and 1.600e-14 across successive
+  refinements. See `gradient-cross.log` and `cross-errors.log`.
+
+**Gotchas** — The reference exporter normalises CRLF for its manifest.
+An initial raw comparison flagged `PC1611.txt` and `PC1821.txt`.
+Checked both the exporter convention and the original bytes against
+`final-art` for all inputs. Neither file changed. These were host
+Linux checks. Other operating systems, architectures and the glibc
+2.28 runtime require their own environments.
+
+**Tracking** — [API and compatibility](../BACKLOG.md#phase-4--api-and-compatibility).
+
+## 2027-01-02 — Final workload comparisons — Codex
+
+**Status at this checkpoint** — All 49 workloads completed at each
+size. Every case with a reference passed at its original thresholds.
+No timing data or change to the frozen CPU performance report.
+
+**Did** — Repeated the [first January check](#2027-01-02--cpu-workload-admission--codex)
+after the cladding, spline cache and modal changes. Updated the
+[January table](../test-audit/fixtures-2027-01-02.tsv) to this run
+and linked its rows to the [review](../TEST_AUDIT_LOG.md#2027-01-02--final-workload-comparisons).
+The original January measurements are in `admit-verified.tsv`
+(SHA-256 `d7b9c03713beff5796bcb654d93f6f7cda84f1e39a7fb08507bc1c09d075d762`).
+The December register, inputs, step limits and acceptance thresholds
+are unchanged.
+
+**Design** — [CPU workload admission](PLANS.md#69-numerical-admission-of-cpu-workloads),
+[envelope plasma](PLANS.md#complex-envelope-fields) and
+[modal temporal work](PLANS.md#envelope-work-per-temporal-sample).
+
+**Tests** — In `finaladmit` under
+`.rust_test_logs/priority-20270102/` (`$o`), used Julia 1.12.6 with a
+private depot, estimate plans, one numerical thread per process,
+`JULIA_HEAP_SIZE_HINT=6G`, `AMALTHEA_NATIVE_GPU=off` and
+`AMALTHEA_USE_RUST_CUDA_NATIVE=0`. Ran
+`python3 test/performance_audit/run_correctness.py --size "$size" --timeout 2400 --workers "$workers" --output "$o/finaladmit-$size.json"`
+with 3, 3 and 1 workers for small, medium and large. Checked the
+release library and both compiled Julia images using
+`sha256sum --check "$o/finaladmit-images"`. All three hashes
+matched. See `finaladmit.sha256`, `finaladmit-build.log` and
+`finaladmit-{small,medium,large}.json`.
+
+Ran `python3 "$o/admission-summary.py" finaladmit` and
+`python3 "$o/final-admission-detail.py" --published`. Verified the
+fixture keys, dimensions, per-case limits, feature effects, native
+separation and both solve comparisons. The table matches the raw
+result summary except for the new review link. See
+`finaladmit-summary.log`, `finaladmit-verified.tsv`,
+`final-admission-published.log` and `delta-finaladmit-*.json`.
+
+| December decision | Count | Largest step error | Largest accepted or requested error | Minimum feature or separation margin |
+|---|---:|---:|---:|---:|
+| Exclude | 32 | 1.419e-10 | 1.708e-10 | 690.48 × floor |
+| Admit | 109 | 9.986e-8 | 8.333e-7 | 2.36 × floor |
+
+The 32 recovered comparisons used at most 14.19% of their step
+limits and 0.0171% of their solve limits. The largest relative
+fraction of any solve limit was 83.33% for large
+`modal_real_raman_thg`. The two January runs differed numerically
+in two small, 17 medium and 20 large cases. The largest change in
+the saved-field error was 4.283e-8 in large `modal_real_tapered`.
+Every admission decision agreed.
+
+**Gotchas** — Each strict command exited 1. Only
+`modeavg_env_ppt` and `modeavg_env_adk` failed at each size, with
+the original `InexactError` in Julia's `PlasmaScalar!` before any
+reference field. These six are unsupported. No score was imputed
+and the strict runner still reports them.
+
+**Tracking** — [CPU benchmark exclusions](../BACKLOG.md#cpu-benchmark-exclusions).
+
+## 2027-01-02 — Audit follow-up handoff — Codex
+
+**Status at this checkpoint** — Completed the local checks for the
+six phases. The [resume queue](../BACKLOG.md#start-here--current-resume-queue)
+records the remaining conditions. Local `main` at `4cb62814`, no
+commit, push, hosted run or deployment.
+
+**Did** — Reconciled the [case register](../TEST_AUDIT_LOG.md#2027-01-02--follow-up-case-register),
+the [workload table](../TEST_AUDIT_LOG.md#2027-01-02--final-workload-comparisons)
+and the 22 original finding headings. Updated the queue and the
+ignored `AGENTS.md` handoff. No change to published artifacts or
+frozen performance results.
+
+**Design** — [Test audit](PLANS.md#66-repository-test-audit-2026-12-26-utc)
+and the follow-up designs in §§67–71, starting with the
+[numerical corrections](PLANS.md#67-numerical-corrections-after-the-test-audit).
+
+**Tests** — From the repository root with
+`o="$PWD/.rust_test_logs/priority-20270102"`, ran
+`python3 "$o/caseproof.py"` and `python3 "$o/priorities-check.py"`.
+All 1,459 December identities remain. All nine additions have an
+individual decision. The 2,177 December references resolve to 96
+review sections. The original tables and both dated logs match the
+preserved copy through the end of December.
+
+Ran `python3 "$o/inputs3.py"` for the 28 directories in the first
+column of `all-inputs-final.log`. Verified 650 input hashes per copy.
+Fourteen matched all 541 implementation, configuration and test files.
+Fourteen differed only in `test/test_fields.jl` within that selection.
+The [fields reruns](#2027-01-02--fallback-and-continuous-wave-compatibility--codex)
+cover that final test change. The [CPU](#2027-01-02--eight-cpu-groups-after-the-modal-changes--codex),
+[CUDA](#2027-01-02--final-cuda-validation--codex),
+[wheel](#2027-01-02--linux-wheels-on-four-python-versions--codex)
+and [workload](#2027-01-02--final-workload-comparisons--codex)
+results are separate checks with overlapping cases.
+
+Ran `git diff --check`, `python3 "$o/linkcheck2.py"`,
+`python3 "$o/changes.py" final.sha256` and
+`sha256sum --check --quiet "$o/final.sha256"`. The local comparison
+covers 92 files changed since the follow-up began, including ignored
+and untracked files. Verified the handoff on disk and the reported
+links against their local targets. See `handoff.log` and
+`evidence-final.sha256`.
+
+**Gotchas** — The deployment activation script was still absent
+from this host. The [local runtime check](#2027-01-02--runtime-and-dependency-checks--codex)
+does not establish which libraries the deployment image will load.
+The isolated Julia runs do not establish the cause of the historical
+signals.
+
+**Tracking** — [Findings and next action](../BACKLOG.md#findings-from-the-test-audit).
+
+## 2027-01-02 — Documentation and delivery branch — Codex
+
+**Status at this checkpoint** — Prepared `fix/test-audit-followups-20270102`
+from `4cb62814`. The branch combines the §65 work, December test audit
+and January corrections. The preceding [local handoff](#2027-01-02--audit-follow-up-handoff--codex)
+records the implementation checks. The subsequent edits are documentation only.
+
+**Did** — Updated the manual entry points in `docs/src/index.md` and
+`docs/src/interface.md`, the README benchmark guidance, changelog,
+[correctness report instructions](../../../test/performance_audit/README.md#local-correctness-checks)
+and [resume queue](../BACKLOG.md#start-here--current-resume-queue).
+The local working agreement, raw runs, build products and private
+validation environments remain outside the tracked changes.
+
+**Design** — [Test review](PLANS.md#66-repository-test-audit-2026-12-26-utc),
+[workload eligibility](PLANS.md#69-numerical-admission-of-cpu-workloads)
+and [scope of the modal comparison](PLANS.md#local-modal-profile).
+
+**Tests** — Evidence under `.rust_test_logs/priority-20270102/` (`$o`)
+in `delivery/`. Checked the incoming files against `baseline.sha256`
+and `final.sha256` and verified `evidence-final.sha256`. All 650
+non-ignored inputs and the local working agreement matched before
+the documentation refresh.
+
+- In the isolated `manual-delivery` copy, ran
+  `julia --startup-file=no --project=docs --compiled-modules=existing --pkgimages=existing -e 'using Amalthea; @assert Base.pkgdir(Amalthea) == pwd(); @assert samefile(Amalthea.RK45._LIBAMALTHEA_RK45, "amalthea/target/release/libamalthea.so"); include("docs/local.jl")'`.
+  The local driver contains the build portion of `docs/make.jl` before
+  `deploydocs`. Julia 1.12.6 passed the doctest. Ran
+  `python3 "$o/delivery-links.py"` and `python3 "$o/delivery/verify-manual.py"`.
+  Checked 1,835 local links and fragments on 27 pages with zero
+  failures. Verified the eight previously executed README blocks
+  against the recorded text. See `manual.log`, `manual-links.log`
+  and `verify-manual.log`.
+- Ran `python3 test/test_performance_audit.py` (17 passes),
+  `python3 test/performance_audit/validate_inventory.py` (49 fixtures)
+  and `python3 test/test_benchmark_guard.py` (three passes).
+  From `tooling-delivery`, ran the 3.14.6 environment's
+  `python -IB "$o/collect-tooling-delivery.py"` and
+  `python3 "$o/check-tooling-delivery.py"`. All 155 methods and
+  715 subtests passed and matched the case register. See
+  `tooling.log` and `tooling-check.log`.
+- Ran `python3 "$o/caseproof.py"`, `python3 "$o/priorities-check.py"`
+  and `python3 "$o/final-admission-detail.py" --published`.
+  Verified the same 1,468 case identities and all 147 numerical
+  comparison records. Compared changed Markdown links with the
+  branch base using `python3 "$o/delivery-checklinks.py"`.
+
+**Gotcha** — Documenter warned that it could not discover the remote
+default branch during the offline build. All 27 generated source
+links use the configured `main` branch and the corresponding source
+file. The 54 deployment script references are counted separately.
+No documentation site was deployed.
+
+**Tracking** — [Deployment environment check](../BACKLOG.md#verify-the-cloud-runtime-in-its-deployment-environment).

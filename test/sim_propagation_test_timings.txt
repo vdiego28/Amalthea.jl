@@ -1,14 +1,11 @@
-# Historical per-file wall-clock durations (seconds) for the `sim_propagation` test
-# group, one file per process (measured 2026-07-11, via
-# parallel_group_tests.py --group sim_propagation --update-timings). Used by
-# parallel_group_tests.py to load-balance files across worker processes
-# via LPT (longest-processing-time-first) bin packing. Files not listed
-# here (new test files) fall back to the median duration below. Stale
-# entries are harmless — they only affect scheduling, never correctness.
-# Re-measure periodically with --update-timings.
-test_full_freespace.jl 38.0
-test_gnlse.jl 29.0
-test_kerr.jl 16.0
-test_linearprop.jl 22.3
-test_radial.jl 25.3
-test_raman.jl 19.8
+# Per-item wall times in seconds for LPT scheduling. Measured locally on
+# 2026-12-26 UTC with other checks running, using parallel_group_tests.py
+# --group sim-propagation --max-workers 3 --update-timings-only. Missing items use the
+# median. These estimates do not set correctness or performance limits.
+test_full_freespace.jl 49.6
+test_gnlse.jl::GNLSE instantaneous Kerr phase 22.3
+test_gnlse.jl::Gnlse 37.4
+test_kerr.jl 22.9
+test_linearprop.jl 30.8
+test_radial.jl 50.7
+test_raman.jl 26.0

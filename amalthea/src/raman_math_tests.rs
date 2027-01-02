@@ -6,12 +6,12 @@ use super::*;
 fn integrate(f: impl Fn(f64) -> f64, end: f64) -> f64 {
     let nodes = [
         0.1834346424956498,
-        0.5255324099163290,
+        0.525532409916329,
         0.7966664774136267,
         0.9602898564975363,
     ];
     let weights = [
-        0.3626837833783620,
+        0.362683783378362,
         0.3137066458778873,
         0.2223810344533745,
         0.1012285362903763,
@@ -45,7 +45,7 @@ fn forcing_coefficients_match_impulse_integrals() {
     let mut worst_case = String::new();
     // The damping-dominated cases also probe both sides of the branch boundary.
     for &(omega, gamma) in &[(1.0, 0.0), (1.0, 0.3), (0.01, 1.0), (8e12, 1.1e11)] {
-        for phase in [1e-8, 1e-6, 1e-4, 0.01, 0.499999, 0.500001, 1.0, 4.0] {
+        for phase in [1e-8, 1e-6, 1e-4, 0.01, 0.499999, 0.5, 0.500001, 1.0, 4.0] {
             let dt = phase / (omega + gamma);
             for coupling in [0.7, -0.2, 1e-50] {
                 let osc = RamanOscillator {
@@ -185,6 +185,8 @@ fn affine_drive_trajectory_matches_direct_convolution() {
                 "feature effect must exceed the relative error floor"
             );
             let check = |actual: &[f64]| {
+                assert_eq!(actual.len(), expected.len());
+                assert_eq!(actual[0], 0.);
                 assert!(actual.iter().chain(&expected).all(|v| v.is_finite()));
                 actual
                     .iter()
@@ -196,16 +198,19 @@ fn affine_drive_trajectory_matches_direct_convolution() {
             let mut actual = vec![0.0; steps + 1];
             solver.solve_scalar(&drive, &mut actual);
             worst = worst.max(check(&actual));
-            // solve resets the oscillator state on every RHS call.
+            // Dirty output separates a genuine reset from a skipped write.
+            actual.fill(f64::NAN);
             solver.solve_scalar(&drive, &mut actual);
             worst = worst.max(check(&actual));
             #[cfg(target_arch = "x86_64")]
             if is_x86_feature_detected!("avx2") {
+                actual.fill(f64::NAN);
                 unsafe { solver.solve_avx2(&drive, &mut actual) };
                 worst = worst.max(check(&actual));
             }
             #[cfg(target_arch = "aarch64")]
             if std::arch::is_aarch64_feature_detected!("neon") {
+                actual.fill(f64::NAN);
                 unsafe { solver.solve_neon(&drive, &mut actual) };
                 worst = worst.max(check(&actual));
             }
@@ -229,8 +234,12 @@ fn constant_drive_matches_undamped_closed_form() {
             let mut solver = TimeDomainRamanSolver::new(vec![osc], dt);
             let mut actual = vec![0.0; steps + 1];
             solver.solve_scalar(&vec![1.0; steps + 1], &mut actual);
-            let expected = 2.0 * osc.coupling / osc.omega * (0.5 * osc.omega * end).sin().powi(2);
-            worst = worst.max(relative(actual[steps], expected));
+            assert_eq!(actual[0], 0.);
+            for (i, &value) in actual.iter().enumerate().skip(1) {
+                let t = dt * i as f64;
+                let expected = 2.0 * osc.coupling / osc.omega * (0.5 * osc.omega * t).sin().powi(2);
+                worst = worst.max(relative(value, expected));
+            }
         }
     }
     println!("Raman constant trajectory worst relative error: {worst:e}");

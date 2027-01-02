@@ -14,7 +14,20 @@ function json_string(value::AbstractString)
     "\"" * replace(value, "\\" => "\\\\", "\"" => "\\\"") * "\""
 end
 
-function run_one(
+# Keep feature switches outside the measured region. The Julia worker
+# must build its own ionisation table even in a native-enabled shell.
+function run_one(id, size, backend, measurement, output; kwargs...)
+    flag = backend == "rust" ? "1" : "0"
+    withenv("AMALTHEA_USE_RUST_NATIVE" => flag,
+            "AMALTHEA_USE_RUST_IONISATION" => flag,
+            "AMALTHEA_USE_RUST_RAMAN" => "0",
+            "AMALTHEA_USE_RUST_QDHT" => "0",
+            "AMALTHEA_USE_RUST_DISPERSION" => "0") do
+        measure(id, size, backend, measurement, output; kwargs...)
+    end
+end
+
+function measure(
     fixture_id::AbstractString,
     size_text::AbstractString,
     backend_text::AbstractString,

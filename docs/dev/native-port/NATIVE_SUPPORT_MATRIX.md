@@ -36,7 +36,7 @@ legacy noise buffer fields remain only for native layout/ABI compatibility.
 | Kerr | ✅ | ✅ |
 | Plasma (PPT) | ✅ | — (no valid Julia/public EnvGrid path; the low-level native guard accepts a shape whose Julia `PlasmaScalar!` oracle throws on complex fields, found by the performance-audit gate 2026-08-12) |
 | Plasma (ADK) | ✅ | — (same EnvGrid oracle/API limitation as PPT) |
-| Raman (SDO, `CombinedRamanResponse`, any `thg`) | ✅ | ✅ (`RamanPolarEnv`) |
+| Raman (SDO, `CombinedRamanResponse`, any `thg`) | ✅ | ✅ (`RamanPolarEnv`, sampled FFT for `prop_gnlse` and a single gas vibration, ADE for gas oscillator banks) |
 | Raman (`:SiO2` intermediate-broadening) | — (Julia has no field-resolved `:SiO2` path) | ✅ (`prop_gnlse` only) |
 | Input shot noise | ✅ | ✅ |
 | Gas mixtures | ⚠️ Kerr-only (plasma/Raman mixtures ❌) | ⚠️ Kerr-only |
@@ -126,8 +126,9 @@ see the Modal table below).
   RealGrid-only PPT/thresholded-ADK plasma. It also supports mode-averaged
   EnvGrid intermediate-broadening `:SiO2` Raman through resident r2c/c2r
   convolution when explicitly forced with `AMALTHEA_NATIVE_GPU=on`.
-  EnvGrid plasma is explicitly CPU-only because the CUDA EnvGrid RHS does not
-  implement it. Plans 08 and 09 add explicit-`on` CUDA slices for radial
+  A single envelope vibration uses [sampled convolution](GPU.md#102-envgrid-envelope-raman).
+  Complex-envelope plasma remains [unsupported](PLANS.md#complex-envelope-fields).
+  Plans 08 and 09 add explicit-`on` CUDA slices for radial
   RealGrid and EnvGrid scalar Kerr with resident QDHT/per-column FFT state;
   Plans 10–11 add one PPT or thresholded ADK plasma response to the radial
   RealGrid slice with independent segmented scans per radial column. Plan 12

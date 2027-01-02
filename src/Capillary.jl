@@ -194,7 +194,8 @@ function neff_wg(m::MarcatiliMode{Ta, Tco, Tcl, Val{true}}, ω; z=0) where {Ta, 
         k = ω/c
         return (m.unm/(k*a))^2*(1 - im*vn/(k*a))^2
     elseif m.model == :reduced
-        return c^2*m.unm^2/(2*ω^2*a^2) + im*(c^3*m.unm^2)/(a^3*ω^3)*vn
+        # This term is subtracted from the core index in both batch paths.
+        return c^2*m.unm^2/(2*ω^2*a^2) - im*(c^3*m.unm^2)/(a^3*ω^3)*vn
     else
         error("model must be :full or :reduced")
     end
@@ -383,6 +384,33 @@ struct GradedCoreIndex{Γ, D, P, S}
 end
 (g::GradedCoreIndex)(ω; z) = sqrt(1 + g.γ(wlfreq(ω)*1e6)*g.densf(z))
 
+# The vacuum contribution to β is linear in ω. Differencing it along with
+# a near-vacuum index forces an overly wide stencil across cladding features.
+# Evaluate β - ω/c without subtracting nearly equal indices (PLANS §67).
+function Modes.dispersion_func(m::MarcatiliMode{<:Number, <:GradedCoreIndex}, order; z=0.0)
+    order == 2 || return invoke(Modes.dispersion_func, Tuple{AbstractMode, Any}, m, order; z)
+    ρ = m.coren.densf(z)
+    function excess(ω)
+        χ = m.coren.γ(wlfreq(ω)*1e6) * ρ
+        wg = neff_wg(m, ω; z)
+        if m.model === :full
+            δ = χ - wg
+            n = sqrt(complex(1 + δ))
+            Δn = real(n) < 1e-3 ? 1e-3 - 1 : real(δ / (1 + n))
+        else
+            Δn = real(χ/2 - wg)
+        end
+        return (ω/c) * Δn
+    end
+    function β2(ω)
+        h = 1e-4 * ω
+        v = excess(ω)
+        d1 = (excess(ω+h) - v) + (excess(ω-h) - v)
+        d2 = (excess(ω+2h) - v) + (excess(ω-2h) - v)
+        return (16d1 - d2) / (12h^2)
+    end
+end
+
 """
     gradient(gas, L, p0, p1; T=roomtemp)
 
@@ -560,7 +588,7 @@ end
 
 # Collection of modes with fixed core radius
 FixedCoreCollection = Union{
-    Tuple{Vararg{MarcatiliMode{<:Number, Tco, Tcl, LT}} where {Tco, Tcl, LT}},
+    Tuple{Vararg{MarcatiliMode{<:Number}}},
     AbstractArray{MarcatiliMode{<:Number, Tco, Tcl, LT} where {Tco, Tcl, LT}}
     }
 
@@ -619,17 +647,11 @@ end
 # radius), so β1(z) collapses to a closed form in the *single* scalar
 # `dens(z)`, needing only 4 z-independent constants computed once here:
 # `γ0=γ(λ(ω0))`, `dγ0=dγ/dω|_{ω0}`, `nwg0=nwg(ω0)`, `dnwg0=dnwg/dω|_{ω0}`.
-# These are computed to near-BigFloat precision (`Maths.derivative` fed a
-# `BigFloat` argument — the same adaptive-FD algorithm Julia already uses
-# for `dispersion`, just with the rounding floor pushed far below `Float64`
-# epsilon by the wider input type), not hand-derived symbolically: `γ`/
-# `cladn` are opaque per-gas/per-glass closures (arbitrary Sellmeier terms,
-# or user-registered materials), so a hand-derived chain rule would need to
-# special-case every material, whereas BigFloat promotion differentiates
-# *whatever* closure is passed in, generically and exactly. See
-# `docs/dev/native-port/BETA1_ANALYTIC.md` for the derivation, the adaptive-FD
-# noise floor this replaces, and verification against both Julia's own
-# `dispersion` and an independent BigFloat cross-check.
+# `Maths.derivative` uses adaptive finite differences with a BigFloat
+# argument so we can handle different material fits with one calculation.
+# Gas and cladding callbacks must preserve the small displacements of that
+# argument throughout evaluation, including in spline work arrays. See
+# `docs/dev/native-port/BETA1_ANALYTIC.md` for the derivation and checks.
 """
     ZDepLinopMarcatili{F, DF}
 
@@ -663,7 +685,25 @@ struct ZDepLinopMarcatili{F, DF}
     dnwg0_re::Float64
     dnwg0_im::Float64
 end
-(w::ZDepLinopMarcatili)(out, z) = w.linop!(out, z)
+
+# Differentiate the material and waveguide terms before forming β. A
+# Float64 finite difference of ω*neff/c loses enough precision to change
+# the carrier phase over a single pressure-gradient step.
+function _gradient_beta1(w::ZDepLinopMarcatili, z)
+    ρ = w.densf(z)
+    nwg = complex(w.nwg0_re, w.nwg0_im)
+    dnwg = complex(w.dnwg0_re, w.dnwg0_im)
+    if w.model === :full
+        n = sqrt(1 + w.γ0 * ρ - nwg)
+        dn = (w.dγ0 * ρ - dnwg) / (2n)
+    else
+        n = 1 + w.γ0 * ρ / 2 - nwg
+        dn = w.dγ0 * ρ / 2 - dnwg
+    end
+    return (real(n) + w.ω0 * real(dn)) / c
+end
+
+(w::ZDepLinopMarcatili)(out, z) = w.linop!(out, z, _gradient_beta1(w, z))
 
 """
     make_linop(grid::Grid.RealGrid, mode::MarcatiliMode{<:Number,<:GradedCoreIndex,...}, λ0)
@@ -676,10 +716,9 @@ Union{TwoPointGradient, MultiPointGradient}`), additionally wraps `linop!` in
 [`ZDepLinopMarcatili`](@ref) carrying the extra metadata the native-Rust
 resident path needs (docs/dev/BACKLOG.md Phase F items 3 and the original Phase 7);
 for any other `pfun` (e.g. a user-supplied custom profile), returns the
-plain `linop!`/`βfun!` unwrapped, so `RustNativeStepper`'s native path is
-simply not attempted. Behaviourally identical to the generic method for
-every existing caller either way (the wrapper is directly callable as
-`linop!(out,z)`) — only `RustNativeStepper` inspects the wrapper type.
+plain `linop!`/`βfun!` unwrapped. The wrapper evaluates the frame velocity
+using the chain rule with precomputed derivatives on both Julia and Rust.
+Custom profiles retain the general dispersion calculation.
 """
 function make_linop(grid::Grid.RealGrid,
                      mode::MarcatiliMode{<:Number, <:GradedCoreIndex, Tcl, LT} where {Tcl, LT},
@@ -688,9 +727,8 @@ function make_linop(grid::Grid.RealGrid,
     neff, β = neff_β_grid(grid, mode, λ0)
     ω0 = wlfreq(λ0)
     linop! = let neff=neff, ω=grid.ω, mode=mode, ω0=ω0
-        function linop!(out, z)
+        function linop!(out, z, β1=dispersion(mode, 1, ω0; z)::Float64)
             fill!(out, 0.0)
-            β1 = dispersion(mode, 1, ω0, z=z)::Float64
             for iω in sidcs
                 nc = conj_clamp(neff(iω; z=z), ω[iω])
                 out[iω] = -im*(ω[iω]/c*nc - ω[iω]*β1)

@@ -3,24 +3,20 @@ use crate::cuda::{
     CUFFT_D2Z, CUFFT_FORWARD, CUFFT_INVERSE, CUFFT_Z2D, CUFFT_Z2Z, CUdeviceptr, GpuBuffer,
     cufftHandle, get_cufft_api, get_driver_api, get_gpu_context,
 };
-use crate::native::{NativeBackend, NativeStepResult};
+use crate::native::{NativeBackend, NativeStepResult, padded_raman_samples};
 use crate::raman::PrecomputedStepCoeffs;
 use libc::size_t;
 use num_complex::Complex;
 use std::ffi::{CStr, c_char, c_double, c_int, c_uint, c_void};
-#[cfg(test)]
-use std::sync::Mutex;
-#[cfg(test)]
-use std::sync::atomic::{AtomicU8, Ordering};
 
 include!(concat!(env!("OUT_DIR"), "/cuda_raman_limits.rs"));
 
 #[cfg(test)]
-static MODE_AVG_SETUP_FAIL_POINT: AtomicU8 = AtomicU8::new(0);
-#[cfg(test)]
-static MODE_AVG_SETUP_TEST_LOCK: Mutex<()> = Mutex::new(());
-#[cfg(test)]
-static RAMAN_FFT_SETUP_FAIL_POINT: AtomicU8 = AtomicU8::new(0);
+thread_local! {
+    static MODE_AVG_SETUP_FAIL_POINT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    static RAMAN_FFT_SETUP_FAIL_POINT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    static FREE_C2C_DESTROYED: std::cell::Cell<Option<(cufftHandle, c_int)>> = const { std::cell::Cell::new(None) };
+}
 
 const MODE_AVG_FAIL_ALLOC: u8 = 1;
 const MODE_AVG_FAIL_COPY: u8 = 2;
@@ -35,7 +31,8 @@ const RAMAN_FFT_FAIL_SECOND_PLAN: u8 = 3;
 #[inline]
 fn mode_avg_setup_failpoint(point: u8) -> Result<(), String> {
     #[cfg(test)]
-    if MODE_AVG_SETUP_FAIL_POINT.load(Ordering::SeqCst) == point {
+    if MODE_AVG_SETUP_FAIL_POINT.get() == point {
+        MODE_AVG_SETUP_FAIL_POINT.set(0);
         return Err(format!(
             "injected mode-averaged setup failure at point {point}"
         ));
@@ -47,7 +44,8 @@ fn mode_avg_setup_failpoint(point: u8) -> Result<(), String> {
 #[inline]
 fn raman_fft_setup_failpoint(point: u8) -> Result<(), String> {
     #[cfg(test)]
-    if RAMAN_FFT_SETUP_FAIL_POINT.load(Ordering::SeqCst) == point {
+    if RAMAN_FFT_SETUP_FAIL_POINT.get() == point {
+        RAMAN_FFT_SETUP_FAIL_POINT.set(0);
         return Err(format!("injected Raman FFT setup failure at point {point}"));
     }
     let _ = point;
@@ -484,7 +482,7 @@ pub struct CudaNativeSim {
     pub raman_hilbert_b_d: GpuBuffer,
     pub raman_hilbert_fft: cufftHandle,
 
-    // Resident EnvGrid intermediate-broadening (`:SiO2`) Raman convolution.
+    // Resident EnvGrid convolution for silica and sampled Raman responses.
     // `raman_fft_e2_d` has length 2*n_time_over and is real; both complex
     // spectra have length n_time_over+1. The response spectrum is prepared
     // once at setup and multiplied with each padded intensity spectrum in the
@@ -1954,12 +1952,9 @@ impl CudaNativeSim {
         let n_over = n_time
             .checked_mul(2)
             .ok_or_else(|| "EnvGrid Raman FFT length overflow".to_string())?;
-        let n_spec_over = n_over
-            .checked_div(2)
-            .and_then(|n| n.checked_add(1))
-            .ok_or_else(|| "EnvGrid Raman FFT spectral length overflow".to_string())?;
-        let n_over_i32 = i32::try_from(n_over)
-            .map_err(|_| "EnvGrid Raman FFT length exceeds cuFFT i32 range".to_string())?;
+        if n_over > i32::MAX as usize {
+            return Err("EnvGrid Raman FFT length exceeds cuFFT i32 range".to_string());
+        }
         let mut h = vec![0.0f64; n_over];
         for (idx, value) in h[..n_time].iter_mut().enumerate() {
             let t = idx as f64 * dt;
@@ -1975,7 +1970,21 @@ impl CudaNativeSim {
             }
             *value = scale * response;
         }
+        self.stage_raman_convolution(&h, dt, density)
+    }
 
+    // Both input models supply a zero-padded, real response. Publish the
+    // new plans only after the spectrum has been transformed and scaled.
+    fn stage_raman_convolution(
+        &self,
+        h: &[f64],
+        dt: f64,
+        density: f64,
+    ) -> Result<RamanFftSetup, String> {
+        let n_over = h.len();
+        let n_spec_over = n_over / 2 + 1;
+        let n_over_i32 = i32::try_from(n_over)
+            .map_err(|_| "EnvGrid Raman FFT length exceeds cuFFT i32 range".to_string())?;
         raman_fft_setup_failpoint(RAMAN_FFT_FAIL_ALLOC)?;
         let e2_d = GpuBuffer::alloc(checked_bytes(n_over, std::mem::size_of::<f64>())?)?;
         let ew_d = GpuBuffer::alloc(checked_bytes(
@@ -2015,7 +2024,7 @@ impl CudaNativeSim {
             fft_c2r,
         };
         raman_fft_setup_failpoint(RAMAN_FFT_FAIL_COPY)?;
-        h_d.copy_to_device(&h)?;
+        h_d.copy_to_device(h)?;
         let rc = unsafe {
             (cufft.cufftExecD2Z)(
                 staged.fft_r2c,
@@ -2053,7 +2062,14 @@ impl CudaNativeSim {
         Ok(staged)
     }
 
-    fn commit_raman_fft_setup(&mut self, mut staged: RamanFftSetup) {
+    fn commit_raman_fft_setup(&mut self, setup: Result<RamanFftSetup, String>) -> i32 {
+        let mut staged = match setup {
+            Ok(staged) => staged,
+            Err(error) => {
+                eprintln!("Amalthea GPU error: EnvGrid Raman FFT setup failed: {error}");
+                return -1;
+            }
+        };
         let cufft = get_cufft_api().ok();
         let old_hilbert = std::mem::replace(&mut self.raman_hilbert_fft, 0);
         let old_r2c = std::mem::replace(
@@ -2083,6 +2099,7 @@ impl CudaNativeSim {
                 }
             }
         }
+        0
     }
 }
 
@@ -2297,6 +2314,54 @@ impl CudaNativeSim {
         }
     }
 
+    /// All three geometries must reject strict failures before their scans
+    /// can integrate the kernel's negative error sentinel. The caller owns
+    /// the device field and has configured the rate buffer for `count` values.
+    unsafe fn launch_ppt_rates(
+        &mut self,
+        mut field: CUdeviceptr,
+        mut count: c_int,
+        label: &str,
+    ) -> Result<(), String> {
+        let ctx = get_gpu_context().ok_or_else(|| "GPU context not initialized".to_string())?;
+        let driver = get_driver_api()?;
+        let mut error_d = GpuBuffer::alloc(size_of::<c_int>())?;
+        error_d.copy_to_device(&[0i32])?;
+        let mut num_segments = self.plasma_num_segments as c_int;
+        let mut args: [*mut c_void; 9] = [
+            &mut field as *mut _ as *mut _,
+            &mut self.plas_rate_d.dptr as *mut _ as *mut _,
+            &mut self.plasma_segments_d.dptr as *mut _ as *mut _,
+            &mut self.plasma_e_min as *mut _ as *mut _,
+            &mut self.plasma_e_max as *mut _ as *mut _,
+            &mut num_segments as *mut _ as *mut _,
+            &mut count as *mut _ as *mut _,
+            &mut error_d.dptr as *mut _ as *mut _,
+            &mut self.plasma_strict as *mut _ as *mut _,
+        ];
+        unsafe {
+            launch_checked(
+                driver,
+                ctx.ppt_fn,
+                (count as u32).div_ceil(256),
+                256,
+                0,
+                &mut args,
+                label,
+            )?;
+        }
+        if self.plasma_strict != 0 {
+            let mut error = [0i32];
+            error_d.copy_to_host(&mut error)?;
+            if error[0] != 0 {
+                return Err(format!(
+                    "{label}: nonfinite field or PPT upper bound exceeded"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Apply the PPT or thresholded-ADK fraction/current/polarization pipeline
     /// to independent contiguous RealGrid series. `field_dptr` and `pto_dptr`
     /// may belong to mode-averaged, radial, or free-space storage; only the
@@ -2339,33 +2404,7 @@ impl CudaNativeSim {
 
             match self.plasma_rate_kind {
                 PlasmaRateKind::Ppt => {
-                    let mut err_code_d = GpuBuffer::alloc(4)?;
-                    let zero = [0i32];
-                    err_code_d.copy_to_device(&zero)?;
-                    let mut num_segments_val = self.plasma_num_segments as c_int;
-                    let mut strict_val = self.plasma_strict;
-                    let mut e_min = self.plasma_e_min;
-                    let mut e_max = self.plasma_e_max;
-                    let mut rate_args: [*mut libc::c_void; 9] = [
-                        &mut field_ptr as *mut _ as *mut _,
-                        &mut self.plas_rate_d.dptr as *mut _ as *mut _,
-                        &mut self.plasma_segments_d.dptr as *mut _ as *mut _,
-                        &mut e_min as *mut _ as *mut _,
-                        &mut e_max as *mut _ as *mut _,
-                        &mut num_segments_val as *mut _ as *mut _,
-                        &mut total_time_i as *mut _ as *mut _,
-                        &mut err_code_d.dptr as *mut _ as *mut _,
-                        &mut strict_val as *mut _ as *mut _,
-                    ];
-                    launch_checked(
-                        driver,
-                        ctx.ppt_fn,
-                        grid_size,
-                        block_size,
-                        0,
-                        &mut rate_args,
-                        &format!("{label}:rate_ppt"),
-                    )?;
+                    self.launch_ppt_rates(field_ptr, total_time_i, &format!("{label}:rate_ppt"))?;
                 }
                 PlasmaRateKind::Adk => {
                     let mut occupancy = self.plasma_adk_occupancy;
@@ -2664,31 +2703,9 @@ impl CudaNativeSim {
                 }
                 match self.plasma_rate_kind {
                     PlasmaRateKind::Ppt => {
-                        let mut err_code_d = GpuBuffer::alloc(4)?;
-                        let zero = [0i32];
-                        err_code_d.copy_to_device(&zero)?;
-                        let mut num_segments_val = self.plasma_num_segments as c_int;
-                        let mut strict_val = self.plasma_strict;
-                        let mut e_min = self.plasma_e_min;
-                        let mut e_max = self.plasma_e_max;
-                        let mut rate_args: [*mut libc::c_void; 9] = [
-                            &mut self.radial_qdht_d.dptr as *mut _ as *mut _,
-                            &mut self.plas_rate_d.dptr as *mut _ as *mut _,
-                            &mut self.plasma_segments_d.dptr as *mut _ as *mut _,
-                            &mut e_min as *mut _ as *mut _,
-                            &mut e_max as *mut _ as *mut _,
-                            &mut num_segments_val as *mut _ as *mut _,
-                            &mut total_time_i as *mut _ as *mut _,
-                            &mut err_code_d.dptr as *mut _ as *mut _,
-                            &mut strict_val as *mut _ as *mut _,
-                        ];
-                        launch_checked(
-                            driver,
-                            ctx.ppt_fn,
-                            grid_time,
-                            block_size,
-                            0,
-                            &mut rate_args,
+                        self.launch_ppt_rates(
+                            self.radial_qdht_d.dptr,
+                            total_time_i,
                             "plasma_radial_rate_ppt",
                         )?;
                     }
@@ -3937,33 +3954,7 @@ impl CudaNativeSim {
             if self.has_plasma {
                 match self.plasma_rate_kind {
                     PlasmaRateKind::Ppt => {
-                        let mut err_code_d = GpuBuffer::alloc(4)?;
-                        let zero = [0i32];
-                        err_code_d.copy_to_device(&zero)?;
-                        let mut num_segments_val = self.plasma_num_segments as c_int;
-                        let mut strict_val = self.plasma_strict;
-                        let mut e_min = self.plasma_e_min;
-                        let mut e_max = self.plasma_e_max;
-                        let mut rate_args: [*mut libc::c_void; 9] = [
-                            &mut self.eto_d.dptr as *mut _ as *mut _,
-                            &mut self.plas_rate_d.dptr as *mut _ as *mut _,
-                            &mut self.plasma_segments_d.dptr as *mut _ as *mut _,
-                            &mut e_min as *mut _ as *mut _,
-                            &mut e_max as *mut _ as *mut _,
-                            &mut num_segments_val as *mut _ as *mut _,
-                            &mut n_time_over_i as *mut _ as *mut _,
-                            &mut err_code_d.dptr as *mut _ as *mut _,
-                            &mut strict_val as *mut _ as *mut _,
-                        ];
-                        launch_checked(
-                            driver,
-                            ctx.ppt_fn,
-                            grid_size_t,
-                            block_size,
-                            0,
-                            &mut rate_args,
-                            "plasma_rate_ppt",
-                        )?;
+                        self.launch_ppt_rates(self.eto_d.dptr, n_time_over_i, "plasma_rate_ppt")?;
                     }
                     PlasmaRateKind::Adk => {
                         let mut occupancy = self.plasma_adk_occupancy;
@@ -5942,6 +5933,24 @@ impl NativeBackend for CudaNativeSim {
         self.has_raman = true;
         0
     }
+    fn set_raman_fft_samples(&mut self, samples: &[f64], dt: f64, density: f64) -> i32 {
+        if self.is_real
+            || self.is_modal
+            || self.is_radial
+            || self.is_free
+            || self.has_raman
+            || self.has_raman_fft
+            || self.fft_c2c == 0
+        {
+            return -2;
+        }
+        let Some(h) = padded_raman_samples(samples, self.n_time_over, dt, density) else {
+            return -2;
+        };
+        let staged = self.stage_raman_convolution(&h, dt, density);
+        self.commit_raman_fft_setup(staged)
+    }
+
     unsafe fn set_raman_fft_params(
         &mut self,
         omega: *const c_double,
@@ -5965,20 +5974,12 @@ impl NativeBackend for CudaNativeSim {
         {
             return -1;
         }
-        match unsafe {
+        let staged = unsafe {
             self.stage_raman_fft_setup(
                 omega, amp, gauss_w, lorentz_w, n_osc, scale, dt, n_time, density,
             )
-        } {
-            Ok(staged) => {
-                self.commit_raman_fft_setup(staged);
-                0
-            }
-            Err(error) => {
-                eprintln!("Amalthea GPU error: EnvGrid Raman FFT setup failed: {error}");
-                -1
-            }
-        }
+        };
+        self.commit_raman_fft_setup(staged)
     }
 
     unsafe fn set_modal_params(
@@ -6546,7 +6547,9 @@ impl Drop for CudaNativeSim {
             }
             if self.free_fft_c2c != 0 {
                 unsafe {
-                    (cufft.cufftDestroy)(self.free_fft_c2c);
+                    let _status = (cufft.cufftDestroy)(self.free_fft_c2c);
+                    #[cfg(test)]
+                    FREE_C2C_DESTROYED.set(Some((self.free_fft_c2c, _status)));
                 }
             }
             if self.modal_fft_r2c != 0 {
@@ -6632,15 +6635,86 @@ mod tests {
     }
 
     fn cuda_or_skip(test_name: &str) -> bool {
-        if let Err(e) = crate::cuda::init_gpu_context() {
-            assert!(
-                !crate::cuda::tests_require_cuda(),
-                "{test_name}: CUDA is required but unavailable: {e}"
-            );
-            eprintln!("Skipping {test_name}: {e}");
-            return false;
+        crate::cuda::test_gpu_context(test_name).is_some()
+    }
+
+    #[test]
+    fn hilbert_mask_preserves_even_and_odd_edges_in_each_column() {
+        let Some(ctx) = crate::cuda::test_gpu_context("CUDA Raman Hilbert mask") else {
+            return;
+        };
+        let driver = get_driver_api().unwrap();
+        for n in [8usize, 9] {
+            // Exact spectra of the cosine inputs in the portable test.
+            // The two conjugate contributions coincide for DC and Nyquist.
+            let bins = [4, 3, 0];
+            let mut spectrum = vec![Complex::<f64>::default(); n * bins.len()];
+            let mut expected = spectrum.clone();
+            for (column, k) in bins.iter().copied().enumerate() {
+                spectrum[column * n + k].re += n as f64 / 2.0;
+                spectrum[column * n + (n - k) % n].re += n as f64 / 2.0;
+                expected[column * n + k].re = n as f64;
+            }
+            let mut buffer = GpuBuffer::alloc(std::mem::size_of_val(&spectrum[..])).unwrap();
+            buffer.copy_to_device(&spectrum).unwrap();
+            let mut samples = n as c_int;
+            let mut columns = bins.len() as c_int;
+            let mut args = [
+                (&raw mut buffer.dptr).cast(),
+                (&raw mut samples).cast(),
+                (&raw mut columns).cast(),
+            ];
+            unsafe {
+                launch_checked(
+                    driver,
+                    ctx.raman_hilbert_filter_fn,
+                    1,
+                    32,
+                    0,
+                    &mut args,
+                    "test_raman_hilbert_filter",
+                )
+                .unwrap();
+            }
+            buffer.copy_to_host(&mut spectrum).unwrap();
+            assert_eq!(spectrum, expected);
         }
-        true
+    }
+
+    #[test]
+    fn resident_ppt_checks_strict_errors_before_scan_and_recovers() {
+        if !cuda_or_skip("resident PPT rates") {
+            return;
+        }
+        let linop = [Complex::new(0.0, 0.0)];
+        let mut sim = CudaNativeSim::new(1, &linop).unwrap();
+        sim.n_time = 4;
+        sim.n_time_over = 4;
+        let fields = GpuBuffer::alloc(4 * size_of::<f64>()).unwrap();
+        for strict in [false, true] {
+            let ppt = crate::ionization::PptIonizationRate::new(1., 3., 8, f64::exp).strict(strict);
+            unsafe {
+                assert_eq!(sim.set_plasma_params(&ppt, 1., 1., 0., 0.1, 1.), 0);
+            }
+            for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 3.1] {
+                fields.copy_to_device(&[0., 1., invalid, -2.]).unwrap();
+                let result = unsafe { sim.launch_ppt_rates(fields.dptr, 4, "test") };
+                if strict {
+                    assert!(result.unwrap_err().contains("PPT upper bound"));
+                } else {
+                    result.unwrap();
+                    let mut rates = [0.0; 4];
+                    sim.plas_rate_d.copy_to_host(&mut rates).unwrap();
+                    assert!((rates[2] / ppt.rate(3.).unwrap() - 1.).abs() < 1e-12);
+                }
+            }
+            fields.copy_to_device(&[0.0_f64, 1., 3., -2.]).unwrap();
+            unsafe { sim.launch_ppt_rates(fields.dptr, 4, "retry").unwrap() };
+            let mut rates = [0.0; 4];
+            sim.plas_rate_d.copy_to_host(&mut rates).unwrap();
+            assert_eq!(rates[0], 0.);
+            assert!((rates[3] / ppt.rate(2.).unwrap() - 1.).abs() < 1e-12);
+        }
     }
 
     #[test]
@@ -6651,7 +6725,12 @@ mod tests {
 
         // Three independent series and 513 samples catch missing series
         // boundaries, missing block offsets, and partial-final-block errors.
-        let n = 513usize;
+        for n in [255usize, 256, 257, 513] {
+            compare_plasma_scan(n);
+        }
+    }
+
+    fn compare_plasma_scan(n: usize) {
         let n_series = 3usize;
         let dt = 0.125;
         let linop = [Complex::new(0.0, 0.0)];
@@ -6674,7 +6753,12 @@ mod tests {
         let input_d = GpuBuffer::alloc(n_series * n * 8).unwrap();
         let output_d = GpuBuffer::alloc(n_series * n * 8).unwrap();
         input_d.copy_to_device(&input).unwrap();
-
+        output_d
+            .copy_to_device(&vec![f64::NAN; n_series * n])
+            .unwrap();
+        sim.plas_scan_sums_d
+            .copy_to_device(&vec![f64::NAN; n.div_ceil(256) * n_series])
+            .unwrap();
         unsafe {
             sim.plasma_scan_series(input_d.dptr, output_d.dptr, n_series, "test_plasma_scan")
                 .unwrap();
@@ -6702,12 +6786,26 @@ mod tests {
                     + 0.5 * (input[series * n + i - 1] + input[series * n + i]) * dt;
             }
         }
-        let max_abs = got
-            .iter()
-            .zip(&expected)
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0f64, f64::max);
-        assert!(max_abs < 1e-12, "max_abs={max_abs:e}");
+        for (i, (actual, reference)) in got.iter().zip(&expected).enumerate() {
+            assert!(
+                (actual - reference).abs() < 1e-12,
+                "length {n}, sample {i}: {actual} vs {reference}"
+            );
+        }
+        for series in 0..n_series {
+            let mut prior = 0.;
+            for block in 0..n_blocks {
+                let last = expected[series * n + ((block + 1) * 256).min(n) - 1];
+                let total = block_sums[series * n_blocks + block];
+                assert!(
+                    (total - (last - prior)).abs() < 1e-12,
+                    "length {n}, series {series}, block {block}"
+                );
+                prior = last;
+            }
+        }
+        assert!(expected[n - 1] > 1.);
+        assert!(got[2 * n..].iter().all(|&v| v == 0.));
         assert_eq!(got[n], 0.0, "series 1 must start with a fresh prefix");
         assert_eq!(got[2 * n], 0.0, "series 2 must not inherit series 1");
     }
@@ -6767,7 +6865,8 @@ mod tests {
                 averaged_at_peak = got[10];
             }
         }
-        assert_ne!(averaged_at_peak, unaveraged_at_peak);
+        assert!(unaveraged_at_peak > 1e-6);
+        assert!((averaged_at_peak / unaveraged_at_peak - 1.7 * 1.75_f64.sqrt()).abs() < 1e-13);
     }
 
     #[test]
@@ -6776,41 +6875,36 @@ mod tests {
             return;
         }
 
-        let n = 4usize;
-        let linop = vec![Complex::new(0.0, 0.0); n];
-        let mut sim = CudaNativeSim::new(n, &linop).expect("CudaNativeSim::new");
-        let input: Vec<Complex<f64>> = (0..n)
+        let n = 4;
+        let mut sim = CudaNativeSim::new(n, &[Complex::new(0., 0.); 4]).unwrap();
+        // Allocate the extra slot even for the deliberately oversized requests.
+        let initial = [Complex::new(3., 4.); 4];
+        let input: Vec<Complex<f64>> = (0..=n)
             .map(|i| Complex::new(i as f64, -(i as f64)))
             .collect();
-        let mut output = vec![Complex::new(0.0, 0.0); n];
-
+        let sentinel = Complex::new(-99., 21.);
+        let mut output = [sentinel; 5];
         unsafe {
-            assert_eq!(sim.set_field(std::ptr::null(), n), -1);
-            assert_eq!(sim.set_field(input.as_ptr() as *const c_double, n + 1), -1);
-            assert_eq!(sim.resync_field(std::ptr::null(), n), -1);
-            assert_eq!(
-                sim.resync_field(input.as_ptr() as *const c_double, n + 1),
-                -1
-            );
-            assert_eq!(sim.get_field(std::ptr::null_mut(), n), -1);
-            assert_eq!(
-                sim.get_field(output.as_mut_ptr() as *mut c_double, n + 1),
-                -1
-            );
-            assert_eq!(sim.get_ks_stage(0, std::ptr::null_mut(), n), -1);
-            assert_eq!(
-                sim.get_ks_stage(7, output.as_mut_ptr() as *mut c_double, n),
-                -1
-            );
-            assert_eq!(
-                sim.get_ks_stage(0, output.as_mut_ptr() as *mut c_double, n + 1),
-                -1
-            );
-
-            assert_eq!(sim.resync_field(input.as_ptr() as *const c_double, n), 0);
-            assert_eq!(sim.get_field(output.as_mut_ptr() as *mut c_double, n), 0);
+            assert_eq!(sim.set_field(initial.as_ptr().cast(), n), 0);
+            let src = input.as_ptr().cast();
+            let dst = output.as_mut_ptr().cast();
+            for (ptr, len) in [(std::ptr::null(), n), (src, n - 1), (src, n + 1)] {
+                assert_eq!(sim.set_field(ptr, len), -1);
+                assert_eq!(sim.resync_field(ptr, len), -1);
+            }
+            for (ptr, len) in [(std::ptr::null_mut(), n), (dst, n - 1), (dst, n + 1)] {
+                assert_eq!(sim.get_field(ptr, len), -1);
+                assert_eq!(sim.get_ks_stage(0, ptr, len), -1);
+            }
+            assert_eq!(sim.get_ks_stage(7, dst, n), -1);
+            assert_eq!(output, [sentinel; 5]);
+            assert_eq!(sim.get_field(output.as_mut_ptr().cast(), n), 0);
+            assert_eq!(output[..n], initial);
+            assert_eq!(sim.resync_field(src, n), 0);
+            assert_eq!(sim.get_field(output.as_mut_ptr().cast(), n), 0);
         }
-        assert_eq!(output, input);
+        assert_eq!(output[..n], input[..n]);
+        assert_eq!(output[n], sentinel);
     }
 
     #[test]
@@ -6819,23 +6913,88 @@ mod tests {
             return;
         }
         let cufft = get_cufft_api().expect("cuFFT API");
-        let mut plan = 0;
-        let rc = unsafe { (cufft.cufftPlan1d)(&mut plan, 8, CUFFT_Z2Z, 1) };
-        assert_eq!(rc, 0, "cufftPlan1d failed with rc={rc}");
-        assert_ne!(plan, 0);
-
-        let linop = [Complex::new(0.0, 0.0)];
-        let mut sim = CudaNativeSim::new(1, &linop).expect("CudaNativeSim::new");
-        sim.free_fft_c2c = plan;
+        let mut sim = CudaNativeSim::new(1, &[Complex::new(0., 0.)]).unwrap();
+        let plan = || {
+            let mut handle = 0;
+            assert_eq!(
+                unsafe { (cufft.cufftPlan1d)(&mut handle, 8, CUFFT_Z2Z, 1) },
+                0
+            );
+            assert_ne!(handle, 0);
+            handle
+        };
+        let control = plan();
+        assert_eq!(unsafe { (cufft.cufftDestroy)(control) }, 0);
+        let owned = plan();
+        sim.free_fft_c2c = owned;
+        FREE_C2C_DESTROYED.set(None);
         drop(sim);
+        assert_eq!(FREE_C2C_DESTROYED.take(), Some((owned, 0)));
+    }
 
-        // A second destroy must report an invalid/already-released plan. If
-        // CudaNativeSim::drop omits free_fft_c2c, this call succeeds instead.
-        let second_destroy = unsafe { (cufft.cufftDestroy)(plan) };
-        assert_ne!(
-            second_destroy, 0,
-            "free_fft_c2c remained live after CudaNativeSim teardown"
+    fn configure_mode(sim: &mut CudaNativeSim, n_time: usize, kerr: f64) -> i32 {
+        let towin = [1.; 8];
+        let ones = [1.; 4];
+        unsafe {
+            sim.set_mode_avg_params(
+                n_time,
+                8,
+                towin.as_ptr(),
+                ones.as_ptr(),
+                [1; 4].as_ptr(),
+                ones.as_ptr(),
+                [0.; 4].as_ptr(),
+                ones.as_ptr(),
+                kerr,
+                1.,
+                1.,
+            )
+        }
+    }
+
+    fn setup_stage(sim: &mut CudaNativeSim, scale: f64) -> [Complex<f64>; 4] {
+        let input = std::array::from_fn::<_, 4, _>(|i| {
+            Complex::new(i as f64 + 1., -0.25 * i as f64) * scale
+        });
+        let mut output = [Complex::new(f64::NAN, 0.); 4];
+        let mut stage = output;
+        unsafe {
+            assert_eq!(sim.set_field(input.as_ptr().cast(), 4), 0);
+            assert_eq!(sim.get_field(output.as_mut_ptr().cast(), 4), 0);
+            assert_eq!(sim.get_ks_stage(0, stage.as_mut_ptr().cast(), 4), 0);
+        }
+        assert_eq!(output, input);
+        assert!(stage.iter().all(|v| v.is_finite()));
+        assert!(
+            stage.iter().any(|v| v.norm() > 1e-8),
+            "inactive stage {stage:?}"
         );
+        stage
+    }
+
+    fn check_replacement(
+        sim: &mut CudaNativeSim,
+        fault: &'static std::thread::LocalKey<std::cell::Cell<u8>>,
+        points: [u8; 3],
+        configure: impl Fn(&mut CudaNativeSim, f64) -> i32,
+    ) {
+        assert_eq!(configure(sim, 1.), 0);
+        let before = setup_stage(sim, 1.);
+        let other = setup_stage(sim, 0.5);
+        assert_ne!(before, other);
+        for point in points {
+            fault.set(point);
+            let rc = configure(sim, 2.);
+            assert_eq!(fault.take(), 0, "setup never reached fault point {point}");
+            assert_eq!(rc, -1);
+            assert_eq!(setup_stage(sim, 1.), before, "point {point}");
+            assert_eq!(setup_stage(sim, 0.5), other, "point {point}");
+        }
+        assert_eq!(configure(sim, 2.), 0);
+        let after = setup_stage(sim, 1.);
+        for (a, b) in after.iter().zip(before) {
+            assert!((a - 2. * b).norm() < 1e-12 * b.norm().max(1.));
+        }
     }
 
     #[test]
@@ -6843,79 +7002,51 @@ mod tests {
         if !cuda_or_skip("CUDA mode-averaged setup transaction test") {
             return;
         }
-        let _serial = MODE_AVG_SETUP_TEST_LOCK.lock().unwrap();
-        let n = 4usize; // RealGrid Nt=6 -> Nt/2+1 spectral bins.
-        let mut sim =
-            CudaNativeSim::new(n, &vec![Complex::new(0.0, 0.0); n]).expect("CudaNativeSim::new");
-        let towin = [1.0; 8];
-        let owin = vec![1.0; n];
-        let sidx = vec![1u8; n];
-        let pre = vec![0.0; n];
-        let beta = vec![1.0; n];
+        let mut sim = CudaNativeSim::new(4, &[Complex::new(0., 0.); 4]).unwrap();
+        check_replacement(
+            &mut sim,
+            &MODE_AVG_SETUP_FAIL_POINT,
+            [
+                MODE_AVG_FAIL_ALLOC,
+                MODE_AVG_FAIL_COPY,
+                MODE_AVG_FAIL_SECOND_PLAN,
+            ],
+            |s, kerr| configure_mode(s, 6, kerr),
+        );
+    }
+
+    #[test]
+    fn sampled_raman_setup_checks_inputs_and_recovers_after_upload_failure() {
+        if !cuda_or_skip("CUDA sampled Raman setup") {
+            return;
+        }
+        let mut sim = CudaNativeSim::new(4, &[Complex::new(0., 0.); 4]).unwrap();
+        let mut samples = [0., 0.3, 0.4, 0.2, 0., -0.1, -0.1, 0.];
+        assert_eq!(sim.set_raman_fft_samples(&samples, 0.1, 1.), -2);
         unsafe {
             assert_eq!(
-                sim.set_mode_avg_params(
-                    6,
-                    8,
-                    towin.as_ptr(),
-                    owin.as_ptr(),
-                    sidx.as_ptr(),
-                    pre.as_ptr(),
-                    pre.as_ptr(),
-                    beta.as_ptr(),
-                    0.0,
-                    1.0,
-                    1.0,
-                ),
+                sim.set_fftw_plans(std::ptr::null(), 4, 8, 0, 0, std::ptr::null()),
                 0
             );
         }
-        let field: Vec<Complex<f64>> = (0..n)
-            .map(|i| Complex::new(i as f64 + 1.0, -0.25 * i as f64))
-            .collect();
-        unsafe {
-            assert_eq!(sim.set_field(field.as_ptr() as *const c_double, n), 0);
-        }
-
-        for point in [
-            MODE_AVG_FAIL_ALLOC,
-            MODE_AVG_FAIL_COPY,
-            MODE_AVG_FAIL_SECOND_PLAN,
-        ] {
-            MODE_AVG_SETUP_FAIL_POINT.store(point, Ordering::SeqCst);
-            let rc = unsafe {
-                sim.set_mode_avg_params(
-                    6,
-                    8,
-                    towin.as_ptr(),
-                    owin.as_ptr(),
-                    sidx.as_ptr(),
-                    pre.as_ptr(),
-                    pre.as_ptr(),
-                    beta.as_ptr(),
-                    0.0,
-                    1.0,
-                    1.0,
-                )
-            };
-            MODE_AVG_SETUP_FAIL_POINT.store(0, Ordering::SeqCst);
-            assert_ne!(rc, 0, "fault point {point} must fail setup");
-
-            // The previous plans/buffers remain live: reseeding the field
-            // recomputes its RHS through the old configuration, then the
-            // resident field round-trips unchanged.
-            unsafe {
-                assert_eq!(sim.set_field(field.as_ptr() as *const c_double, n), 0);
-            }
-            let mut got = vec![Complex::new(0.0, 0.0); n];
-            unsafe {
-                assert_eq!(sim.get_field(got.as_mut_ptr() as *mut c_double, n), 0);
-            }
-            assert_eq!(
-                got, field,
-                "fault point {point} damaged active field/config"
-            );
-        }
+        assert_eq!(configure_mode(&mut sim, 4, 1.), 0);
+        let before = setup_stage(&mut sim, 1.);
+        assert_eq!(sim.set_raman_fft_samples(&samples[..7], 0.1, 1.), -2);
+        assert_eq!(sim.set_raman_fft_samples(&samples, 0., 1.), -2);
+        assert_eq!(sim.set_raman_fft_samples(&samples, 0.1, -1.), -2);
+        samples[7] = f64::NAN;
+        assert_eq!(sim.set_raman_fft_samples(&samples, 0.1, 1.), -2);
+        samples[7] = 0.;
+        RAMAN_FFT_SETUP_FAIL_POINT.set(RAMAN_FFT_FAIL_COPY);
+        assert_eq!(sim.set_raman_fft_samples(&samples, 0.1, 1.), -1);
+        assert_eq!(RAMAN_FFT_SETUP_FAIL_POINT.take(), 0);
+        assert_eq!(setup_stage(&mut sim, 1.), before);
+        assert_eq!(sim.set_raman_fft_samples(&samples, 0.1, 1.), 0);
+        let after = setup_stage(&mut sim, 1.);
+        assert!(after.iter().zip(before).any(|(a, b)| (a - b).norm() > 1e-8));
+        samples.fill(0.);
+        assert_eq!(sim.set_raman_fft_samples(&samples, 0.1, 1.), -2);
+        assert_eq!(setup_stage(&mut sim, 1.), after);
     }
 
     #[test]
@@ -6923,96 +7054,25 @@ mod tests {
         if !cuda_or_skip("CUDA Raman FFT setup transaction test") {
             return;
         }
-        let _serial = MODE_AVG_SETUP_TEST_LOCK.lock().unwrap();
-        let n = 4usize;
-        let mut sim =
-            CudaNativeSim::new(n, &vec![Complex::new(0.0, 0.0); n]).expect("CudaNativeSim::new");
-        let towin = [1.0; 8];
-        let owin = vec![1.0; n];
-        let sidx = vec![1u8; n];
-        let pre = vec![0.0; n];
-        let beta = vec![1.0; n];
+        let mut sim = CudaNativeSim::new(4, &[Complex::new(0., 0.); 4]).unwrap();
         unsafe {
             assert_eq!(
                 sim.set_fftw_plans(std::ptr::null(), 4, 8, 0, 0, std::ptr::null()),
                 0
             );
-            assert_eq!(
-                sim.set_mode_avg_params(
-                    4,
-                    8,
-                    towin.as_ptr(),
-                    owin.as_ptr(),
-                    sidx.as_ptr(),
-                    pre.as_ptr(),
-                    pre.as_ptr(),
-                    beta.as_ptr(),
-                    0.0,
-                    1.0,
-                    1.0,
-                ),
-                0
-            );
         }
-        let field: Vec<Complex<f64>> = (0..n)
-            .map(|i| Complex::new(i as f64 + 1.0, -0.25 * i as f64))
-            .collect();
-        let omega = [1.0];
-        let amp = [1.0];
-        let gauss = [0.0];
-        let lorentz = [0.0];
-        unsafe {
-            assert_eq!(
-                sim.set_raman_fft_params(
-                    omega.as_ptr(),
-                    amp.as_ptr(),
-                    gauss.as_ptr(),
-                    lorentz.as_ptr(),
-                    1,
-                    1.0,
-                    1e-3,
-                    8,
-                    1.0,
-                ),
-                0
-            );
-            assert_eq!(sim.set_field(field.as_ptr() as *const c_double, n), 0);
-        }
-
-        for point in [
-            RAMAN_FFT_FAIL_ALLOC,
-            RAMAN_FFT_FAIL_COPY,
-            RAMAN_FFT_FAIL_SECOND_PLAN,
-        ] {
-            RAMAN_FFT_SETUP_FAIL_POINT.store(point, Ordering::SeqCst);
-            let rc = unsafe {
-                sim.set_raman_fft_params(
-                    omega.as_ptr(),
-                    amp.as_ptr(),
-                    gauss.as_ptr(),
-                    lorentz.as_ptr(),
-                    1,
-                    1.0,
-                    1e-3,
-                    8,
-                    1.0,
-                )
-            };
-            RAMAN_FFT_SETUP_FAIL_POINT.store(0, Ordering::SeqCst);
-            assert_ne!(rc, 0, "fault point {point} must fail setup");
-
-            // The old response spectrum and scratch buffers remain active.
-            unsafe {
-                assert_eq!(sim.set_field(field.as_ptr() as *const c_double, n), 0);
-            }
-            let mut got = vec![Complex::new(0.0, 0.0); n];
-            unsafe {
-                assert_eq!(sim.get_field(got.as_mut_ptr() as *mut c_double, n), 0);
-            }
-            assert_eq!(
-                got, field,
-                "fault point {point} damaged active Raman configuration"
-            );
-        }
+        // No instantaneous response. A nonzero derivative requires a
+        // working delayed polarization, including both convolution plans.
+        assert_eq!(configure_mode(&mut sim, 4, 0.), 0);
+        check_replacement(
+            &mut sim,
+            &RAMAN_FFT_SETUP_FAIL_POINT,
+            [
+                RAMAN_FFT_FAIL_ALLOC,
+                RAMAN_FFT_FAIL_COPY,
+                RAMAN_FFT_FAIL_SECOND_PLAN,
+            ],
+            |s, scale| unsafe { s.set_raman_fft_params(&1., &1., &0., &0., 1, scale, 0.1, 8, 1.) },
+        );
     }
 }

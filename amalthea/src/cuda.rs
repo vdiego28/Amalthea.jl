@@ -9,6 +9,20 @@ pub(crate) fn tests_require_cuda() -> bool {
     std::env::var("AMALTHEA_REQUIRE_CUDA_TESTS").is_ok_and(|value| value == "1")
 }
 
+#[cfg(test)]
+pub(crate) fn test_gpu_context(name: &str) -> Option<&'static GpuContext> {
+    if let Err(error) = init_gpu_context() {
+        assert!(
+            !tests_require_cuda(),
+            "{name}: CUDA is required but unavailable: {error}"
+        );
+        eprintln!("Skipping {name}: {error}");
+        return None;
+    }
+    // Context initialization can have happened on another test thread.
+    Some(activate_context().expect("CUDA context activation failed"))
+}
+
 // CUDA types
 pub type CUresult = libc::c_int;
 pub type CUdevice = libc::c_int;
@@ -45,9 +59,18 @@ mod cpu_only_tests {
     #[test]
     fn cpu_only_build_reports_rebuild_instructions_before_driver_loading() {
         if cuda_ptx_available() {
+            for marker in [".version", ".target", ".address_size", ".visible .entry"] {
+                assert!(KERNELS_PTX.contains(marker), "Missing PTX marker {marker}");
+            }
             return;
         }
+        assert!(
+            !tests_require_cuda(),
+            "CPU-only build in required CUDA suite"
+        );
+        assert!(GPU_CONTEXT.get().is_none());
         let error = init_gpu_context().err().expect("CPU-only CUDA init failed");
+        assert!(GPU_CONTEXT.get().is_none());
         assert!(error.contains("built without CUDA kernels"));
         assert!(error.contains("AMALTHEA_CUDA_BUILD=required"));
     }

@@ -205,7 +205,8 @@ if isdir(rust_dir)
             (Linux x86_64/aarch64, macOS aarch64, Windows x86_64); this system either isn't
             one of those, has no matching release asset for this package version, or
             the download was skipped/failed, so `Pkg.build` fell back to compiling
-            from source — which requires a working Rust toolchain (cargo >= 1.85).
+            from source. Use the current stable Rust toolchain. The source uses
+            language features that require Rust 1.88 or newer.
 
             To fix this: install Rust via https://rustup.rs/ (or your system package
             manager), make sure `cargo` is on your PATH in a NEW shell/Julia session,

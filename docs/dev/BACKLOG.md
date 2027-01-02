@@ -17,6 +17,7 @@ copying its narrative or maintaining another live status field.
 | Current status, blockers, waivers, and next action | This backlog's resume queue / live item |
 | Design decisions, alternatives, and rationale | [PLANS.md](native-port/PLANS.md), or the specialist design it explicitly links |
 | Dated changes, commands, measured results, and unexpected gotchas | [PORT_LOG.md](native-port/PORT_LOG.md), with links to retained validation artifacts |
+| Test inventory, per-case reviews, improvements, removals and verification | [Test audit log](TEST_AUDIT_LOG.md) |
 | Validation commands and acceptance rules | [TESTING.md](native-port/TESTING.md) |
 | Implemented architecture, equations, and supported configurations | Existing specialist references; link from the design rather than copying them |
 
@@ -31,13 +32,382 @@ the design before code and are linked from the log.
 
 ## Start here — current resume queue
 
-Reviewed 2026-12-20. **[v1.1.1](https://github.com/vdiego28/Amalthea.jl/releases/tag/v1.1.1)
+**Local validation completed on 2027-01-02 UTC.** The
+[six phases](#findings-from-the-test-audit) addressed 21 of 22
+audit findings. The cause of two historical Julia process signals
+is still unknown. The [handoff](native-port/PORT_LOG.md#2027-01-02--audit-follow-up-handoff--codex)
+links the CPU, CUDA, Julia and Python checks for this work.
+
+**Next action** — [Verify the cloud runtime](#verify-the-cloud-runtime-in-its-deployment-environment)
+in the deployment image when it is available. The local runtime
+checks are complete. Keep [CoolProp 8.1](#wait-for-compatible-julia-dependencies)
+on hold until the Julia wrapper and binary resolve together.
+
+### Findings from the test audit
+
+The [December audit](#test-suite-audit) identified 15 correctness
+issues and seven reliability or compatibility issues. All 15
+correctness fixes and six of the remaining seven passed their local
+checks. Reopen the [Julia investigation](#julia-unwinder-signals-during-local-validation)
+if a signal recurs. The [January register](TEST_AUDIT_LOG.md#2027-01-02--follow-up-case-register)
+records the nine added cases.
+
+All [141 comparisons with a reference](TEST_AUDIT_LOG.md#2027-01-02--final-workload-comparisons)
+passed. Phase 5 deferred the six [envelope-plasma comparisons](#phase-5--envelope-plasma)
+until there is a validated model. Phase 6 measured and improved
+[modal performance](#modal-temporal-profile) on supported inputs.
+
+| Phase | Scope and evidence |
+|---|---|
+| [1. Numerical correctness](#phase-1--numerical-correctness) | [Saved fields](#variable-spatial-operators-in-dense-output), [Marcatili loss](#reduced-marcatili-loss), [Higher radial modes](#higher-radial-mode-accuracy), [Raman edge bins](#rust-cpu-raman-hilbert-edge-bins), [Odd frequency grids](#odd-length-frequency-bins), [Dispersion near vacuum](#zero-dispersion-near-vacuum) |
+| [2. Data integrity and stability](#phase-2--data-integrity-and-stability) | [HDF5 overwrite](#hdf5-overwrite-behavior), [Queue completion](#scan-queue-completion), [CUDA PPT](#cuda-ppt-nan), [Callback stepper loading](#cold-load-with-the-callback-stepper), [Julia unwinder signals](#julia-unwinder-signals-during-local-validation) |
+| [3. Remaining benchmark failures](#phase-3--remaining-benchmark-failures) | [Pressure gradients, envelope Raman and the full benchmark rerun](#cpu-benchmark-exclusions) |
+| [4. API and compatibility](#phase-4--api-and-compatibility) | [NumPy and QDHT](#numpy-and-the-qdht-blas-library), [Polarisation](#propagators-on-circular-and-elliptical-pulses), [Material files](#material-file-loading), [Gas modes](#explicit-gas-mode-reconstruction), [Direct PPT](#direct-ppt-polarisability-default), [Radial overflow](#standalone-radial-projection-overflow), [Mixture statistics](#statistics-for-gas-mixtures), [Mode plots](#plotting-more-than-five-modes), [Tabulated mirrors](#tabulated-mirror-deprecation), [Julia Vararg](#julia-vararg-deprecations) |
+| [5. Envelope plasma](#phase-5--envelope-plasma) | Deferred [PPT and ADK on complex envelopes](../../test/performance_audit/workloads.toml#L133). |
+| [6. Performance](#phase-6--performance) | [Modal profiling and paired comparisons](#modal-temporal-profile) on validated inputs. |
+
+### Phase 1 — Numerical correctness
+
+Implemented locally. See [design §67](native-port/PLANS.md#67-numerical-corrections-after-the-test-audit)
+and the [focused checks](native-port/PORT_LOG.md#2027-01-02--numerical-corrections-after-the-audit--codex).
+[Benchmark admission](#cpu-benchmark-exclusions) is a separate check.
+
+#### Variable spatial operators in dense output
+
+The [tapered and graded fields](TEST_AUDIT_LOG.md#2026-12-27--variable-spatial-dense-output)
+now use the operator at the requested position. Keep both accepted and
+interpolated states in the comparison.
+
+#### Reduced Marcatili loss
+
+Corrected [signed loss](TEST_AUDIT_LOG.md#2026-12-26--reduced-marcatili-loss-reproducer)
+in the batched and tapered paths. Keep scalar and propagated attenuation
+controls for both models.
+
+#### Higher radial mode accuracy
+
+Replaced the [inaccurate Bessel approximation](TEST_AUDIT_LOG.md#2026-12-30--modal-launch-projection)
+on CPU and CUDA. Retain the independent projection replay and higher
+mode trajectory tests.
+
+#### Rust CPU Raman Hilbert edge bins
+
+Preserve [Nyquist and the last positive odd bin](TEST_AUDIT_LOG.md#2026-12-28--raman-hilbert-edge-bins)
+in CPU intensity calculations. Device and portable mask controls cover
+both parities.
+
+#### Odd-length frequency bins
+
+Corrected [odd DC alignment](TEST_AUDIT_LOG.md#2026-12-26--odd-frequency-reproducer)
+and the Wigner transform's time and frequency axes.
+
+#### Zero dispersion near vacuum
+
+The [trackers](TEST_AUDIT_LOG.md#2026-12-30--tracking-zero-dispersion-near-vacuum)
+retain the last valid branch and check bounds and sign changes.
+Check [closely spaced crossings](native-port/PORT_LOG.md#2027-01-02--graded-capillary-curvature-near-vacuum--codex)
+and [the cladding after a failed search](native-port/PLANS.md#preserve-the-spline-interval-after-missing-dispersion).
+Reusing a missing wavelength could also alter a later field.
+Track [VUV run stability](#julia-unwinder-signals-during-local-validation)
+separately.
+
+### Phase 2 — Data integrity and stability
+
+See [the local fixes and regression checks](native-port/PORT_LOG.md#2027-01-02--output-queues-ppt-and-callback-safeguards--codex)
+and [design §68](native-port/PLANS.md#68-data-integrity-and-startup-after-the-audit).
+
+#### HDF5 overwrite behavior
+
+Both write methods now reject [unrequested replacements](TEST_AUDIT_LOG.md#2026-12-26--hdf5-overwrite-reproducers)
+before applying any part of a request. Explicit replacement preserves siblings.
+
+#### Scan queue completion
+
+[Invalid and missing queues](TEST_AUDIT_LOG.md#2026-12-27--rust-queue-completion-reproducer)
+now return errors. Julia distinguishes a lost claim from normal retirement.
+
+#### CUDA PPT NaN
+
+[Nonfinite fields](TEST_AUDIT_LOG.md#2026-12-27--cuda-ppt-nonfinite-input)
+now clamp consistently. Strict resident launches check the error flag.
+The [hardware run](native-port/PORT_LOG.md#2027-01-02--final-cuda-validation--codex)
+covered every Rust integration check skipped by the CPU build.
+
+#### Cold load with the callback stepper
+
+[Early warm-up](TEST_AUDIT_LOG.md#2026-12-27--cold-package-load)
+now checks both runtime pointers. The test environment override is gone.
+
+<a id="julia-signal-during-the-vuv-example"></a>
+
+#### Julia unwinder signals during local validation
+
+🟡 **Reopen on recurrence.** The [matched VUV runs](native-port/PORT_LOG.md#2027-01-02--matched-vuv-fields-and-dispersion--codex)
+and [isolated worker runs](TEST_AUDIT_LOG.md#2027-01-02--julia-coverage-after-the-follow-up-changes)
+completed with stable images. The one-line cache fix reproduced the
+corrected field on the original code. That experiment explains the
+field discrepancy. Neither historical process signal has a confirmed cause.
+
+The
+[first long run](TEST_AUDIT_LOG.md#2026-12-30--tracking-zero-dispersion-near-vacuum)
+stopped in Julia's unwinder during a convergence exception. Both the
+native library and compiled cache had changed. Two [isolated repeats](TEST_AUDIT_LOG.md#2026-12-30--repeating-the-vuv-demonstration-and-focused-checks)
+finished. Use an [isolated checkout and depot](native-port/TESTING.md#full-julia-demonstrations).
+Keep loaded binaries and compiled files unchanged during long runs.
+If the signal recurs, preserve their checksums, the core file, stack,
+input seed and last accepted step before rebuilding. Investigate the
+signal separately from the observed zero-dispersion errors.
+
+A [physics worker](TEST_AUDIT_LOG.md#2026-12-30--physics-worker-signal-during-local-verification)
+also stopped in the unwinder. A concurrent diagnostic replaced the
+compiled Julia package while the release library remained unchanged.
+The [same worker assignments](TEST_AUDIT_LOG.md#2026-12-30--isolated-physics-worker-and-empty-mode)
+passed with a private depot and again in the
+[full workflow simulation](TEST_AUDIT_LOG.md#2026-12-30--final-local-workflow-run-on-julia-1126).
+A [sequential control](TEST_AUDIT_LOG.md#2026-12-30--replacing-a-compiled-julia-package-in-one-depot)
+reproduced the package replacement when the depot search changed.
+Keep [concurrent runs isolated](native-port/TESTING.md#5-commands).
+Investigate any recurrence with stable images separately from a
+handled exception in the simulation.
+
+### Phase 3 — Remaining benchmark failures
+
+#### CPU benchmark exclusions
+
+The [final rerun](native-port/PORT_LOG.md#2027-01-02--final-workload-comparisons--codex)
+admitted **141 of 147** comparisons, up from
+[109 in the audit](TEST_AUDIT_LOG.md#2026-12-30--numerical-admission-by-workload-and-size).
+All 32 numerical exclusions passed. The six cases without a reference
+remain [outside scope](#phase-5--envelope-plasma) and still cause a
+nonzero exit at each size. See the
+[first-step and temporal controls](native-port/PORT_LOG.md#2027-01-02--pressure-frames-and-sampled-vibration--codex)
+and [matching CUDA convolution](native-port/PORT_LOG.md#2027-01-02--cuda-sampled-envelope-vibration--codex).
+The [installed pressure profiles](native-port/PORT_LOG.md#2027-01-02--linux-wheels-on-four-python-versions--codex)
+also pass with the [silica slope correction](native-port/PORT_LOG.md#2027-01-02--independent-python-frames-and-the-silica-slope--codex).
+
+- [x] Recheck the six [variable-geometry cases](#variable-spatial-operators-in-dense-output)
+  and the 20 medium and large [modal cases](#higher-radial-mode-accuracy).
+  All 26 passed the initial step, accepted states and saved planes.
+- [x] Isolate the pressure-gradient first step with Kerr disabled
+  and compare the group delay to an independent 1024-bit derivative.
+- [x] Compare the envelope oscillator recurrence and sampled
+  convolution at four time spacings for all three sizes.
+- [x] Complete the [147 comparisons](test-audit/fixtures-2027-01-02.tsv), checking
+  each of the 32 earlier numerical exclusions. Keep the same grids,
+  step limits and thresholds. Preserve the [public and upstream comparisons](TEST_AUDIT_LOG.md#2026-12-29--cpu-benchmark-and-upstream-controls)
+  and their recorded exclusions separately.
+
+### Phase 4 — API and compatibility
+
+The [API and plotting changes](native-port/PORT_LOG.md#2027-01-02--public-inputs-and-plotting-compatibility--codex)
+passed the [full demonstrations and Julia integration](native-port/PORT_LOG.md#2027-01-02--full-plotting-examples-and-julia-integration--codex).
+The [wrapper and manual](native-port/PORT_LOG.md#2027-01-02--python-wrapper-test-tooling-and-manual--codex),
+[quickstart](native-port/PORT_LOG.md#2027-01-02--executable-quickstart-and-plots--codex)
+and [Julia compatibility runs](native-port/PORT_LOG.md#2027-01-02--fallback-and-continuous-wave-compatibility--codex)
+passed. [Both wheel builds on CPython 3.11–3.14](native-port/PORT_LOG.md#2027-01-02--linux-wheels-on-four-python-versions--codex)
+passed locally on Linux x86_64, including the
+[18 previously failing pressure profiles](native-port/PORT_LOG.md#2027-01-02--fresh-julia-references-and-the-installed-python-wheel--codex).
+
+#### NumPy and the QDHT BLAS library
+
+The [load-order problem](TEST_AUDIT_LOG.md#2026-12-30--numpy-after-radial-setup)
+was traced to symbol visibility. Keep Julia's trampoline local, preserve
+the configured BLAS and check both PyPlot import orders with QDHT enabled.
+
+#### Propagators on circular and elliptical pulses
+
+[Wrapped pulse fields](TEST_AUDIT_LOG.md#2026-12-26--propagated-pulse-reproducer)
+retain their propagators through energy splitting and phase shifts.
+Keep both axes, linear controls, data, Gaussian, sech and custom pulses.
+
+#### Material file loading
+
+[Gas and glass files](TEST_AUDIT_LOG.md#2026-12-26--material-file-reproducer)
+now use the declared TOML parser. Named tuples use keyword registration.
+
+#### Explicit gas mode reconstruction
+
+The [explicit-gas overload](TEST_AUDIT_LOG.md#2026-12-26--explicit-gas-mode-reconstruction)
+uses the output's mode metadata with the requested gas and pressure.
+
+#### Direct PPT polarisability default
+
+[Direct PPT](TEST_AUDIT_LOG.md#2026-12-30--direct-ppt-inputs-and-plot-checks)
+accepts the omitted correction, missing values and real numbers.
+Material-based defaults keep their own shift.
+
+#### Standalone radial projection overflow
+
+The [unweighted projection](TEST_AUDIT_LOG.md#2026-12-28--radial-projection-overflow)
+now rejects nonfinite results at the binding. Retain both the weighted
+check and independent integrator checks.
+
+#### Statistics for gas mixtures
+
+[Mixture density](TEST_AUDIT_LOG.md#2026-12-30--mixture-example-density)
+uses species rows at statistics positions. The equal-argon example
+retains its total view. The four geometry checks exercise bounded
+diagnostics for unsupported responses.
+
+#### Plotting more than five modes
+
+[Modal slices](TEST_AUDIT_LOG.md#2026-12-30--rectangular-modal-slices)
+use colour for mode and line style for distance. Keep the 5, 6,
+18, subset and sum checks in [the plotting suite](../../test/check_plotting.jl).
+
+#### Tabulated mirror deprecation
+
+The [table overload](TEST_AUDIT_LOG.md#2026-12-30--mirror-and-spectral-phase-warnings)
+calls the count-first signature. Retain the signed dispersion check.
+
+#### Julia Vararg deprecations
+
+The [seven heterogeneous tuple signatures](TEST_AUDIT_LOG.md#2026-12-30--linux-physics-on-two-julia-versions)
+now load without suppressing deprecation messages on
+[Julia 1.10, 1.11, 1.13 and 1.14-rc2](native-port/PORT_LOG.md#2027-01-02--fallback-and-continuous-wave-compatibility--codex)
+and [1.12](native-port/PORT_LOG.md#2027-01-02--public-inputs-and-plotting-compatibility--codex).
+The [continuous-wave test](TEST_AUDIT_LOG.md#2027-01-02--continuous-wave-fluctuation-check)
+works with both Statistics versions tested on the release candidate.
+
+### Phase 5 — Envelope plasma
+
+- [x] [Defer complex-envelope plasma](native-port/PLANS.md#complex-envelope-fields).
+  Keep the [public diagnostic](native-port/PORT_LOG.md#2027-01-02--envelope-plasma-boundary--codex)
+  and the [support limitation](native-port/NATIVE_SUPPORT_MATRIX.md#mode-averaged-transmodeavg).
+  `modeavg_env_ppt` and `modeavg_env_adk` at 512, 2,048 and 8,192
+  samples still lack an independent Julia reference.
+  The [public API](../../src/Interface.jl#L718) rejects this combination.
+  The low-level comparison reaches an `InexactError` in
+  [`PlasmaScalar!`](../../src/Nonlinear.jl#L230) before producing a field.
+  Retain all six exclusions. Reopen only with a physical model and
+  validated reference.
+
+<a id="3-resume-performance-work-after-v111"></a>
+
+### Phase 6 — Performance
+
+Local measurements complete. Keep the original §65 results and
+frozen CPU audit as historical controls.
+
+<a id="modal-temporal-profile"></a>
+
+<a id="deferred-until-after-the-test-audit--profile-modal-temporal-kernels"></a>
+
+#### Profile modal temporal kernels
+
+- [x] Trace the dispatch in [`PointBatch::evaluate`](../../amalthea/src/points.rs#L100)
+  for `modal-vector` and `modal-envelope`. Both use envelope grids.
+  See the [kernel map](native-port/ARCHITECTURE.md#python-modal-temporal-kernels).
+- [x] Measure transforms, spectrum copies, scaling, Kerr and windows
+  in an isolated build. The [timing breakdown](native-port/PORT_LOG.md#2027-01-02--local-modal-temporal-breakdown--codex)
+  identified the largest costs before selecting the
+  [implementation](native-port/PLANS.md#envelope-work-per-temporal-sample).
+- [x] Compare uninstrumented wheels against the rebuilt §65 control
+  and the corrected build. [Both repeats](native-port/PORT_LOG.md#2027-01-02--envelope-transforms-and-modal-timings--codex)
+  reduced solve and complete time for both cases with identical
+  arrays. Keep the [paired protocol](native-port/TESTING.md#local-modal-comparisons)
+  and the retained wheels, manifests and results under
+  `.rust_test_logs/priority-20270102/`.
+
+The [original §65 measurements](native-port/PORT_LOG.md#2026-12-25--rust-radial-quadrature-accumulation--codex)
+remain under `.rust_test_logs/accumulate-4cb62814/`. The
+[original wheel](native-port/PORT_LOG.md#2026-12-25--temporal-profile-handoff--codex)
+was unavailable. The new control was rebuilt from the preserved
+§65 working tree based on `4cb62814`, including the audit edits.
+Checking out that commit alone omits those edits. Keep both
+measurements and the frozen CPU report intact.
+
+#### Completed local comparisons
+
+[Julia gradient sharing](native-port/PORT_LOG.md#2026-12-20--shared-capillary-gradient--codex)
+and [Python material spectrum reuse](native-port/PORT_LOG.md#2026-12-20--python-gradient-material-spectra--codex)
+are on main at `4cb62814`. The [eight remaining benchmarks and Kerr repeat](native-port/PORT_LOG.md#2026-12-25--local-performance-snapshot-at-4cb62814--codex)
+have stable local results for that revision. The subsequent changes pass
+[all three CPU Raman grids](native-port/PORT_LOG.md#2026-12-25--sampled-cpu-raman-and-setup-provenance--codex)
+and reduce [modal solve times and Julia setup allocations](native-port/PORT_LOG.md#2026-12-25--local-modal-projection-and-paired-timings--codex).
+The [setup diagnosis and radial GK21 measurements](native-port/PORT_LOG.md#2026-12-25--setup-variance-and-radial-gk21-pilot--codex)
+attribute baseline variability to repeated source assembly and associated
+minor page faults. Julia setup timings remain diagnostic. The fixed radial
+path now shares the initial integration samples and passes both modal cases.
+
+[Fixed HE1 modal setup](native-port/PORT_LOG.md#2026-12-25--fixed-he1-modal-setup--codex)
+now takes about 6 ms for vector and 4 ms for envelope on the local fixtures.
+[Rust radial batch reuse](native-port/PORT_LOG.md#2026-12-25--repeated-radial-nodes-in-rust--codex)
+and [Rust GK21 accumulation](native-port/PORT_LOG.md#2026-12-25--rust-radial-quadrature-accumulation--codex)
+reduced solve times with identical output arrays. The fixed radial pilot
+returns two arrays per region and retains adaptive SciPy refinement.
+Keep the [earlier scalar measurements](native-port/PORT_LOG.md#2026-12-12--phase-b-initial-performance-snapshot--codex)
+distinct from these local comparisons.
+
+### Other open work
+
+<a id="4-verify-the-cloud-runtime-in-its-deployment-environment"></a>
+
+#### Verify the cloud runtime in its deployment environment
+
+The [Linux 1.13.5 release check](native-port/PORT_LOG.md#2026-12-12--julia-runtime-candidate-verification--codex)
+and [1.13.6 runtime and HDF5 checks](native-port/PORT_LOG.md#2027-01-02--runtime-and-dependency-checks--codex)
+were local. The default runtime is unchanged. The deployment image was
+unavailable here. In that image, [record the loaded library paths and
+versions](native-port/TESTING.md#inspect-the-loaded-linux-runtime),
+verify a release download and run the HDF5 checks. Repeat after any
+upgrade before closing the October maintenance item.
+
+<a id="5-wait-for-compatible-julia-dependencies"></a>
+
+#### Wait for compatible Julia dependencies
+
+Keep Python on 8.0.0. The [registry check](native-port/PORT_LOG.md#2027-01-02--runtime-and-dependency-checks--codex)
+found no compatible Julia wrapper and binary for
+[CoolProp 8.1](https://github.com/vdiego28/Amalthea.jl/pull/84).
+Wait until both resolve together with the corrected nitrogen model.
+Then update both runtimes, regenerate Julia references and rerun all 16
+wheel cells at existing tolerances. See the
+[nitrogen comparison](native-port/PORT_LOG.md#2026-12-02--coolprop-81-nitrogen-comparison).
+
+<a id="test-suite-audit"></a>
+<a id="top-priority--review-and-improve-every-test"></a>
+
+### Completed test suite audit
+
+**Completed locally on 2026-12-30 UTC.** The
+[review register](TEST_AUDIT_LOG.md#review-register) links each
+case to its decision, including transfers from retired identifiers.
+The [final checks](TEST_AUDIT_LOG.md#2026-12-30--final-test-audit-reconciliation)
+cover discovery, execution, skips, coverage and platform limits.
+The [January supplement](TEST_AUDIT_LOG.md#2027-01-02--follow-up-case-register)
+records every new regression case separately from the December review.
+The [review tables](test-audit/) travel with the code. Raw local
+evidence stays under `.rust_test_logs/test-audit-20261226/` for
+the original review and `.rust_test_logs/priority-20270102/` for
+the follow-up.
+
+- [x] Inventory every suite, runner and case, including parameterized and
+  generated variants, skipped, broken, ignored and undiscovered tests.
+  Reconcile local and CI selection, fixtures, setup, teardown and dependencies.
+- [x] Review **each case** for correctness, sound setup and good testing
+  practices. Identify the behavior it protects and demonstrate that its
+  assertions can catch a relevant failure. Review shared helpers separately.
+- [x] **Implement improvements** as findings are confirmed. Repair weak
+  assertions and faulty fixtures, fill missing coverage, and simplify brittle,
+  slow or flaky tests. Investigate product defects separately.
+- [x] Consolidate overlaps and remove unnecessary tests where justified.
+  Record the surviving coverage or retired requirement, then verify the
+  affected suites and update discovery, timings and documentation as needed.
+- [x] Reconcile the final inventory with the log. Every case needs a
+  decision and evidence. Track blocked reviews and unresolved findings
+  explicitly. A passing run alone does not complete the audit.
+
+### Release context
+
+Reviewed 2026-12-25. **[v1.1.1](https://github.com/vdiego28/Amalthea.jl/releases/tag/v1.1.1)
 shipped December 15 at `d38b3b56`.** All [26 published files](releases/v1.1.1-verification.json)
 match the tagged build. The [verification log](native-port/PORT_LOG.md#2026-12-20--v111-public-release-verification--codex)
 explains the failed draft download and completed local verification.
-Next, continue the [Python performance snapshot](#3-resume-performance-work-after-v111).
 
-### 1. v1.1.1 correctness priorities
+<a id="1-v111-correctness-priorities"></a>
+
+#### v1.1.1 correctness priorities
 
 **Released in v1.1.1.** The [upgrade notes](releases/v1.1.1.md) describe affected v1.1.0 calculations
 and when to rerun with a fresh output path.
@@ -65,7 +435,9 @@ Record each design in [PLANS](native-port/PLANS.md) before changing source.
   On v1.1.0, rerun affected simulations with `AMALTHEA_USE_RUST_NATIVE=0`
   and a fresh output path.
 
-### 2. Validate and release v1.1.1
+<a id="2-validate-and-release-v111"></a>
+
+#### Validate and release v1.1.1
 
 - [x] Run the [full CPU validation suite](native-port/TESTING.md#5-commands),
   build the docs and verify Linux x86_64 wheels on CPython 3.11–3.14 against
@@ -93,33 +465,6 @@ covers the original reliability commit.
 - **HDF5.** The [Phase A changes](native-port/PORT_LOG.md#2026-12-12--native-hdf5-reliability--codex)
   check close errors and serialize native calls across files. The required
   HDF5 checks passed on Linux, macOS and Windows. Preserve file locking for shared queue transactions.
-
-### 3. Resume performance work after v1.1.1
-
-[Julia gradient sharing](native-port/PORT_LOG.md#2026-12-20--shared-capillary-gradient--codex)
-and [Python material spectrum reuse](native-port/PORT_LOG.md#2026-12-20--python-gradient-material-spectra--codex)
-passed local validation in the working tree at `97d0ea15`. The timing gains
-apply to the scalar envelope gradient fixture. Next, complete the eight
-unmeasured cases and repeat Kerr on a quiet host. Both [previous Kerr runs](native-port/PORT_LOG.md#2026-12-20--v111-gradient-and-kerr-profiles--codex)
-exceeded timing variability limits. Defer broader rankings until those checks pass.
-See the [first three cases](native-port/PORT_LOG.md#2026-12-12--phase-b-initial-performance-snapshot--codex).
-
-### 4. Verify the cloud runtime in its deployment environment
-
-The [isolated Linux Julia 1.13.5 candidate](native-port/PORT_LOG.md#2026-12-12--julia-runtime-candidate-verification--codex)
-passed local library, release download and HDF5 checks. The default local
-runtime remains unchanged. Verify the actual cloud image, including the paths
-and versions of libgit2 and libcurl loaded by Julia. Repeat those checks
-there after any upgrade before closing the October maintenance item.
-
-### 5. Wait for compatible Julia dependencies
-
-[CoolProp 8.1 PR #84](https://github.com/vdiego28/Amalthea.jl/pull/84) is the
-only open GitHub item. Keep Python on 8.0.0 until the registered Julia
-wrapper and binary resolve together with the corrected nitrogen model.
-Then update both runtimes, regenerate Julia references and rerun all 16
-wheel cells at existing tolerances. See the
-[nitrogen comparison](native-port/PORT_LOG.md#2026-12-02--coolprop-81-nitrogen-comparison).
 
 ### Deferred and completed work
 
@@ -757,8 +1102,7 @@ active work, and lead waivers are maintained only in the resume queue above.
     merely contains the string ".claude" can't misfire), in both the `All`
     branch and the tagged branch — the `All` branch previously ran
     `@run_package_tests` with no filter at all. `amalthea/tests/*.jl` (the
-    auto-discovered half of the `rust` safety net, `CLAUDE.md`/this file
-    line ~1182) has no `.claude` path component and stays discovered.
+    auto-discovered half of the `rust` safety net) has no `.claude` path component and stays discovered.
     **No leftover worktrees existed to reproduce with, so the confounder was
     constructed by hand:** a throwaway `.claude/worktrees/fake/test/`
     holding one copy of `test_noise.jl` (`:fields`). Measured on the
@@ -1772,8 +2116,7 @@ had been holding *every* stepper's dense output at first order; see the
      would have let f32's halved byte-count translate to speed — so f32
      buys almost nothing here.
    - Gate (b) would also fail regardless of (a): the error estimate is the
-     b5−b4 near-total cancellation (TESTING.md §3 / CLAUDE.md's Phase-2
-     gotcha — a ~1e-15 summation-order difference already amplifies into a
+     b5−b4 near-total cancellation (TESTING.md §3 — a ~1e-15 summation-order difference already amplifies into a
      ~20% relative `err` swing near the FP-noise floor, which the PI
      controller turns into a different step path). f32's ~1e-7 relative
      precision on the cancelling `Σ errᵢ·kᵢ` sum cannot keep the adaptive
@@ -2339,7 +2682,7 @@ tests; Vulkan has no implementation at all), real vectorization comes from
 `target-cpu=native` + LLVM auto-vectorization, and the real GPU path is the
 opt-in `AMALTHEA_USE_RUST_CUDA_NATIVE=1` `CudaNativeSim`; (ii) "write a
 contributor guide splitting Julia-layer vs Rust-crate work" is already
-served by `CLAUDE.md`, `AGENTS.md`, and `docs/dev/native-port/`; (iii)
+served by `AGENTS.md` and `docs/dev/native-port/`; (iii)
 "establish a process for tracking upstream Luna.jl changes" already exists
 as `.github/workflows/upstream_sync.yml`. The ADR itself was not committed:
 its central premise — automatic runtime hardware dispatch as a shipped

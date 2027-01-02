@@ -1,300 +1,215 @@
 using TestItems
 
 @testitem "Scans" tags=[:io] begin
-import Test: @test, @testset, @test_throws
-using Amalthea
-import HDF5
-import SHA
-using Distributed
-import Logging: with_logger, NullLogger
+    using Amalthea
+    using Distributed
+    import HDF5
+    include("queue_participants.jl")
 
-@testset "Chunking" begin
-    function contains_all_unique(chunks, x)
-        contains_unique = []
-        for xi in x
-            c = count([xi in chi for chi in chunks])
-            push!(contains_unique, (c==1))
-        end
-        return all(contains_unique)
-    end
-    pass = []
-    for L = 5:11:896
-        for n = 1:24
-            x = collect(1:L)
-            ch = Scans.chunks(x, n)
-            push!(pass, contains_all_unique(ch, x))
+    @testset "Chunking" begin
+        @test Scans.chunks(Int[], 3) == [Int[], Int[], Int[]]
+        for len in 5:11:896, n in 1:24
+            x = collect(1:len)
+            @test Scans.chunks(x, n) == [x[i:n:end] for i in 1:n]
         end
     end
-    @test all(pass)
-end
 
-##
-args_execs = Dict(["-l"] => Scans.LocalExec,
-                  ["-r", "1:6"] => Scans.RangeExec,
-                  ["-b", "2,1"] => Scans.BatchExec,
-                  ["-q"] =>  Scans.QueueExec)
-                #   ["-q", "-p", "4"] =>  Scans.QueueExec)
-@testset "Scanning $arg" for (arg, exec) in pairs(args_execs)
-for _ in eachindex(ARGS)
-    pop!(ARGS)
-end
-push!(ARGS, arg...)
-
-v = collect(1:10)
-scan = Scan("scantest_cmdlineargs"; var=v)
-@test scan.exec isa exec
-runscan(scan) do scanidx, vi
-    @test vi == v[scanidx]
-    sleep(rand()) # avoid two processes finishing at precisely the same time
-end
-end
-
-##
-@testset "command-line args overwrite" begin
-    for _ in eachindex(ARGS)
-        pop!(ARGS)
-    end
-    push!(ARGS, "--range", "1:4")
-    v = collect(1:10)
-    scan = Scan("scantest_cmdlineargs_overwrite", Scans.LocalExec(); var=v)
-    runscan(scan) do scanidx, vi
-        # command line ARGS above should overwrite Scans.LocalExec passed in above
-        @test scan.exec isa Scans.RangeExec
-    end
-    for _ in eachindex(ARGS)
-        pop!(ARGS)
-    end
-end
-
-##
-@testset "RangeExec preserves global scan indices" begin
-    v = collect(10:10:50)
-    scan = Scan("scantest_range_indices", Scans.RangeExec(3:4); var=v)
-    seen = runscan(scan) do scanidx, vi
-        (scanidx, vi)
-    end
-    @test seen == Any[(3, 30), (4, 40)]
-end
-
-##
-try
-@testset "scansave" begin
-scan = Scan("scantest_scansave", Scans.LocalExec())
-x = collect(1:8)
-y = collect(1:6)
-addvariable!(scan, :x, x)
-addvariable!(scan, :y, y)
-
-runscan(scan) do scanidx, xi, yi
-    out = [xi * yi, (xi)^2, (yi)^2]
-    slength = xi * yi
-    e = fill(1.0*slength, slength)
-    em = fill(1.0*slength, (2, slength))
-    stats = Dict("energy" => e, "energym" => em)
-    xx, yy = xi, yi
-    Output.@scansave(scan, scanidx, Eω=out, stats=stats, keyword=[xx, yy])
-end
-HDF5.h5open("scantest_scansave_collected.h5", "r") do file
-    @test read(file["scanvariables"]["x"]) == x
-    @test read(file["scanvariables"]["y"]) == y
-    @test read(file["scanorder"]) == ["x", "y"]
-    out = read(file["Eω"])
-    stats = read(file["stats"])
-    pass = true
-    for (ix, xi) in enumerate(x)
-        for (iy, yi) in enumerate(y)
-            pass = pass && (out[:, ix, iy] == [xi * yi, (xi)^2, (yi)^2])
-            slength = xi * yi
-            pass = pass && (stats["valid_length"][ix, iy] == slength)
-            e = fill(1.0*slength, slength)
-            em = fill(1.0*slength, (2, slength))
-            pass = pass && (stats["energy"][1:slength, ix, iy] == e)
-            pass = pass && all(isnan.(stats["energy"][slength+1:end, ix, iy]))
-            pass = pass && (stats["energym"][:, 1:slength, ix, iy] == em)
-            pass = pass && all(isnan.(stats["energym"][:, slength+1:end, ix, iy]))
-            pass = pass && (file["keyword"][:, ix, iy] == [xi, yi])
+    # runscan catches callback exceptions. Check observed results outside it.
+    function run_pairs(scan)
+        seen = Tuple{Int,Int}[]
+        runscan(scan) do idx, value
+            push!(seen, (idx, value))
         end
+        return seen
     end
-    @test pass
-    this = @__FILE__
-    code = open(this, "r") do file
-                read(file, String)
-            end
-    @test read(file["script"]) == this * "\n" * code
-end
-rm("scantest_scansave_collected.h5")
-end
-catch
-rm("scantest_scansave_collected.h5")
-end
-
-##
-@testset "ScanHDF5Output" begin
-var1 = collect(range(1, length=5))
-var2 = collect(1:3)
-scan = Scan("scantest_hdf5output", Scans.LocalExec(); var1=var1, var2=var2)
-files = String[]
-runscan(scan) do scanidx, vi1, vi2
-    out = Output.@ScanHDF5Output(scan, scanidx, 0, 1, 10)
-    @test out["meta"]["scanarrays"]["var1"] == var1
-    @test out["meta"]["scanarrays"]["var2"] == var2
-    @test out["meta"]["scanvars"]["var1"] == vi1
-    @test out["meta"]["scanvars"]["var2"] == vi2
-    @test out["meta"]["scanshape"] == [length(var1), length(var2)]
-    @test out["meta"]["scanorder"] == ["var1", "var2"]
-    for z = range(0, 1; length=10)
-        out([1.0, 1.0], z, 0.1, t -> [0.0, 0.0])
-    end
-    push!(files, out.fpath)
-end
-z, vvar1, vvar2 = Processing.scanproc() do output
-    output["z"], output["meta"]["scanarrays"]["var1"], output["meta"]["scanarrays"]["var2"]
-end
-@test all(vvar1 .== var1)
-@test all(vvar2 .== var2)
-@test all(z .== collect(range(0, 1; length=10)))
-rm.(files)
-end
-
-##
-if ~("GITHUB_ACTIONS" in keys(ENV))
-@testset "multi-process queue scan" begin
-    ps = addprocs(2)
-    @everywhere begin
-        using Amalthea
-        function worker_scans()
-            energies = collect(range(5e-6, 20e-6; length=16))
-            scan = Scan("scantest_queue_multiproc", Scans.QueueExec(); energy=energies)
-            idcs_run = Int[]
-            runscan(scan) do scanidx, energy
-                prop_capillary(125e-6, 3, :He, 0.8; λ0=800e-9, τfwhm=10e-15, energy=energy,
-                               trange=400e-15, λlims=(200e-9, 4e-6))
-                push!(idcs_run, scanidx)
-            end
-            idcs_run
+    cases = ((["-l"], Scans.LocalExec, 1:10),
+             (["-r", "1:6"], Scans.RangeExec, 1:6),
+             (["-b", "2,1"], Scans.BatchExec, 1:2:9),
+             (["-q"], Scans.QueueExec, 1:10))
+    saved_args = copy(ARGS)
+    try
+        @testset "Scanning $args" for (args, exec, indices) in cases
+            append!(empty!(ARGS), args)
+            scan = Scan("scantest_cmdlineargs_$(getpid())"; var=10:10:100)
+            @test scan.exec isa exec
+            @test run_pairs(scan) == [(i, 10i) for i in indices]
         end
+        @testset "command-line args overwrite" begin
+            append!(empty!(ARGS), ["--range", "1:4"])
+            scan = Scan("overwrite", Scans.LocalExec(); var=10:10:100)
+            @test scan.exec isa Scans.RangeExec
+            @test run_pairs(scan) == [(i, 10i) for i in 1:4]
+        end
+    finally
+        append!(empty!(ARGS), saved_args)
     end
-    r2 = remotecall(Main.worker_scans, ps[1])
-    r3 = remotecall(Main.worker_scans, ps[2])
-    i2 = fetch(r2)
-    i3 = fetch(r3)
-    # check that both processes ran something
-    @test (length(i2) > 0)
-    @test (length(i3) > 0)
-    push!(i2, i3...)
-    for scanidx in 1:16
-        @test count(i2 .== scanidx) == 1 # check that all indices have been run exactly once
+
+    @testset "RangeExec preserves global scan indices" begin
+        scan = Scan("scantest_range_indices", Scans.RangeExec(3:4); var=10:10:50)
+        seen = runscan(scan) do scanidx, vi
+            (scanidx, vi)
+        end
+        @test seen == [(3, 30), (4, 40)]
     end
-    rmprocs(ps)
-end
-##
-@testset "multi-process queue scan with error" begin
-    ps = addprocs(2)
-    @everywhere begin
-        using Amalthea
-        import Logging: with_logger, NullLogger
-        function worker_err(scanname)
-            energies = collect(range(5e-6, 20e-6; length=16))
-            scan = Scan(scanname, Scans.QueueExec(); energy=energies)
-            idcs_run = Int[]
-            runscan(scan) do scanidx, energy
-                with_logger(NullLogger()) do
-                    prop_capillary(125e-6, 3, :He, 0.8; λ0=800e-9, τfwhm=10e-15, energy=energy,
-                                trange=400e-15, λlims=(200e-9, 4e-6))
-                    if scanidx == 16
-                        error("This exception is expected as part of the test suite")
+
+    @testset "scansave" begin
+        mktempdir() do dir
+            cd(dir) do
+                scan = Scan("scantest_scansave", Scans.LocalExec())
+                x, y = collect(1:8), collect(1:6)
+                addvariable!(scan, :x, x)
+                addvariable!(scan, :y, y)
+                written = runscan(scan) do idx, xi, yi
+                    n = xi * yi
+                    stats = Dict("energy" => fill(Float64(n), n),
+                                 "energym" => fill(Float64(n), 2, n))
+                    Output.@scansave(scan, idx, Eω=[n, xi^2, yi^2], stats=stats, keyword=[xi, yi])
+                    return idx
+                end
+                @test written == 1:length(scan)
+                HDF5.h5open("scantest_scansave_collected.h5", "r") do file
+                    @test read(file["scanvariables/x"]) == x
+                    @test read(file["scanvariables/y"]) == y
+                    @test read(file["scanorder"]) == ["x", "y"]
+                    data, stats = read(file["Eω"]), read(file["stats"])
+                    @test size(data) == (3, 8, 6)
+                    @test size(stats["energy"]) == (48, 8, 6)
+                    @test size(stats["energym"]) == (2, 48, 8, 6)
+                    @testset "x=$i, y=$j" for i in x, j in y
+                        n = i*j
+                        @test data[:, i, j] == [n, i^2, j^2]
+                        @test stats["valid_length"][i, j] == n
+                        @test stats["energy"][1:n, i, j] == fill(n, n)
+                        @test all(isnan, stats["energy"][n+1:end, i, j])
+                        @test stats["energym"][:, 1:n, i, j] == fill(n, 2, n)
+                        @test all(isnan, stats["energym"][:, n+1:end, i, j])
+                        @test file["keyword"][:, i, j] == [i, j]
                     end
-                    push!(idcs_run, scanidx)
+                    this = @__FILE__
+                    @test read(file["script"]) == this * "\n" * read(this, String)
                 end
             end
-            idcs_run
         end
     end
-    scanname = "scantest_queue_multiproc_err"
-    r2 = remotecall(Main.worker_err, ps[1], scanname)
-    r3 = remotecall(Main.worker_err, ps[2], scanname)
-    i2 = fetch(r2)
-    i3 = fetch(r3)
-    # check that both processes ran something
-    @test (length(i2) > 0)
-    @test (length(i3) > 0)
-    push!(i2, i3...)
-    for scanidx in 1:15
-        # check that all indices have been run once, except for the one with an error
-        @test count(i2 .== scanidx) == 1
-    end
-    h = bytes2hex(SHA.sha256(scanname))[1:16]
-    qfile = joinpath(Utils.cachedir(), "qfile_$h.h5")
-    @test !isfile(qfile) # check that scan completed fully and removed the queue file
-    rmprocs(ps)
-end
 
-##
-@testset "multi-process queue scan via exec" begin
-    energies = collect(range(5e-6, 20e-6; length=16))
-    scan = Scan("scantest_queue_multiproc_exec", Scans.QueueExec(4); energy=energies)
-    td = joinpath(tempdir(), tempname())
-    Main.eval(quote
-        runscan($scan) do scanidx, energy
-            prop_capillary(125e-6, 3, :He, 0.8; λ0=800e-9, τfwhm=10e-15, energy=energy,
-                           trange=400e-15, λlims=(200e-9, 4e-6),
-                           filepath=joinpath($td, makefilename($scan, scanidx)))
-            open(joinpath($td, "$(scanidx)_on_$(myid())"), "w") do io
-                write(io, "$scanidx ran on $(myid())")
+    @testset "ScanHDF5Output" begin
+        mktempdir() do dir
+            cd(dir) do
+                var1, var2 = collect(1:5), collect(1:3)
+                scan = Scan("scantest_hdf5output", Scans.LocalExec(); var1, var2)
+                positions = collect(range(0, 1; length=10))
+                files = runscan(scan) do idx, a, b
+                    out = Output.@ScanHDF5Output(scan, idx, 0, 1, length(positions))
+                    for z in positions
+                        out([a, b], z, 0.1, t -> [a+t, b-t])
+                    end
+                    return out.fpath
+                end
+                @test files == readdir() == [makefilename(scan, i) for i in 1:15]
+                for (i, (a, b)) in enumerate(Iterators.product(var1, var2))
+                    out = Output.HDF5Output(files[i])
+                    meta = out["meta"]
+                    @test meta["scanarrays"] == Dict("var1" => var1, "var2" => var2)
+                    @test meta["scanvars"] == Dict("var1" => a, "var2" => b)
+                    @test meta["scanshape"] == [5, 3]
+                    @test meta["scanorder"] == ["var1", "var2"]
+                    @test meta["scanidx"] == i
+                    @test out["Eω"] == permutedims(hcat(a .+ positions, b .- positions))
+                end
+                z, v1, v2, ids = Processing.scanproc() do output
+                    meta = output["meta"]
+                    output["z"], meta["scanarrays"]["var1"], meta["scanarrays"]["var2"], meta["scanidx"]
+                end
+                @test ids == reshape(1:15, 5, 3)
+                @test v1 == repeat(var1, 1, 5, 3)
+                @test v2 == repeat(var2, 1, 5, 3)
+                @test z == repeat(positions, 1, 5, 3)
             end
         end
-    end)
-    # should be exactly 2 files per scanidx: output .h5 and "scanidx_on_procid"
-    @test length(readdir(td)) == 2length(energies)
-    rm(td; recursive=true)
-end
+    end
 
-# do it again to make sure we can run multiple multi-process scans in one session
-@testset "multi-process queue scan via exec--again" begin
-    energies = collect(range(5e-6, 20e-6; length=16))
-    scan = Scan("scantest_queue_multiproc_exec_again", Scans.QueueExec(4); energy=energies)
-    td = joinpath(tempdir(), tempname())
-    Main.eval(quote
-        runscan($scan) do scanidx, energy
-            prop_capillary(125e-6, 3, :He, 0.8; λ0=800e-9, τfwhm=10e-15, energy=energy,
-                           trange=400e-15, λlims=(200e-9, 4e-6),
-                           filepath=joinpath($td, makefilename($scan, scanidx)))
-            open(joinpath($td, "$(scanidx)_on_$(myid())"), "w") do io
-                write(io, "$scanidx ran on $(myid())")
+    if !haskey(ENV, "GITHUB_ACTIONS")
+        energies = collect(range(5e-6, 20e-6; length=16))
+        before = sort(workers())
+        @testset "multi-process queue scan (fail at $fail_at)" for fail_at in (0, 16)
+            name = "scantest_queue_$(getpid())_$fail_at"
+            scan = Scan(name, Scans.QueueExec(); energy=energies)
+            ps = addprocs(2)
+            try
+                for p in ps
+                    remotecall_fetch(Core.eval, p, Main, :(using Amalthea))
+                end
+                mktempdir() do dir
+                    barrier = first_claim_barrier(dir, 2, name)
+                    expr = quote
+                        let completed = Int[], attempted = Int[]
+                            runscan($scan) do idx, energy
+                                push!(attempted, idx)
+                                $barrier
+                                prop_capillary(125e-6, 3, :He, 0.8; λ0=800e-9, τfwhm=10e-15,
+                                               energy, trange=400e-15, λlims=(200e-9, 4e-6), shotnoise=false)
+                                idx == $fail_at && error("intentional scan failure")
+                                push!(completed, idx)
+                            end
+                            (attempted, completed)
+                        end
+                    end
+                    futures = [remotecall(Core.eval, p, Main, expr) for p in ps]
+                    results = fetch.(futures)
+                    @test all(r -> !isempty(r[2]), results)
+                    @test sort(vcat(first.(results)...)) == eachindex(energies)
+                    @test sort(vcat(last.(results)...)) == setdiff(eachindex(energies), [fail_at])
+                    check_queue_workers(dir, 2, name)
+                end
+            finally
+                rmprocs(ps)
             end
+            @test sort(workers()) == before
         end
-    end)
-    # should be exactly 2 files per scanidx: output .h5 and "scanidx_on_procid"
-    @test length(readdir(td)) == 2length(energies)
-    rm(td; recursive=true)
-end
-end # if ~("GITHUB_ACTIONS" in keys(ENV))
 
-##
-@testset "automatic ScanHDF5Output in prop_capillary scan" begin
-    energies = collect(range(5e-6, 10e-6; length=4))
-    scan = Scan("scantest_autofilename", Scans.LocalExec(); energy=energies)
-    mktempdir() do td
-        runscan(scan) do scanidx, energy
-            prop_capillary(125e-6, 3, :He, 0.8; λ0=800e-9, τfwhm=10e-15, energy=energy,
-                        trange=400e-15, λlims=(200e-9, 4e-6), filepath=td, scan, scanidx)
+        # Repeat in this session to catch stale workers or queue state after teardown.
+        Core.eval(Main, :(using Amalthea, Distributed))
+        @testset "multi-process queue scan via exec, run $iteration" for iteration in 1:2
+            scan = Scan("scantest_queue_exec_$(getpid())", Scans.QueueExec(4); energy=energies)
+            mktempdir() do tmp
+                dir = mkdir(joinpath(tmp, "output"))
+                barrier = first_claim_barrier(tmp, 4, scan.name)
+                Main.eval(quote
+                    runscan($scan) do idx, energy
+                        $barrier
+                        file = joinpath($dir, makefilename($scan, idx))
+                        prop_capillary(125e-6, 3, :He, 0.8; λ0=800e-9, τfwhm=10e-15, energy,
+                                       trange=400e-15, λlims=(200e-9, 4e-6), shotnoise=false,
+                                       filepath=file)
+                        write(tempname($dir; cleanup=false), string(idx))
+                    end
+                end)
+                check_queue_workers(tmp, 4, scan.name)
+                files = readdir(dir)
+                @test filter(f -> endswith(f, ".h5"), files) == [makefilename(scan, i) for i in 1:16]
+                markers = [parse(Int, read(joinpath(dir, f), String)) for f in files if !endswith(f, ".h5")]
+                @test sort(markers) == eachindex(energies)
+            end
+            @test sort(workers()) == before
         end
-        @test length(readdir(td)) == length(energies)
+    else
+        @test_skip "local two-worker and repeated four-worker scan lifecycle"
     end
-end
 
-##
-@testset "manual filename in ScanHDF5Output" begin
-    energies = collect(range(5e-6, 10e-6; length=4))
-    scan = Scan("scantest_manualfilename", Scans.LocalExec(); energy=energies)
-    mktempdir() do td
-        runscan(scan) do scanidx, energy
-            prop_capillary(125e-6, 3, :He, 0.8; λ0=800e-9, τfwhm=10e-15, energy=energy,
-                        trange=400e-15, λlims=(200e-9, 4e-6), filepath=td, scan, scanidx,
-                        filename="newname")
+    @testset "ScanHDF5Output filename $filename" for filename in (nothing, "newname")
+        energies = collect(range(5e-6, 10e-6; length=4))
+        scan = Scan("scantest_autofilename", Scans.LocalExec(); energy=energies)
+        mktempdir() do dir
+            kwargs = isnothing(filename) ? (;) : (; filename)
+            written = runscan(scan) do scanidx, energy
+                prop_capillary(125e-6, 3, :He, 0.8; λ0=800e-9, τfwhm=10e-15, energy,
+                               trange=400e-15, λlims=(200e-9, 4e-6), shotnoise=false,
+                               filepath=dir, scan, scanidx, kwargs...)
+                return scanidx
+            end
+            @test written == eachindex(energies)
+            prefix = something(filename, scan.name)
+            @test readdir(dir) == [prefix * "_0000$i.h5" for i in eachindex(energies)]
         end
-        @test length(readdir(td)) == length(energies)
-    @test all(startswith.(readdir(td), "newname"))
     end
-end
 end

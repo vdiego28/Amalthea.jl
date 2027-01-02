@@ -61,8 +61,9 @@ dat = readdlm(joinpath(this_folder, "Couairon_PPT.csv"), ',') # ionrate [1/s] vs
 k = collect(range(12, 15, length=100))
 intensity = 10 .^ k .* 1e4 # W/m^2
 E = Tools.intensity_to_field.(intensity)
-ppt = Ionisation.ionrate_PPT(Ip, 800e-9, 1, 0, E)
-ppt_cycavg = Ionisation.ionrate_PPT(Ip, 800e-9, 1, 0, E; cycle_average=true)
+# No Stark shift in this comparison with fixed ionisation potential.
+ppt = Ionisation.ionrate_PPT(Ip, 800e-9, 1, 0, E; Δα=0.0)
+ppt_cycavg = Ionisation.ionrate_PPT(Ip, 800e-9, 1, 0, E; Δα=0.0, cycle_average=true)
 adk = Ionisation.ionrate_ADK(Ip, E)
 
 s = sortperm(dat[:, 1])

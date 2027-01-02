@@ -484,11 +484,14 @@ accumulated as `pto += ρ·E·P`, before the shared time-window and FFT stages.
 
 ### 10.2 EnvGrid envelope Raman
 
-The CUDA setup gains a c2c mode-averaged plan and complex time/frequency
-buffers. The time-domain intensity is `0.5·|E|²`; the ADE output remains real;
-the contribution is accumulated as `pto += E·(ρ·P)`. The existing field/RK
-buffers and EnvGrid Kerr path are reused. No `thg` branch exists for
-`RamanPolarEnv`.
+The mode-averaged envelope path uses a complex transform for the field.
+Compute the real intensity `0.5·|E|²` and accumulate `pto += E·(ρ·P)`.
+A single vibration or explicitly sampled GNLSE oscillator uses
+`native_set_raman_fft_samples`. Julia supplies the causal samples at the
+simulation density. The GPU shares the [real convolution plans](#104-envgrid-intermediate-broadening-raman-sio2-plan-07)
+and the setup transaction with silica. The oscillator bank retains the
+ADE. There is no `thg` branch for `RamanPolarEnv`. The earlier single-line
+ADE timings below describe the original implementation.
 
 ### 10.3 Eligibility, fallback, and verification
 
@@ -574,6 +577,12 @@ z-dependent configurations remain CPU-selected. On the RTX 5060 Ti it passed
 full-solve error `2.871085295458848e-15`.
 
 ### 10.7 Radial RealGrid PPT plasma (Plan 10)
+
+All resident PPT geometries share `CudaNativeSim::launch_ppt_rates`.
+The kernel treats a nonfinite absolute field like an above-table
+sample. The default policy uses the upper endpoint. Strict mode
+resets the device error flag on every call and checks it before the
+first cumulative scan. See [device rates and solver callbacks](PLANS.md#device-rates-and-solver-callbacks).
 
 Plan 10 extends the RealGrid radial state with one resident PPT plasma
 response. The flattened layout is column-major in the radial columns:

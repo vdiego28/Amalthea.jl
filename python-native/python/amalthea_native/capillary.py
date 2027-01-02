@@ -7,7 +7,7 @@ from . import materials
 from .envelope import NLSCALE, _EnvelopeModel, solve_envelope_model
 from .gnlse import PropagationResult
 from .grid import C, EnvGrid, RealGrid
-from .modes import MarcatiliMode
+from .modes import MarcatiliMode, _gradient_frame
 from .modal_inputs import mode_spec, needs_modal
 from .pulses import _ALIASES, prepare_inputs, pulse_metadata
 from .profiles import _GasProfile, _MixtureProfile
@@ -145,7 +145,10 @@ class _Capillary(_EnvelopeModel):
         self.beta[selected]=mode.beta(grid.omega[selected])
         self.alpha[selected]=mode.alpha(grid.omega[selected])
         self.omega0=omega0=2*math.pi*C/grid.reference_lambda
-        self.beta1=mode.dispersion(1,omega0)
+        self._gradient_beta1 = None
+        if real and not self.is_mixture and not callable(radius) and profile.kind == 'gradient':
+            self._gradient_beta1 = _gradient_frame(mode, profile.gas, omega0)
+        self.beta1=self._frame_beta1(0.)
         self.beta0=mode.beta(omega0)
         phase=self.beta-self.beta1*grid.omega if real else self.beta-self.beta1*(grid.omega-omega0)-self.beta0
         self.linop=-1j*phase-np.clip(self.alpha,0,3000)/2
@@ -175,12 +178,17 @@ class _Capillary(_EnvelopeModel):
         polarization=self.polarization(time,z=z)
         return np.fft.rfft(polarization*self.grid.towin)[:self.n]/scale*self.pre
 
+    def _frame_beta1(self, z):
+        if self._gradient_beta1 is not None:
+            return self._gradient_beta1(self.profile.density(z))
+        return self.mode.dispersion(1, self.omega0, z=z)
+
     def linear_operator(self,z):
         grid=self.grid
         omega=grid.omega[grid.sidx]
         neff=self.mode.neff(omega,z=z)
         nc=np.maximum(np.real(neff),1e-3)-1j*np.clip(np.imag(neff),0,3000*C/omega)
-        beta1=self.mode.dispersion(1,self.omega0,z=z)
+        beta1=self._frame_beta1(z)
         frame=beta1*(omega if grid.is_real else omega-self.omega0)
         output=np.zeros(self.n,dtype=complex)
         output[grid.sidx]=-1j*(omega/C*nc-frame)

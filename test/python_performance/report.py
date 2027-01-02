@@ -4,38 +4,108 @@ import argparse
 import json
 from pathlib import Path
 import sys
+import tomllib
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
-from run import statistics
+from run import below, check_durations, check_execution, numerical_pass, statistics
+
+with Path(__file__).with_name('cases.toml').open('rb') as config:
+    WORKLOADS = frozenset(tomllib.load(config)['cases'])
+
+# The Phase B data predates the sampled response and native projection.
+PHASE_B = 'f1d60ebe58f06ef99ace53b704fffee4559daafafcf09ae7aa266cbe4cc596c5'
+ADE_EXCLUSION = 'inadmissible: existing ADE versus FFT discretization'
+GRADIENT_FALLBACK = 'unavailable: Julia native eligibility fallback'
 
 
 def series(entry, metric):
     return [sample[metric] for sample in entry.get('samples',[])]
 
 
-def admitted(snapshot, case, entry):
-    return (not snapshot.get('smoke',True) and snapshot.get('status') in ('passed','passed_with_exclusions')
-            and case.get('status')=='passed' and not entry.get('status')
-            and statistics(series(entry,'complete_seconds'))['stable'])
+def admitted(case, backend, entry, legacy):
+    samples = entry.get('samples', [])
+    if entry.get('status') or not samples:
+        return False
+    for sample in samples:
+        if (sample.get('operation') != 'sample' or sample.get('requested_backend') != backend
+                or not below(sample.get('trajectory_error'), 1e-6)):
+            return False
+        try:
+            check_durations(sample)
+            check_execution(case, backend, sample.get('execution', sample), legacy_modal=legacy)
+        except ValueError:
+            return False
+    return statistics(series(entry, 'complete_seconds'))['stable']
+
+
+def verified_case(name, case, legacy):
+    if name not in WORKLOADS:
+        return False
+    paths = case.get('backends', {})
+    required = {'julia', 'rust', 'python', 'auto'}
+    checks = case.get('correctness', {})
+    if name == 'gnlse-kerr':
+        required.add('callback')
+        if not below(checks.get('callback_vs_python'), 1e-13):
+            return False
+    effect = checks.get('feature_effect')
+    if (case.get('status') != 'passed' or set(paths) != required
+            or type(effect) not in (int, float) or not 1e-5 < effect < float('inf')):
+        return False
+    active = required.copy()
+    rust = paths['rust']
+    if name == 'capillary-gradient':
+        if rust.get('status') != GRADIENT_FALLBACK or rust.get('samples') != []:
+            return False
+        try:
+            check_execution(name, 'rust', rust.get('check', {}))
+        except ValueError:
+            return False
+        active.remove('rust')
+    elif legacy and name in ('gnlse-raman', 'gnlse-raman-refinement') and rust.get('status'):
+        field_error = rust.get('errors', {}).get('field')
+        if (rust['status'] != ADE_EXCLUSION or rust.get('samples') != []
+                or type(field_error) not in (int, float) or not 1e-6 <= field_error < float('inf')):
+            return False
+        active.remove('rust')
+    counts = {len(paths[key].get('samples', [])) for key in active}
+    return (len(counts) == 1
+            and all(numerical_pass(name, key, checks.get(key, {}))
+                    and admitted(name, key, paths[key], legacy) for key in active))
+
+
+def verified_snapshot(snapshot):
+    cases = snapshot.get('cases', {})
+    legacy = snapshot.get('harness_hashes', {}).get('test/python_performance/run.py') == PHASE_B
+    exclusions = [dict(case=name, backend='rust', status=ADE_EXCLUSION)
+                  for name, case in cases.items()
+                  if case.get('backends', {}).get('rust', {}).get('status') == ADE_EXCLUSION]
+    status = 'passed_with_exclusions' if exclusions else 'passed'
+    return (snapshot.get('smoke') is False and bool(cases) and snapshot.get('status') == status
+            and snapshot.get('excluded_comparisons', []) == exclusions
+            and all(verified_case(name, case, legacy) for name, case in cases.items()))
 
 
 def counts(entry):
     pairs=set()
     for sample in entry.get('samples',[]):
         count=sample.get('execution',sample)
+        if any(type(count.get(k)) is not int for k in ('accepted_steps', 'rejected_steps')):
+            return 'incomplete'
         pairs.add((count['accepted_steps'],count['rejected_steps']))
     return ', '.join(f'{a}/{r}' for a,r in sorted(pairs)) or '—'
 
 
 def milliseconds(entry, metric):
-    values=series(entry,metric)
-    return f"{statistics(values)['median']*1000:.4f}" if values else '—'
+    try:
+        values = series(entry, metric)
+        return f"{statistics(values)['median']*1000:.4f}" if values else '—'
+    except (KeyError, ValueError):
+        return 'invalid'
 
 
 def render(snapshot):
-    accepted=(not snapshot.get('smoke',True) and snapshot.get('status') in ('passed','passed_with_exclusions')
-              and all(admitted(snapshot,case,entry) for case in snapshot.get('cases',{}).values()
-                      for entry in case['backends'].values() if not entry.get('status')))
+    accepted = verified_snapshot(snapshot)
     lines=['# Standalone Python post-repair snapshot','',f"Status: **{snapshot['status']}**.",'']
     lines += ['Controlled timings passed the recorded acceptance gates.' if accepted else
               '**Diagnostic data only. No accepted speedups or bottleneck ranking.**','']
@@ -65,13 +135,13 @@ def render(snapshot):
             lines += [f"| {backend} | {' | '.join(formatted)} |"]
         lines += ['']
         auto=case['backends'].get('auto')
-        if accepted and auto and admitted(snapshot,case,auto):
+        if accepted:
             total=statistics(series(auto,'complete_seconds'))['median']
             setup=statistics(series(auto,'setup_seconds'))['median']
             ranking.append((total,name,setup/total))
             for baseline in ('julia','rust','python'):
                 entry=case['backends'].get(baseline)
-                if entry and admitted(snapshot,case,entry):
+                if entry and not entry.get("status"):
                     left,right=series(entry,'complete_seconds'),series(auto,'complete_seconds')
                     if len(left)!=len(right):raise ValueError('unpaired timing samples')
                     ratio=statistics([a/b for a,b in zip(left,right)])

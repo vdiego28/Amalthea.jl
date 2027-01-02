@@ -22,154 +22,43 @@ for ii = 1:3
 end
 end
 
-@testset "field" begin
-a = 13e-6
-gas = :Ar
-pres = 5
-τ = 30e-15
-λ0 = 800e-9
-L = 5e-2
+@testset "$GridType pressure profiles" for GridType in (Grid.RealGrid, Grid.EnvGrid)
+    a, gas, pres, λ0, L = 13e-6, :Ar, 5, 800e-9, 5e-2
+    grid = GridType(L, λ0, (160e-9, 3000e-9), 0.5e-12)
+    inputs = Fields.GaussField(; λ0, τfwhm=30e-15, energy=1e-6)
+    kerr = GridType === Grid.RealGrid ? Nonlinear.Kerr_field : Nonlinear.Kerr_env
+    _, energyfunω = Fields.energyfuncs(grid)
+    function propagate(profile)
+        if isnothing(profile)
+            density = PhysData.density(gas, pres)
+            densityfun = z -> density
+            mode = Capillary.MarcatiliMode(a, gas, pres; loss=false)
+            linop, βfun!, _, _ = LinearOps.make_const_linop(grid, mode, λ0)
+        else
+            coren, densityfun = Capillary.gradient(gas, profile...)
+            mode = Capillary.MarcatiliMode(a, coren; loss=false)
+            linop, βfun! = LinearOps.make_linop(grid, mode, λ0)
+        end
+        Eω, transform, FT = Amalthea.setup(
+            grid, densityfun, (kerr(PhysData.γ3_gas(gas)),), inputs, βfun!, z -> Modes.Aeff(mode; z))
+        stats = Stats.collect_stats(grid, Eω, Stats.ω0(grid), Stats.energy(grid, energyfunω))
+        output = Output.MemoryOutput(0, L, 201, stats)
+        Amalthea.run(Eω, grid, linop, transform, FT, output; status_period=10)
+        @test output["z"] == collect(range(0, L; length=201))
+        return output["Eω"][grid.sidx, :]
+    end
 
-# Common setup
-grid = Grid.RealGrid(L, λ0, (160e-9, 3000e-9), 0.5e-12)
-inputs = Fields.GaussField(λ0=λ0, τfwhm=τ, energy=1e-6)
-responses = (Nonlinear.Kerr_field(PhysData.γ3_gas(gas)),)
-
-# Constant
-dens0 = PhysData.density(gas, pres)
-dens(z) = dens0
-m = Capillary.MarcatiliMode(a, gas, pres, loss=false)
-aeff(z) = Modes.Aeff(m, z=z)
-_, energyfunω = Fields.energyfuncs(grid)
-linop, βfun!, _, _ = LinearOps.make_const_linop(grid, m, λ0)
-Eω, transform, FT = Amalthea.setup(
-    grid, dens, responses, inputs, βfun!, aeff)
-statsfun = Stats.collect_stats(grid, Eω,
-                               Stats.ω0(grid),
-                               Stats.energy(grid, energyfunω))
-output_const = Output.MemoryOutput(0, grid.zmax, 201, statsfun)
-Amalthea.run(Eω, grid, linop, transform, FT, output_const, status_period=10)
-
-# Gradient
-coren, densityfun = Capillary.gradient(gas, L, pres, pres)
-m = Capillary.MarcatiliMode(a, coren, loss=false)
-aeff(z) = Modes.Aeff(m, z=z)
-_, energyfunω = Fields.energyfuncs(grid)
-linop, βfun! = LinearOps.make_linop(grid, m, λ0)
-Eω, transform, FT = Amalthea.setup(
-    grid, densityfun, responses, inputs, βfun!, aeff)
-statsfun = Stats.collect_stats(grid, Eω,
-                               Stats.ω0(grid),
-                               Stats.energy(grid, energyfunω))
-output_grad = Output.MemoryOutput(0, grid.zmax, 201, statsfun)
-Amalthea.run(Eω, grid, linop, transform, FT, output_grad, status_period=10)
-
-# Gradient array
-coren, densityfun = Capillary.gradient(gas, [0,L], [pres, pres]);
-m = Capillary.MarcatiliMode(a, coren, loss=false)
-aeff(z) = Modes.Aeff(m, z=z)
-_, energyfunω = Fields.energyfuncs(grid)
-linop, βfun! = LinearOps.make_linop(grid, m, λ0)
-Eω, transform, FT = Amalthea.setup(
-    grid, densityfun, responses, inputs, βfun!, aeff)
-statsfun = Stats.collect_stats(grid, Eω,
-                               Stats.ω0(grid),
-                               Stats.energy(grid, energyfunω))
-output_grad_array = Output.MemoryOutput(0, grid.zmax, 201, statsfun)
-Amalthea.run(Eω, grid, linop, transform, FT, output_grad_array, status_period=10)
-
-# A two-point `Capillary.gradient` with p0==p1 (density constant in z)
-# builds a `ZDepLinopMarcatili` (Phase 7's analytic β1(z) closed form,
-# native-eligible), compared here against a genuinely constant-linop
-# mode (`make_const_linop`, Phase 1's precomputed-once-in-Julia β1). Both
-# native paths are individually correct, and Phase 7's β1 is deliberately
-# more accurate than Julia's own adaptive-FD `Modes.dispersion` (see
-# docs/dev/native-port/BETA1_ANALYTIC.md) — a tiny, real, per-ω-bin difference
-# that accumulates coherently over z and ω, at the ~1e-4 tier
-# BETA1_ANALYTIC.md documents. (An earlier version of this test used a
-# `< 0.15` tolerance here, based on a measurement that turned out to be
-# inflated ~500x by a real bug: `Capillary.jl`'s `dγ0`/`dnwg0` derivatives
-# were computed at Julia's *default* BigFloat precision (256 bits), which
-# does not always converge for the `neff_wg` Bessel-root closure at small
-# core radius — fixed by computing them at a fixed 1024-bit precision
-# instead. Do not revert to the wider tolerance; if this fails again,
-# suspect a similar precision-convergence issue, not "the known Phase 7
-# divergence", and verify with an independent higher-order/higher-precision
-# BigFloat derivative before touching the tolerance.)
-rel_grad = norm(output_grad.data["Eω"][grid.sidx, :] - output_const.data["Eω"][grid.sidx, :]) /
-           norm(output_const.data["Eω"][grid.sidx, :])
-rel_grad_array = norm(output_grad_array.data["Eω"][grid.sidx, :] - output_const.data["Eω"][grid.sidx, :]) /
-                 norm(output_const.data["Eω"][grid.sidx, :])
-@test rel_grad < 1e-3
-@test rel_grad_array < 1e-3
-end
-
-@testset "envelope" begin
-a = 13e-6
-gas = :Ar
-pres = 5
-τ = 30e-15
-λ0 = 800e-9
-L = 5e-2
-
-# Common setup
-grid = Grid.EnvGrid(L, λ0, (160e-9, 3000e-9), 0.5e-12)
-inputs = Fields.GaussField(λ0=λ0, τfwhm=τ, energy=1e-6)
-responses = (Nonlinear.Kerr_env(PhysData.γ3_gas(gas)),)
-
-# Constant
-dens0 = PhysData.density(gas, pres)
-dens(z) = dens0
-m = Capillary.MarcatiliMode(a, gas, pres, loss=false)
-aeff(z) = Modes.Aeff(m, z=z)
-_, energyfunω = Fields.energyfuncs(grid);
-linop, βfun!, _, _ = LinearOps.make_const_linop(grid, m, λ0);
-Eω, transform, FT = Amalthea.setup(grid, dens, responses, inputs, βfun!, aeff)
-statsfun = Stats.collect_stats(grid, Eω,
-                               Stats.ω0(grid),
-                               Stats.energy(grid, energyfunω))
-output_const = Output.MemoryOutput(0, grid.zmax, 201, statsfun)
-Amalthea.run(Eω, grid, linop, transform, FT, output_const, status_period=10)
-
-# Gradient
-coren, densityfun = Capillary.gradient(gas, L, pres, pres)
-m = Capillary.MarcatiliMode(a, coren, loss=false)
-aeff(z) = Modes.Aeff(m, z=z)
-_, energyfunω = Fields.energyfuncs(grid)
-linop, βfun! = LinearOps.make_linop(grid, m, λ0)
-Eω, transform, FT = Amalthea.setup(
-    grid, densityfun, responses, inputs, βfun!, aeff)
-statsfun = Stats.collect_stats(grid, Eω,
-                               Stats.ω0(grid),
-                               Stats.energy(grid, energyfunω))
-output_grad = Output.MemoryOutput(0, grid.zmax, 201, statsfun)
-Amalthea.run(Eω, grid, linop, transform, FT, output_grad, status_period=10)
-
-# Gradient array
-coren, densityfun = Capillary.gradient(gas, [0,L], [pres, pres]);
-m = Capillary.MarcatiliMode(a, coren, loss=false)
-aeff(z) = Modes.Aeff(m, z=z)
-_, energyfunω = Fields.energyfuncs(grid)
-linop, βfun! = LinearOps.make_linop(grid, m, λ0)
-Eω, transform, FT = Amalthea.setup(
-    grid, densityfun, responses, inputs, βfun!, aeff)
-statsfun = Stats.collect_stats(grid, Eω,
-                               Stats.ω0(grid),
-                               Stats.energy(grid, energyfunω))
-output_grad_array = Output.MemoryOutput(0, grid.zmax, 201, statsfun)
-Amalthea.run(Eω, grid, linop, transform, FT, output_grad_array, status_period=10)
-
-# See the "field" testset's comment above (Phase 7 β1 deliberate divergence,
-# now correctly at its documented ~1e-4-and-below tier after fixing the
-# BigFloat-precision bug in `Capillary.jl`). Measured envelope-grid
-# discrepancy here is ~5e-10 — tighter than the field-grid case since this
-# config's bandwidth is narrower.
-rel_grad = norm(output_grad.data["Eω"][grid.sidx, :] - output_const.data["Eω"][grid.sidx, :]) /
-           norm(output_const.data["Eω"][grid.sidx, :])
-rel_grad_array = norm(output_grad_array.data["Eω"][grid.sidx, :] - output_const.data["Eω"][grid.sidx, :]) /
-                 norm(output_const.data["Eω"][grid.sidx, :])
-@test rel_grad < 1e-7
-@test rel_grad_array < 1e-7
+    reference = propagate(nothing)
+    @test norm(reference[:, end] - reference[:, 1]) > 1e-3 * norm(reference[:, 1])
+    # The analytic β₁(z) and precomputed finite-difference β₁ have a real
+    # phase difference (see BETA1_ANALYTIC.md). A 256-bit derivative once
+    # inflated this by ~500×. Preserve both bounds across the 201 saves.
+    limit = GridType === Grid.RealGrid ? 1e-3 : 1e-7
+    @testset "profile $profile" for profile in ((L, pres, pres), ([0, L], [pres, pres]))
+        rel = norm(propagate(profile) - reference) / norm(reference)
+        @info "Flat gradient relative field error" GridType profile rel
+        @test rel < limit
+    end
 end
 
 end

@@ -40,11 +40,18 @@ statsfun = Stats.default(grid, Eω, m, linop, transform;
                          gas=(gas, gas), windows=((150e-9, 300e-9),), userfuns=(ppwin,))
 output = Output.MemoryOutput(0, grid.zmax, 201, statsfun) # statsfun
 
+function mixture_plot_data(output)
+    stats = copy(output["stats"])
+    # Both components are Ar. Plot their total number density at each step.
+    stats["density"] = vec(sum(stats["density"]; dims=1))
+    return Dict("stats" => stats, "simulation_type" => output["simulation_type"])
+end
+
 Amalthea.run(Eω, grid, linop, transform, FT, output)
 
 ##
 Plotting.pygui(true)
-Plotting.stats(output)
+Plotting.stats(mixture_plot_data(output))
 Plotting.prop_2D(output)
 Plotting.time_1D(output, [5e-2, 10e-2, 11e-2])
 Plotting.spec_1D(output, [5e-2, 10e-2, 11e-2])

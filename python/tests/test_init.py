@@ -1,99 +1,32 @@
+"""Lazy bridge initialization with no Julia process or project writes."""
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
 import pytest
-from unittest.mock import MagicMock, patch
-import amalthea
 
-@patch('amalthea.LunaOutput')
-@patch('amalthea.get_julia')
-@patch('amalthea.translate_kwargs')
-def test_prop_capillary(mock_translate_kwargs, mock_get_julia, mock_LunaOutput):
-    """Test prop_capillary string gas and list pressure conversion."""
-    mock_translate_kwargs.return_value = {'lambda0': 800e-9}
-    mock_jl = MagicMock()
-    mock_luna = MagicMock()
-    mock_get_julia.return_value = (mock_jl, mock_luna)
+from amalthea import _julia
 
-    mock_symbol = MagicMock()
-    mock_jl.Symbol.return_value = mock_symbol
 
-    radius = 100e-6
-    flength = 0.1
-    gas = "He"
-    pressure = [0.0, 1.0]
+@pytest.mark.parametrize("configured", [False, True])
+def test_load_local_package_once(monkeypatch, configured):
+    pkg, main = Mock(), Mock()
+    monkeypatch.setitem(sys.modules, "juliapkg", pkg)
+    monkeypatch.setitem(sys.modules, "juliacall", SimpleNamespace(Main=main))
+    monkeypatch.setattr(_julia, "_jl", None)
+    monkeypatch.setattr(_julia, "Amalthea", None)
+    monkeypatch.setenv("JULIA", "fallback-julia")
+    # Track the variable even when the wrapper assigns it for the first time.
+    monkeypatch.setenv("PYTHON_JULIAPKG_JULIA", "selected-julia" if configured else "")
 
-    result = amalthea.prop_capillary(radius, flength, gas, pressure, test_arg=1)
-
-    mock_translate_kwargs.assert_called_once_with({'test_arg': 1})
-    mock_jl.Symbol.assert_called_once_with("He")
-    mock_luna.prop_capillary.assert_called_once_with(
-        radius, flength, mock_symbol, (0.0, 1.0), lambda0=800e-9
+    for _ in range(2):
+        assert _julia.get_julia() == (main, main.Amalthea)
+    assert os.environ["PYTHON_JULIAPKG_JULIA"] == ("selected-julia" if configured else "fallback-julia")
+    pkg.require_julia.assert_called_once_with("1.10")
+    pkg.add.assert_called_once_with(
+        "Amalthea", uuid="2a0a82e6-4dc7-4219-a2c1-d2369ab6895d", dev=True,
+        path=str(Path(__file__).resolve().parents[2]),
     )
-    mock_LunaOutput.assert_called_once_with(mock_luna.prop_capillary.return_value)
-    assert result == mock_LunaOutput.return_value
-
-
-@patch('amalthea.LunaOutput')
-@patch('amalthea.get_julia')
-@patch('amalthea.translate_kwargs')
-def test_prop_capillary_no_conversion(mock_translate_kwargs, mock_get_julia, mock_LunaOutput):
-    """Test prop_capillary with non-string gas and scalar pressure (no conversion)."""
-    mock_translate_kwargs.return_value = {}
-    mock_jl = MagicMock()
-    mock_luna = MagicMock()
-    mock_get_julia.return_value = (mock_jl, mock_luna)
-
-    radius = 100e-6
-    flength = 0.1
-    gas = MagicMock() # Not a string
-    pressure = 1.0 # Not a list/tuple
-
-    result = amalthea.prop_capillary(radius, flength, gas, pressure)
-
-    mock_jl.Symbol.assert_not_called()
-    mock_luna.prop_capillary.assert_called_once_with(
-        radius, flength, gas, 1.0
-    )
-
-
-@patch('amalthea.LunaOutput')
-@patch('amalthea.get_julia')
-@patch('amalthea.translate_kwargs')
-def test_prop_gnlse(mock_translate_kwargs, mock_get_julia, mock_LunaOutput):
-    """Test prop_gnlse list betas conversion."""
-    mock_translate_kwargs.return_value = {'lambda0': 800e-9}
-    mock_jl = MagicMock()
-    mock_luna = MagicMock()
-    mock_get_julia.return_value = (mock_jl, mock_luna)
-
-    gamma = 0.1
-    flength = 0.001
-    betas = [0.0, 0.0, -1e-26]
-
-    result = amalthea.prop_gnlse(gamma, flength, betas, test_arg=1)
-
-    mock_translate_kwargs.assert_called_once_with({'test_arg': 1})
-    mock_luna.prop_gnlse.assert_called_once_with(
-        gamma, flength, (0.0, 0.0, -1e-26), lambda0=800e-9
-    )
-    mock_LunaOutput.assert_called_once_with(mock_luna.prop_gnlse.return_value)
-    assert result == mock_LunaOutput.return_value
-
-
-@patch('amalthea.LunaOutput')
-@patch('amalthea.get_julia')
-@patch('amalthea.translate_kwargs')
-def test_prop_gnlse_no_conversion(mock_translate_kwargs, mock_get_julia, mock_LunaOutput):
-    """Test prop_gnlse with non-list betas (no conversion)."""
-    mock_translate_kwargs.return_value = {}
-    mock_jl = MagicMock()
-    mock_luna = MagicMock()
-    mock_get_julia.return_value = (mock_jl, mock_luna)
-
-    gamma = 0.1
-    flength = 0.001
-    betas = MagicMock() # Not a list/tuple
-
-    result = amalthea.prop_gnlse(gamma, flength, betas)
-
-    mock_luna.prop_gnlse.assert_called_once_with(
-        gamma, flength, betas
-    )
+    main.seval.assert_called_once_with("using Amalthea")

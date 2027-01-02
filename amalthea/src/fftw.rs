@@ -17,7 +17,7 @@
 //! the algorithm and therefore the summation order. To get bit-parity at
 //! integration (Phase 1+), the flag here must match the one `FFTW.jl` used for
 //! the run under test — Luna's package default is `:patient`, but its **test**
-//! suite uses `:estimate` (see `CLAUDE.md`). The flag is a parameter for exactly
+//! suite uses `:estimate` (see `test/runtests.jl`). The flag is a parameter for exactly
 //! this reason. `FFTW_UNALIGNED` is always set so the new-array execute variants
 //! are safe on arbitrary Rust `Vec` buffers.
 
@@ -725,6 +725,8 @@ impl RealFft3d {
         let f = flags | FFTW_UNALIGNED;
         let _guard = PLANNER_LOCK.lock().unwrap();
         let (r2c, c2r) = api.with_nthreads_plan(nthreads, || unsafe {
+            #[cfg(test)]
+            tests::observe_planner(api);
             let r2c = (api.plan_r2c_3d)(
                 n_x as c_int,
                 n_y as c_int,
@@ -840,6 +842,8 @@ impl ComplexFft3d {
         let f = flags | FFTW_UNALIGNED;
         let _guard = PLANNER_LOCK.lock().unwrap();
         let (fwd, inv) = api.with_nthreads_plan(nthreads, || unsafe {
+            #[cfg(test)]
+            tests::observe_planner(api);
             let fwd = (api.plan_dft_3d)(
                 n_x as c_int,
                 n_y as c_int,
@@ -1153,467 +1157,319 @@ impl Drop for SplitRealFft1d {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use num_complex::Complex;
+    use crate::transforms::tests::{close, dft};
+    use num_complex::Complex64 as C;
+    use std::cell::Cell;
 
-    /// Try to load FFTW for tests; return None to "skip" (the Rust analog of the
-    /// Julia skip-guard) when no FFTW is installed on the test host.
+    const POISON: C = C::new(f64::NAN, f64::NAN);
+
     fn try_api() -> Option<FftwApi> {
         let path = std::env::var("AMALTHEA_FFTW_LIB").ok();
-        FftwApi::load(path.as_deref()).ok()
+        match FftwApi::load(path.as_deref()) {
+            Ok(api) => Some(api),
+            Err(e) if path.is_some() => panic!("cannot load requested FFTW {path:?}: {e}"),
+            Err(e) => {
+                eprintln!(
+                    "skip {}: no system FFTW ({e})",
+                    std::thread::current().name().unwrap_or("FFTW test")
+                );
+                None
+            }
+        }
     }
 
     #[test]
     fn c2c_roundtrip() {
-        let api = match try_api() {
-            Some(a) => a,
-            None => {
-                eprintln!("skip c2c_roundtrip: no FFTW found");
-                return;
+        let Some(api) = try_api() else { return };
+        for n in [15, 16] {
+            let plan = ComplexFft1d::new(&api, n, FFTW_ESTIMATE);
+            let mut x: Vec<_> = (0..n)
+                .map(|i| C::new((i as f64).sin(), (0.3 * i as f64).cos()))
+                .collect();
+            let orig = x.clone();
+            let mut spec = vec![POISON; n];
+            let mut back = vec![POISON; n];
+            plan.forward(&mut x, &mut spec);
+            assert_eq!(x, orig);
+            close(&spec, &dft(&orig, false));
+            plan.inverse(&mut spec, &mut back);
+            for i in 0..n {
+                assert!(
+                    (back[i] / n as f64 - orig[i]).norm() < 1e-13,
+                    "c2c {n}, {i}"
+                );
             }
-        };
-        let n = 16;
-        let plan = ComplexFft1d::new(&api, n, FFTW_ESTIMATE);
-        let mut x: Vec<Complex<f64>> = (0..n)
-            .map(|i| Complex::new((i as f64).sin(), (0.3 * i as f64).cos()))
-            .collect();
-        let orig = x.clone();
-        let mut spec = vec![Complex::new(0.0, 0.0); n];
-        let mut back = vec![Complex::new(0.0, 0.0); n];
-        plan.forward(&mut x, &mut spec);
-        plan.inverse(&mut spec, &mut back);
-        // ifft(fft(x)) = n*x ; normalize and compare.
-        for i in 0..n {
-            let r = back[i] / n as f64;
-            assert!(
-                (r - orig[i]).norm() < 1e-12,
-                "c2c roundtrip mismatch at {i}"
-            );
         }
     }
 
     #[test]
     fn r2c_roundtrip() {
-        let api = match try_api() {
-            Some(a) => a,
-            None => {
-                eprintln!("skip r2c_roundtrip: no FFTW found");
-                return;
+        let Some(api) = try_api() else { return };
+        for n in [31, 32] {
+            let plan = RealFft1d::new(&api, n, FFTW_ESTIMATE);
+            let mut t: Vec<_> = (0..n).map(|i| (0.5 * i as f64).sin()).collect();
+            let orig = t.clone();
+            assert_eq!(plan.nspec(), n / 2 + 1);
+            let mut spec = vec![POISON; plan.nspec()];
+            let mut back = vec![f64::NAN; n];
+            plan.forward(&mut t, &mut spec);
+            assert_eq!(t, orig);
+            let expected = dft(
+                &orig.iter().copied().map(C::from).collect::<Vec<_>>(),
+                false,
+            );
+            close(&spec, &expected[..plan.nspec()]);
+            plan.inverse(&mut spec, &mut back);
+            for i in 0..n {
+                assert!((back[i] / n as f64 - orig[i]).abs() < 1e-13, "r2c {n}, {i}");
             }
-        };
-        let n = 32;
-        let plan = RealFft1d::new(&api, n, FFTW_ESTIMATE);
-        let mut t: Vec<f64> = (0..n).map(|i| (0.5 * i as f64).sin()).collect();
-        let orig = t.clone();
-        let mut spec = vec![Complex::new(0.0, 0.0); plan.nspec()];
-        let mut back = vec![0.0f64; n];
-        plan.forward(&mut t, &mut spec);
-        plan.inverse(&mut spec, &mut back);
-        for i in 0..n {
+        }
+    }
+
+    // FFTW.fft(reshape(ComplexF64.(1:24), 4,3,2), (1,2,3)) in Julia,
+    // with the last temporal bin omitted for rfft. Round trips alone
+    // cannot distinguish a transposed pair of plans (MATH §3.4).
+    fn check_julia_spectrum(spec: &[C], nt: usize) {
+        assert_eq!(spec.len(), nt * 3 * 2);
+        for (idx, &value) in spec.iter().enumerate() {
+            let bin = (idx % nt, idx / nt % 3, idx / (nt * 3));
+            let expected = match bin {
+                (0, 0, 0) => C::new(300., 0.),
+                (1, 0, 0) => C::new(-12., 12.),
+                (2, 0, 0) => C::new(-12., 0.),
+                (3, 0, 0) => C::new(-12., -12.),
+                (0, 1, 0) => C::new(-48., 27.712812921102035),
+                (0, 2, 0) => C::new(-48., -27.712812921102035),
+                (0, 0, 1) => C::new(-144., 0.),
+                _ => C::default(),
+            };
             assert!(
-                (back[i] / n as f64 - orig[i]).abs() < 1e-12,
-                "r2c roundtrip mismatch at {i}"
+                (value - expected).norm() < 1e-13,
+                "bin {bin:?}: {value} vs {expected}"
             );
         }
     }
 
-    /// Cross-validates `RealFft3d`'s dimension order (reversed `(n_x,n_y,n_t)`
-    /// passed to FFTW for Julia's column-major `(n_t,n_y,n_x)`) against a
-    /// literal reference computed independently in Julia:
-    /// `FFTW.rfft(reshape(Float64.(1:24), 4,3,2), (1,2,3))`. A pure Rust
-    /// round-trip test (forward+inverse self-consistency) cannot catch a
-    /// dimension-order bug — forward/inverse would still round-trip
-    /// correctly even if transposed relative to Julia's convention — so this
-    /// compares actual spectral values, not just round-trip agreement. See
-    /// MATH.md §3.4.
     #[test]
     fn r2c_3d_matches_julia_reference() {
-        let api = match try_api() {
-            Some(a) => a,
-            None => {
-                eprintln!("skip r2c_3d_matches_julia_reference: no FFTW found");
-                return;
-            }
-        };
-        let (n_t, n_y, n_x) = (4usize, 3usize, 2usize);
-        let plan = RealFft3d::new(&api, n_t, n_y, n_x, FFTW_ESTIMATE, 1);
-
-        // Column-major (n_t,n_y,n_x): reshape(Float64.(1:24), 4,3,2) in Julia.
-        let mut x: Vec<f64> = (1..=24).map(|v| v as f64).collect();
-        let nspec = plan.nspec();
-        let mut spec = vec![Complex::new(0.0, 0.0); nspec * n_y * n_x];
+        let Some(api) = try_api() else { return };
+        let plan = RealFft3d::new(&api, 4, 3, 2, FFTW_ESTIMATE, 1);
+        assert_eq!(plan.nspec(), 3);
+        let mut x: Vec<_> = (1..=24).map(f64::from).collect();
+        let orig = x.clone();
+        let mut spec = vec![POISON; 18];
         plan.forward(&mut x, &mut spec);
-
-        // Julia: FFTW.rfft(x, (1,2,3))[i,j,k], column-major (nspec,n_y,n_x).
-        let expected: [(usize, usize, usize, f64, f64); 6] = [
-            (0, 0, 0, 300.0, 0.0),
-            (1, 0, 0, -12.0, 12.0),
-            (2, 0, 0, -12.0, 0.0),
-            (0, 1, 0, -48.0, 27.712812921102035),
-            (0, 2, 0, -48.0, -27.712812921102035),
-            (0, 0, 1, -144.0, 0.0),
-        ];
-        for (i, j, k, re, im) in expected {
-            let idx = i + nspec * (j + n_y * k);
-            let got = spec[idx];
-            assert!(
-                (got.re - re).abs() < 1e-9 && (got.im - im).abs() < 1e-9,
-                "r2c_3d mismatch at ({i},{j},{k}): got {got}, expected {re}+{im}i"
-            );
-        }
-        // Everything else in this particular input is exactly zero.
-        for k in 0..n_x {
-            for j in 0..n_y {
-                for i in 0..nspec {
-                    if expected
-                        .iter()
-                        .any(|&(ei, ej, ek, ..)| ei == i && ej == j && ek == k)
-                    {
-                        continue;
-                    }
-                    let idx = i + nspec * (j + n_y * k);
-                    assert!(
-                        spec[idx].norm() < 1e-9,
-                        "expected ~0 at ({i},{j},{k}), got {}",
-                        spec[idx]
-                    );
-                }
-            }
-        }
-
-        // Round-trip: irfft(rfft(x)) == n_t*n_y*n_x * x. c2r destroys `spec`,
-        // so this also exercises that spec is scratch, not reusable after.
-        let mut back = vec![0.0f64; n_t * n_y * n_x];
+        assert_eq!(x, orig);
+        check_julia_spectrum(&spec, 3);
+        let mut back = vec![f64::NAN; 24];
         plan.inverse(&mut spec, &mut back);
-        let norm = (n_t * n_y * n_x) as f64;
-        for i in 0..back.len() {
+        for i in 0..24 {
             assert!(
-                (back[i] / norm - x[i]).abs() < 1e-9,
-                "r2c_3d roundtrip mismatch at {i}"
+                (back[i] / 24. - orig[i]).abs() < 1e-13,
+                "r2c_3d roundtrip at {i}"
             );
         }
     }
 
-    /// Cross-validates `ComplexFft3d`'s dimension order against
-    /// `FFTW.fft(reshape(ComplexF64.(1:24), 4,3,2), (1,2,3))` (Phase D.3,
-    /// docs/dev/BACKLOG.md) — the complex counterpart of `r2c_3d_matches_julia_reference`.
-    /// Full-length spectrum (no conjugate-symmetric halving), so all 24
-    /// entries are checked against the Julia reference, not just 6.
     #[test]
     fn c2c_3d_matches_julia_reference() {
-        let api = match try_api() {
-            Some(a) => a,
-            None => {
-                eprintln!("skip c2c_3d_matches_julia_reference: no FFTW found");
-                return;
-            }
-        };
-        let (n_t, n_y, n_x) = (4usize, 3usize, 2usize);
-        let plan = ComplexFft3d::new(&api, n_t, n_y, n_x, FFTW_ESTIMATE, 1);
-
-        let mut x: Vec<Complex<f64>> = (1..=24).map(|v| Complex::new(v as f64, 0.0)).collect();
+        let Some(api) = try_api() else { return };
+        let plan = ComplexFft3d::new(&api, 4, 3, 2, FFTW_ESTIMATE, 1);
+        let mut x: Vec<_> = (1..=24).map(|v| C::from(v as f64)).collect();
         let orig = x.clone();
-        let ntot = n_t * n_y * n_x;
-        let mut spec = vec![Complex::new(0.0, 0.0); ntot];
+        let mut spec = vec![POISON; 24];
         plan.forward(&mut x, &mut spec);
-
-        // Julia: FFTW.fft(x, (1,2,3))[i,j,k], column-major (n_t,n_y,n_x).
-        let expected: [(usize, usize, usize, f64, f64); 6] = [
-            (0, 0, 0, 300.0, 0.0),
-            (1, 0, 0, -12.0, 12.0),
-            (2, 0, 0, -12.0, 0.0),
-            (0, 1, 0, -48.0, 27.712812921102035),
-            (0, 2, 0, -48.0, -27.712812921102035),
-            (0, 0, 1, -144.0, 0.0),
-        ];
-        for (i, j, k, re, im) in expected {
-            let idx = i + n_t * (j + n_y * k);
-            let got = spec[idx];
-            assert!(
-                (got.re - re).abs() < 1e-9 && (got.im - im).abs() < 1e-9,
-                "c2c_3d mismatch at ({i},{j},{k}): got {got}, expected {re}+{im}i"
-            );
-        }
-
-        let mut back = vec![Complex::new(0.0, 0.0); ntot];
+        assert_eq!(x, orig);
+        check_julia_spectrum(&spec, 4);
+        let mut back = vec![POISON; 24];
         plan.inverse(&mut spec, &mut back);
-        let norm = ntot as f64;
-        for i in 0..ntot {
+        for i in 0..24 {
             assert!(
-                (back[i] / norm - orig[i]).norm() < 1e-9,
-                "c2c_3d roundtrip mismatch at {i}"
+                (back[i] / 24. - orig[i]).norm() < 1e-13,
+                "c2c_3d roundtrip at {i}"
             );
         }
     }
 
-    /// docs/dev/BACKLOG.md S1 item 6, Phase 0: the new split (SoA) c2c plan must match
-    /// the existing AoS `ComplexFft1d` plan bit-for-bit on the same input —
-    /// both are the same underlying FFTW plan class/algorithm (`FFTW_ESTIMATE`,
-    /// same `fftw_iodim` describing the same transform), just a different
-    /// buffer layout, so this is an exact comparison, not tolerance-based.
+    fn same_bits(a: f64, b: f64, i: usize) {
+        assert!(a.is_finite() && b.is_finite(), "nonfinite result at {i}");
+        assert_eq!(a.to_bits(), b.to_bits(), "sample {i}: {a} vs {b}");
+    }
+
+    fn compare_split(real: &[f64], imag: &[f64], aos: &[C]) {
+        assert_eq!(real.len(), aos.len());
+        assert_eq!(imag.len(), aos.len());
+        for (i, z) in aos.iter().enumerate() {
+            same_bits(real[i], z.re, i);
+            same_bits(imag[i], z.im, i);
+        }
+    }
+
+    // S1 item 6 requires exact interleaved/split agreement in both directions.
     #[test]
     fn split_c2c_matches_aos_c2c() {
-        let api = match try_api() {
-            Some(a) => a,
-            None => {
-                eprintln!("skip split_c2c_matches_aos_c2c: no FFTW found");
-                return;
-            }
-        };
+        let Some(api) = try_api() else { return };
         let n = 16;
-        let x: Vec<Complex<f64>> = (0..n)
-            .map(|i| Complex::new((i as f64).sin(), (0.3 * i as f64).cos()))
+        let x: Vec<C> = (0..n)
+            .map(|i| C::new((i as f64).sin(), (0.3 * i as f64).cos()))
             .collect();
 
         let aos_plan = ComplexFft1d::new(&api, n, FFTW_ESTIMATE);
         let mut aos_in = x.clone();
-        let mut aos_fwd = vec![Complex::new(0.0, 0.0); n];
+        let mut aos_fwd = vec![POISON; n];
         aos_plan.forward(&mut aos_in, &mut aos_fwd);
-        let mut aos_spec_copy = aos_fwd.clone();
-        let mut aos_back = vec![Complex::new(0.0, 0.0); n];
-        aos_plan.inverse(&mut aos_spec_copy, &mut aos_back);
+        let mut aos_back = vec![POISON; n];
 
         let split_plan = SplitComplexFft1d::new(&api, n, FFTW_ESTIMATE);
         let (mut in_re, mut in_im): (Vec<f64>, Vec<f64>) = x.iter().map(|c| (c.re, c.im)).collect();
-        let mut fwd_re = vec![0.0f64; n];
-        let mut fwd_im = vec![0.0f64; n];
+        let mut fwd_re = vec![f64::NAN; n];
+        let mut fwd_im = vec![f64::NAN; n];
         split_plan.forward(&mut in_re, &mut in_im, &mut fwd_re, &mut fwd_im);
-        for i in 0..n {
-            assert_eq!(
-                fwd_re[i], aos_fwd[i].re,
-                "split c2c forward re mismatch at {i}"
-            );
-            assert_eq!(
-                fwd_im[i], aos_fwd[i].im,
-                "split c2c forward im mismatch at {i}"
-            );
-        }
-
-        let (mut spec_re, mut spec_im) = (fwd_re.clone(), fwd_im.clone());
-        let mut back_re = vec![0.0f64; n];
-        let mut back_im = vec![0.0f64; n];
-        split_plan.inverse(&mut spec_re, &mut spec_im, &mut back_re, &mut back_im);
-        for i in 0..n {
-            assert_eq!(
-                back_re[i], aos_back[i].re,
-                "split c2c inverse re mismatch at {i}"
-            );
-            assert_eq!(
-                back_im[i], aos_back[i].im,
-                "split c2c inverse im mismatch at {i}"
-            );
-        }
+        compare_split(&fwd_re, &fwd_im, &aos_fwd);
+        aos_plan.inverse(&mut aos_fwd, &mut aos_back);
+        let mut back_re = vec![f64::NAN; n];
+        let mut back_im = vec![f64::NAN; n];
+        split_plan.inverse(&mut fwd_re, &mut fwd_im, &mut back_re, &mut back_im);
+        compare_split(&back_re, &back_im, &aos_back);
     }
 
-    /// docs/dev/BACKLOG.md S1 item 6, Phase 0: split r2c/c2r must match the existing
-    /// AoS `RealFft1d` plan bit-for-bit, same rationale as the c2c test above.
     #[test]
     fn split_r2c_matches_aos_r2c() {
-        let api = match try_api() {
-            Some(a) => a,
-            None => {
-                eprintln!("skip split_r2c_matches_aos_r2c: no FFTW found");
-                return;
-            }
-        };
+        let Some(api) = try_api() else { return };
         let n = 32;
         let t: Vec<f64> = (0..n).map(|i| (0.5 * i as f64).sin()).collect();
 
         let aos_plan = RealFft1d::new(&api, n, FFTW_ESTIMATE);
         let mut aos_t = t.clone();
-        let mut aos_spec = vec![Complex::new(0.0, 0.0); aos_plan.nspec()];
+        let mut aos_spec = vec![POISON; aos_plan.nspec()];
         aos_plan.forward(&mut aos_t, &mut aos_spec);
-        let mut aos_spec_copy = aos_spec.clone();
-        let mut aos_back = vec![0.0f64; n];
-        aos_plan.inverse(&mut aos_spec_copy, &mut aos_back);
+        let mut aos_back = vec![f64::NAN; n];
 
         let split_plan = SplitRealFft1d::new(&api, n, FFTW_ESTIMATE);
         let mut split_t = t.clone();
-        let mut spec_re = vec![0.0f64; split_plan.nspec()];
-        let mut spec_im = vec![0.0f64; split_plan.nspec()];
+        assert_eq!(split_plan.nspec(), aos_plan.nspec());
+        let mut spec_re = vec![f64::NAN; split_plan.nspec()];
+        let mut spec_im = vec![f64::NAN; split_plan.nspec()];
         split_plan.forward(&mut split_t, &mut spec_re, &mut spec_im);
-        for i in 0..split_plan.nspec() {
-            assert_eq!(
-                spec_re[i], aos_spec[i].re,
-                "split r2c forward re mismatch at {i}"
-            );
-            assert_eq!(
-                spec_im[i], aos_spec[i].im,
-                "split r2c forward im mismatch at {i}"
-            );
-        }
-
-        let (mut spec_re2, mut spec_im2) = (spec_re.clone(), spec_im.clone());
-        let mut back = vec![0.0f64; n];
-        split_plan.inverse(&mut spec_re2, &mut spec_im2, &mut back);
+        compare_split(&spec_re, &spec_im, &aos_spec);
+        aos_plan.inverse(&mut aos_spec, &mut aos_back);
+        let mut back = vec![f64::NAN; n];
+        split_plan.inverse(&mut spec_re, &mut spec_im, &mut back);
         for i in 0..n {
-            assert_eq!(back[i], aos_back[i], "split c2r inverse mismatch at {i}");
+            same_bits(back[i], aos_back[i], i);
         }
     }
 
-    /// docs/dev/BACKLOG.md S2 item 4: the load-bearing empirical check for the
-    /// whole threading design, run **before** wiring `n_threads` into
-    /// `native.rs` (see PLANS.md's own warning that this is an assumption,
-    /// not a guarantee, of FFTW's threaded decomposition). Plans the same
-    /// `RealFft3d` transform at `nthreads=1` and `nthreads=4` at a
-    /// realistically large size (not the 4×3×2 dimension-order fixture above
-    /// — a transform that small can silently execute single-threaded inside
-    /// FFTW regardless of the requested thread count, which would make this
-    /// test pass vacuously) and asserts the two plans' `forward`/`inverse`
-    /// outputs are **bit-identical**, not merely close — this is the S2 gate
-    /// itself (docs/dev/BACKLOG.md), applied one level lower than the
-    /// Julia-visible `s.yn` comparison. Also prints execute-only wall-clock
-    /// timings (min-of-5, plan creation excluded) as engagement evidence: a
-    /// nthreads=4 plan that silently ran single-threaded would still pass
-    /// the bit-identical assertion, so timing is the only signal that the
-    /// parallel path actually engaged (not asserted here — see
-    /// docs/dev/native-port/portlog-inbox/free-threads.md for the
-    /// measured numbers and the host-contention caveat).
+    thread_local! {
+        static OBSERVED: Cell<Option<c_int>> = const { Cell::new(None) };
+    }
+
+    // Called inside the constructor with PLANNER_LOCK held. Observing the
+    // setting here detects a hardcoded 1 even if the output is identical.
+    pub(super) fn observe_planner(api: &FftwApi) {
+        OBSERVED.set(api.planner_nthreads.map(|get| unsafe { get() }));
+    }
+
+    fn checked_plan<P>(api: &FftwApi, threads: usize, build: impl FnOnce(usize) -> P) -> P {
+        let current = || {
+            let _lock = PLANNER_LOCK.lock().unwrap();
+            api.planner_nthreads.map(|get| unsafe { get() })
+        };
+        let previous = current();
+        OBSERVED.take();
+        let plan = build(threads);
+        let observed = OBSERVED.take();
+        if api.plan_with_nthreads.is_some() && previous.is_some() && api.init_threads.is_some() {
+            assert_eq!(observed, Some(threads as c_int));
+            assert_eq!(
+                current(),
+                previous.map(|n| n.max(1)),
+                "planner setting leaked"
+            );
+            eprintln!("FFTW planner confirmed {threads} thread(s)");
+        } else {
+            assert_eq!(observed, previous.map(|n| n.max(1)));
+            eprintln!("FFTW thread controls unavailable, checking fallback for {threads}");
+        }
+        plan
+    }
+
+    // Large enough to allow threaded FFTW decomposition. These are
+    // configuration and exact numerical checks, not throughput measurements.
+    const NT: usize = 2048;
+    const NY: usize = 64;
+    const NX: usize = 64;
+    const LEN: usize = NT * NY * NX;
+
+    fn same_spectrum(one: &[C], four: &[C]) {
+        assert_eq!(one.len(), four.len());
+        for (i, (a, b)) in one.iter().zip(four).enumerate() {
+            same_bits(a.re, b.re, i);
+            same_bits(a.im, b.im, i);
+        }
+    }
+
     #[test]
     fn r2c_3d_threaded_matches_single_threaded() {
-        let api = match try_api() {
-            Some(a) => a,
-            None => {
-                eprintln!("skip r2c_3d_threaded_matches_single_threaded: no FFTW found");
-                return;
-            }
-        };
-        let (n_t, n_y, n_x) = (2048usize, 64usize, 64usize);
-        let ntot = n_t * n_y * n_x;
-
-        let x: Vec<f64> = (0..ntot)
+        let Some(api) = try_api() else { return };
+        let build = |threads| RealFft3d::new(&api, NT, NY, NX, FFTW_ESTIMATE, threads);
+        let one = checked_plan(&api, 1, build);
+        let four = checked_plan(&api, 4, build);
+        assert_eq!(one.nspec(), NT / 2 + 1);
+        assert_eq!(four.nspec(), one.nspec());
+        let x: Vec<_> = (0..LEN)
             .map(|i| ((i as f64) * 0.0003125).sin() + 0.5 * ((i as f64) * 0.00021).cos())
             .collect();
-
-        let plan1 = RealFft3d::new(&api, n_t, n_y, n_x, FFTW_ESTIMATE, 1);
-        let plan4 = RealFft3d::new(&api, n_t, n_y, n_x, FFTW_ESTIMATE, 4);
-        let nspec = plan1.nspec();
-        assert_eq!(nspec, plan4.nspec());
-
-        let mut x1 = x.clone();
-        let mut x4 = x.clone();
-        let mut spec1 = vec![Complex::new(0.0, 0.0); nspec * n_y * n_x];
-        let mut spec4 = vec![Complex::new(0.0, 0.0); nspec * n_y * n_x];
-
-        // Timed forward execute, min-of-5 (plan creation already done above).
-        let mut t1_best = std::time::Duration::MAX;
-        let mut t4_best = std::time::Duration::MAX;
-        for _ in 0..5 {
-            let t0 = std::time::Instant::now();
-            plan1.forward(&mut x1, &mut spec1);
-            t1_best = t1_best.min(t0.elapsed());
-            let t0 = std::time::Instant::now();
-            plan4.forward(&mut x4, &mut spec4);
-            t4_best = t4_best.min(t0.elapsed());
-        }
-        eprintln!(
-            "r2c_3d_threaded forward min-of-5: nthreads=1 {t1_best:?}, nthreads=4 {t4_best:?}"
-        );
-
-        assert_eq!(
-            spec1.len(),
-            spec4.len(),
-            "spectrum length mismatch between thread counts"
-        );
-        for i in 0..spec1.len() {
-            assert_eq!(
-                spec1[i], spec4[i],
-                "nthreads=1 vs nthreads=4 forward mismatch at {i}"
-            );
-        }
-
-        // Round-trip both and cross-check the inverse too (spec is consumed —
-        // reforward first).
-        plan1.forward(&mut x1, &mut spec1);
-        plan4.forward(&mut x4, &mut spec4);
-        let mut spec1_copy = spec1.clone();
-        let mut spec4_copy = spec4.clone();
-        let mut back1 = vec![0.0f64; ntot];
-        let mut back4 = vec![0.0f64; ntot];
-        plan1.inverse(&mut spec1_copy, &mut back1);
-        plan4.inverse(&mut spec4_copy, &mut back4);
-        for i in 0..ntot {
-            assert_eq!(
-                back1[i], back4[i],
-                "nthreads=1 vs nthreads=4 inverse mismatch at {i}"
-            );
-        }
-        // Sanity: both round-trip to the (unnormalized) original input.
-        let norm = ntot as f64;
-        for i in 0..ntot {
+        let mut a = x.clone();
+        let mut b = x.clone();
+        let mut spec1 = vec![POISON; one.nspec() * NY * NX];
+        let mut spec4 = vec![POISON; spec1.len()];
+        one.forward(&mut a, &mut spec1);
+        four.forward(&mut b, &mut spec4);
+        same_spectrum(&spec1, &spec4);
+        a.fill(f64::NAN);
+        b.fill(f64::NAN);
+        one.inverse(&mut spec1, &mut a);
+        four.inverse(&mut spec4, &mut b);
+        for i in 0..LEN {
+            same_bits(a[i], b[i], i);
             assert!(
-                (back1[i] / norm - x[i]).abs() < 1e-8,
-                "nthreads=1 roundtrip drifted from input at {i}"
+                (a[i] / LEN as f64 - x[i]).abs() < 1e-13,
+                "r2c roundtrip at {i}"
             );
         }
     }
 
-    /// `ComplexFft3d` counterpart of `r2c_3d_threaded_matches_single_threaded`
-    /// — same rationale, EnvGrid free-space's c2c plan.
     #[test]
     fn c2c_3d_threaded_matches_single_threaded() {
-        let api = match try_api() {
-            Some(a) => a,
-            None => {
-                eprintln!("skip c2c_3d_threaded_matches_single_threaded: no FFTW found");
-                return;
-            }
-        };
-        let (n_t, n_y, n_x) = (2048usize, 64usize, 64usize);
-        let ntot = n_t * n_y * n_x;
-
-        let x: Vec<Complex<f64>> = (0..ntot)
+        let Some(api) = try_api() else { return };
+        let build = |threads| ComplexFft3d::new(&api, NT, NY, NX, FFTW_ESTIMATE, threads);
+        let one = checked_plan(&api, 1, build);
+        let four = checked_plan(&api, 4, build);
+        let x: Vec<_> = (0..LEN)
             .map(|i| {
-                Complex::new(
+                C::new(
                     ((i as f64) * 0.0003125).sin(),
                     0.5 * ((i as f64) * 0.00021).cos(),
                 )
             })
             .collect();
-
-        let plan1 = ComplexFft3d::new(&api, n_t, n_y, n_x, FFTW_ESTIMATE, 1);
-        let plan4 = ComplexFft3d::new(&api, n_t, n_y, n_x, FFTW_ESTIMATE, 4);
-
-        let mut x1 = x.clone();
-        let mut x4 = x.clone();
-        let mut spec1 = vec![Complex::new(0.0, 0.0); ntot];
-        let mut spec4 = vec![Complex::new(0.0, 0.0); ntot];
-
-        let mut t1_best = std::time::Duration::MAX;
-        let mut t4_best = std::time::Duration::MAX;
-        for _ in 0..5 {
-            let t0 = std::time::Instant::now();
-            plan1.forward(&mut x1, &mut spec1);
-            t1_best = t1_best.min(t0.elapsed());
-            let t0 = std::time::Instant::now();
-            plan4.forward(&mut x4, &mut spec4);
-            t4_best = t4_best.min(t0.elapsed());
-        }
-        eprintln!(
-            "c2c_3d_threaded forward min-of-5: nthreads=1 {t1_best:?}, nthreads=4 {t4_best:?}"
-        );
-
-        for i in 0..ntot {
-            assert_eq!(
-                spec1[i], spec4[i],
-                "nthreads=1 vs nthreads=4 forward mismatch at {i}"
-            );
-        }
-
-        let mut back1 = vec![Complex::new(0.0, 0.0); ntot];
-        let mut back4 = vec![Complex::new(0.0, 0.0); ntot];
-        plan1.inverse(&mut spec1, &mut back1);
-        plan4.inverse(&mut spec4, &mut back4);
-        for i in 0..ntot {
-            assert_eq!(
-                back1[i], back4[i],
-                "nthreads=1 vs nthreads=4 inverse mismatch at {i}"
-            );
-        }
-        let norm = ntot as f64;
-        for i in 0..ntot {
+        let mut a = x.clone();
+        let mut b = x.clone();
+        let mut spec1 = vec![POISON; LEN];
+        let mut spec4 = vec![POISON; LEN];
+        one.forward(&mut a, &mut spec1);
+        four.forward(&mut b, &mut spec4);
+        same_spectrum(&spec1, &spec4);
+        a.fill(POISON);
+        b.fill(POISON);
+        one.inverse(&mut spec1, &mut a);
+        four.inverse(&mut spec4, &mut b);
+        same_spectrum(&a, &b);
+        for i in 0..LEN {
             assert!(
-                (back1[i] / norm - x[i]).norm() < 1e-8,
-                "nthreads=1 roundtrip drifted from input at {i}"
+                (a[i] / LEN as f64 - x[i]).norm() < 1e-13,
+                "c2c roundtrip at {i}"
             );
         }
     }

@@ -3,8 +3,8 @@ using TestItems
 @testitem "Native density z-independence guard" tags=[:rust] begin
     import Test: @test, @test_skip, @testset
     using Amalthea
-    using Amalthea.RK45: RustNativeStepper, NativeIneligible
-    import Logging: with_logger, NullLogger
+    using Amalthea.RK45: RustNativeStepper
+    include("backend_controls.jl")
 
     libpath = RK45._LIBAMALTHEA_RK45
     if !isfile(libpath)
@@ -39,22 +39,27 @@ using TestItems
 
         @testset "z-varying densityfun is rejected" begin
             dens0 = transform.densityfun(0.0)
-            zvarying_densityfun(z) = dens0 * (1 + z / flength)
-
-            f_zvarying = NonlinearRHS.TransModeAvg(
-                transform.Pto, transform.Eto, transform.Eωo, transform.Pωo,
-                transform.FT, transform.resp, transform.grid, zvarying_densityfun,
-                transform.norm!, transform.aeff, transform.Et_noise, transform.Et_nl)
-
-            @test_throws NativeIneligible RustNativeStepper(
-                f_zvarying, linop, copy(Eω), t0, dt;
-                rtol=1e-6, atol=1e-10, flength=flength)
+            @testset "$name" for (name, variation, length_m) in (
+                ("linear", z -> 1 + z / flength, flength),
+                ("only midpoint differs", z -> 1 + z * (flength - z), flength),
+                ("only endpoint differs", z -> 1 + max(0, z - flength/2), flength),
+                ("unknown length", z -> 1 + z * (2 - z), Inf))
+                varied = NonlinearRHS.TransModeAvg(grid, transform.FT, transform.resp,
+                    z -> dens0 * variation(z), transform.norm!, transform.aeff)
+                check_ineligible("densityfun(z) is not z-independent") do
+                    RustNativeStepper(varied, linop, copy(Eω), t0, dt; flength=length_m)
+                end
+            end
         end
 
         @testset "constant densityfun is still eligible" begin
-            s_ru = RustNativeStepper(transform, linop, copy(Eω), t0, dt;
-                                      rtol=1e-6, atol=1e-10, flength=flength)
+            s_ru = with_backend_defaults() do
+                RustNativeStepper(transform, linop, copy(Eω), t0, dt; flength)
+            end
             @test RK45._native_backend(s_ru) === :cpu
+            finalize(s_ru._handle)
+            @test s_ru._handle.ptr == C_NULL
+            @test_throws "no live native backend" RK45._native_backend(s_ru)
         end
     end
 end

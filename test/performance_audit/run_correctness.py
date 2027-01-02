@@ -12,6 +12,8 @@ import pathlib
 import subprocess
 import tomllib
 
+from audit_checks import WORK, check_gate_result, gate_records
+
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -26,7 +28,6 @@ def run_one(fixture: str, size: str, timeout: int) -> dict:
     env = os.environ.copy()
     env.update(
         {
-            "JULIA_DEPOT_PATH": "/tmp/luna-julia-depot:/home/diego/.julia",
             "JULIA_NUM_THREADS": "1",
             "OPENBLAS_NUM_THREADS": "1",
             "OMP_NUM_THREADS": "1",
@@ -55,7 +56,8 @@ def run_one(fixture: str, size: str, timeout: int) -> dict:
             "fixture": fixture,
             "passed": False,
             "returncode": None,
-            "stdout": exc.stdout or "",
+            "stdout": (exc.stdout.decode(errors="replace") if isinstance(exc.stdout, bytes)
+                       else exc.stdout or ""),
             "stderr": f"timed out after {timeout} seconds",
         }
     if proc.returncode:
@@ -66,24 +68,25 @@ def run_one(fixture: str, size: str, timeout: int) -> dict:
             "stdout": proc.stdout,
             "stderr": proc.stderr,
         }
-    parsed: dict[str, object] = {"fixture": fixture, "passed": True}
-    for line in proc.stdout.splitlines():
-        if "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        if key in {
-            "field_length",
-            "single_step_relative_error",
-            "single_step_tolerance",
-            "fixed_solve_relative_error",
-            "fixed_solve_tolerance",
-            "feature_effect_relative",
-            "feature_effect_tolerance",
-        }:
-            parsed[key] = float(value)
-        elif key in {"size", "backend"}:
-            parsed[key] = value
-    return parsed
+    strings = {"fixture", "backend", "size"}
+    numbers = {"field_length", "single_step_relative_error", "single_step_tolerance",
+               "fixed_solve_relative_error", "fixed_solve_tolerance", "feature_effect_relative",
+               "feature_effect_tolerance", "native_separation", "accepted_relative_error",
+               "requested_relative_error"}
+    parsed = {}
+    try:
+        for line in proc.stdout.splitlines():
+            key, sep, value = line.partition("=")
+            if not sep or key not in strings | numbers:
+                continue
+            if key in parsed:
+                raise ValueError(f"duplicate measurement {key}")
+            parsed[key] = value if key in strings else float(value)
+        check_gate_result(parsed, fixture, size)
+    except ValueError as error:
+        return {"fixture": fixture, "passed": False, "returncode": proc.returncode,
+                "stdout": proc.stdout, "stderr": f"{proc.stderr}\n{error}"}
+    return parsed | {"passed": True}
 
 
 def main() -> int:
@@ -96,14 +99,19 @@ def main() -> int:
     parser.add_argument(
         "--output",
         type=pathlib.Path,
-        default=HERE / "results" / "correctness-checkpoint2.json",
+        help="defaults to .rust_test_logs/performance_audit/correctness-SIZE.json",
     )
     args = parser.parse_args()
+    args.output = args.output or WORK / f"correctness-{args.size}.json"
     selected = tuple(args.fixture or FIXTURES)
+    if len(set(selected)) != len(selected):
+        parser.error("duplicate fixture selection")
+    if min(args.workers, args.timeout) <= 0:
+        parser.error("workers and timeout must be positive")
 
     def checkpoint(results: list[dict]) -> None:
         document = {
-            "schema_version": 1,
+            "schema_version": 2,
             "captured_at_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
             "size": args.size,
             "fixtures_expected": len(selected),
@@ -119,15 +127,11 @@ def main() -> int:
     results: list[dict] = []
     if args.resume and args.output.is_file():
         previous = json.loads(args.output.read_text(encoding="utf-8"))
-        if previous.get("size") != args.size:
-            raise SystemExit("resume output has a different size")
-        results.extend(
-            item for item in previous.get("results", [])
-            if item.get("fixture") in selected
-        )
-    completed = {item["fixture"] for item in results if item.get("passed")}
-    if args.resume:
-        results = [item for item in results if item["fixture"] in completed]
+        if previous.get("schema_version") != 2:
+            raise SystemExit("only current correctness reports can be resumed")
+        validated = gate_records(previous, args.size)
+        results = [item for key, item in validated.items() if key in selected and item["passed"]]
+    completed = {item["fixture"] for item in results}
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
         futures = {
             pool.submit(run_one, fixture, args.size, args.timeout): fixture
@@ -139,7 +143,8 @@ def main() -> int:
     checkpoint(results)
     document = json.loads(args.output.read_text(encoding="utf-8"))
     print(args.output)
-    return 0 if document["fixtures_passed"] == document["fixtures_expected"] else 1
+    checked = gate_records(document, args.size)
+    return 0 if set(checked) == set(selected) and all(r["passed"] for r in checked.values()) else 1
 
 
 if __name__ == "__main__":

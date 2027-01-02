@@ -148,10 +148,8 @@ mod tests {
 
     #[test]
     fn reproduces_a_cubic_in_the_interior() {
-        // A natural cubic spline fit to samples of a true global cubic
-        // recovers that cubic exactly away from the boundary (where the
-        // natural BC's zero-curvature assumption need not match the true
-        // polynomial's actual curvature).
+        // Boundary curvature makes exact cubic reproduction impossible.
+        // Far inside this long uniform grid its influence is below roundoff.
         let f = |x: f64| 1.0 + 2.0 * x - 0.5 * x * x + 0.1 * x * x * x;
         let xs: Vec<f64> = (0..61).map(|i| i as f64 * 0.5).collect(); // domain [0,30]
         let ys: Vec<f64> = xs.iter().map(|&x| f(x)).collect();
@@ -159,7 +157,7 @@ mod tests {
         for i in 0..50 {
             let xq = 12.0 + i as f64 * 0.1; // well interior, away from [0,30] ends
             let rel = (spl.eval(xq) - f(xq)).abs() / f(xq).abs();
-            assert!(rel < 1e-8, "rel={rel} at xq={xq}");
+            assert!(rel < 1e-13, "rel={rel} at xq={xq}");
         }
     }
 
@@ -168,8 +166,15 @@ mod tests {
         let xs = vec![0.0, 1.0, 2.5, 4.0, 5.0];
         let ys = vec![1.0, 3.0, 2.0, -1.0, 0.5];
         let spl = CubicSpline::fit(xs.clone(), ys.clone());
+        assert_eq!((spl.x_min(), spl.x_max()), (0., 5.));
         for (x, y) in xs.iter().zip(ys.iter()) {
-            assert!((spl.eval(*x) - y).abs() < 1e-12);
+            assert_eq!(spl.eval(*x), *y);
+        }
+        // The only interior second derivative is -3/2. Natural end
+        // conditions give odd continuation around either zero endpoint.
+        let three = CubicSpline::fit(vec![0., 1., 3.], vec![0., 1., 0.]);
+        for (x, expected) in [(-0.5, -0.59375), (0.5, 0.59375), (2., 0.875), (4., -0.875)] {
+            assert!((three.eval(x) - expected).abs() < 1e-14, "at {x}");
         }
     }
 
@@ -187,7 +192,15 @@ mod tests {
             0.9464285714285713,
             -1.2232142857142856,
         ];
-        let spl = HermiteSpline::from_parts(x, y, d);
+        let spl = HermiteSpline::from_parts(x.clone(), y.clone(), d.clone());
+        // Julia stores derivatives in unit-segment coordinates. Keeping
+        // y fixed and stretching x leaves the same values at half-knots.
+        let grid = vec![0., 1., 3., 7., 8.];
+        let warped = HermiteSpline::from_parts(grid.clone(), y.clone(), d);
+        for i in 0..x.len() {
+            assert_eq!(spl.eval(x[i]), y[i]);
+            assert_eq!(warped.eval(grid[i]), y[i]);
+        }
         let cases = [
             (0.5, 2.318080357142857),
             (1.5, 2.733258928571429),
@@ -196,7 +209,8 @@ mod tests {
             (-0.5, -0.318080357142857),
             (4.5, 2.978794642857143),
         ];
-        for (xq, expected) in cases {
+        for ((xq, expected), stretched) in cases.into_iter().zip([0.5, 2., 5., 7.5, -0.5, 8.5]) {
+            assert!((warped.eval(stretched) / expected - 1.).abs() < 1e-13);
             let got = spl.eval(xq);
             let rel = (got - expected).abs() / expected.abs();
             assert!(

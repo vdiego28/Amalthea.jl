@@ -3,18 +3,21 @@ import hashlib
 import importlib.util
 import json
 import io
+import os
 from pathlib import Path
 import sys
 import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('durable_glibc', ROOT/'test/standalone_wheels/glibc228_release.py')
 gate = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(gate)
-from _validation import FIXTURES, reference_sources, save_json, digest
+with patch.object(sys, "path", sys.path.copy()):
+    spec.loader.exec_module(gate)
+    from _validation import FIXTURES, reference_sources, save_json, digest
 
 
 class DurablePreparationTests(unittest.TestCase):
@@ -22,6 +25,9 @@ class DurablePreparationTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
+        outputs = patch.dict(os.environ, {'GITHUB_OUTPUT': str(self.root/'github-output')})
+        outputs.start()
+        self.addCleanup(outputs.stop)
 
     def oracles(self):
         repository, oracles = self.root/'repository', self.root/'oracles'
@@ -49,6 +55,11 @@ class DurablePreparationTests(unittest.TestCase):
             gate.transport(repository, oracles, output)
         index = json.loads((output/'index.json').read_text())
         archive = b''.join((output/c['filename']).read_bytes() for c in index['chunks'])
+        with tarfile.open(fileobj=io.BytesIO(archive), mode='r:gz') as stream:
+            payload = {Path(item.name): stream.extractfile(item).read()
+                       for item in stream.getmembers() if item.isfile()}
+        self.assertEqual(payload, original)
+        self.assertEqual((self.root/'github-output').read_text(), f"count={len(index['chunks'])}\n")
         self.assertEqual(hashlib.sha256(archive).hexdigest(), index['sha256'])
         self.assertEqual(len(archive), index['bytes'])
         self.assertEqual(original, {p.relative_to(oracles): p.read_bytes() for p in oracles.rglob('*') if p.is_file()})
@@ -85,6 +96,8 @@ class DurablePreparationTests(unittest.TestCase):
         self.assertEqual(list(output.iterdir()), [])
         result = gate.split_archive(archive, output, chunk_bytes=4)
         self.assertEqual([x['bytes'] for x in result['chunks']], [4, 4, 1])
+        self.assertEqual(b''.join((output/part['filename']).read_bytes()
+                                  for part in result['chunks']), archive.read_bytes())
         with self.assertRaises(FileExistsError):
             gate.split_archive(archive, output, chunk_bytes=4)
 
@@ -281,18 +294,98 @@ class DurablePreparationTests(unittest.TestCase):
             prepare.assert_not_called()
         self.assertFalse(output.exists())
 
-    def test_dependency_resolution_uses_selected_exact_patch(self):
+    def dependency_set(self, output, *, tag='cp314-cp314-manylinux_2_28_x86_64',
+                       requires='>=3.14.8', library='2.28', child='2', duplicate=False,
+                       identity='Name: Demo_Lib\nVersion: 1.0\n', bad_hash=False, bad_size=False):
         project = self.root/'python-native/pyproject.toml'
-        project.parent.mkdir()
-        project.write_text('[project]\ndependencies = []\n[project.optional-dependencies]\nhdf5 = []\n')
-        manifest, output = self.root/'build.json', self.root/'dependencies'
+        project.parent.mkdir(exist_ok=True)
+        project.write_text('[project]\ndependencies = ["Demo-Lib>=1"]\n'
+                           '[project.optional-dependencies]\nhdf5 = ["reader"]\n')
+        manifest = self.root/'build.json'
         save_json(manifest, {'host': {'python': '3.14.8'}})
-        with patch.object(gate.subprocess, 'run', side_effect=RuntimeError('stop before download')):
-            with self.assertRaisesRegex(RuntimeError, 'stop before download'):
-                gate.dependencies(self.root, '3.14', output, manifest)
+        published = {}
+
+        def add_wheel(name, version, *, native=False):
+            suffix = tag if native else 'py3-none-any'
+            filename = f'{name}-{version}-{suffix}.whl'
+            metadata = f'Name: {name}\nVersion: {version}\n'
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, 'w') as archive:
+                if native:
+                    metadata = (identity + f'Requires-Python: {requires}\n'
+                                'Requires-Dist: child>=2; python_full_version >= "3.14.8"\n'
+                                'Requires-Dist: other; sys_platform == "win32"\n')
+                    archive.writestr('demo_lib/core.so', b'\x7fELFfixture')
+                archive.writestr(f'{name}-{version}.dist-info/METADATA', metadata)
+            data = buffer.getvalue()
+            (output/filename).write_bytes(data)
+            record = dict(filename=filename, size=len(data), digests={'sha256': hashlib.sha256(data).hexdigest()})
+            if native and bad_hash:
+                record['digests']['sha256'] = '0' * 64
+            if native and bad_size:
+                record['size'] += 1
+            published[f'https://pypi.org/pypi/{name.replace("_", "-")}/{version}/json'] = record
+
+        def download(command, **kwargs):
+            self.assertEqual(command, json.loads((output/'download-command.json').read_text()))
+            self.assertEqual(Path(command[command.index('--dest') + 1]), output)
+            add_wheel('demo_lib', '1', native=True)
+            add_wheel('pytest', '8')
+            add_wheel('reader', '3')
+            if child is not None:
+                add_wheel('child', child)
+            if duplicate:
+                add_wheel('reader', '4')
+
+        def lookup(url, **kwargs):
+            return io.BytesIO(json.dumps({'urls': [published[url]]}).encode())
+
+        with patch.object(gate.subprocess, 'run', side_effect=download), \
+             patch.object(gate.urllib.request, 'urlopen', side_effect=lookup), \
+             patch.object(gate.subprocess, 'check_output', return_value=f'GLIBC_2.17 GLIBC_{library}'):
+            gate.dependencies(self.root, '3.14', output, manifest)
+
+    def test_dependency_resolution_uses_selected_exact_patch(self):
+        output = self.root/'dependencies'
+        self.dependency_set(output)
         command = json.loads((output/'download-command.json').read_text())
         self.assertEqual(command[command.index('--python-version') + 1], '3.14.8')
         self.assertIn('--only-binary=:all:', command)
+        result = json.loads((output/'provenance.json').read_text())
+        self.assertEqual(result['status'], 'verified')
+        self.assertEqual(result['python'], '3.14.8')
+        self.assertEqual(result['requirements'], ['Demo-Lib>=1', 'reader', 'pytest'])
+        self.assertCountEqual(result['active_requirements'], [
+            'Demo-Lib>=1', 'reader', 'pytest', 'child>=2; python_full_version >= "3.14.8"'])
+        self.assertEqual(len(result['wheels']), 4)
+        native, = [w for w in result['wheels'] if w['filename'].startswith('demo_lib-')]
+        self.assertEqual(native['accepted_tags'], ['cp314-cp314-manylinux_2_28_x86_64'])
+        self.assertEqual(native['elf_objects'], [{'path': 'demo_lib/core.so', 'glibc_versions': [[2, 17], [2, 28]]}])
+        self.assertCountEqual(
+            [p.name for p in output.iterdir()],
+            [w['filename'] for w in result['wheels']] +
+            ['requirements.txt', 'download-command.json', 'download.log', 'provenance.json'])
+
+    def test_dependency_rejection_leaves_no_verified_provenance(self):
+        for case, message, change in (
+            ('platform', 'incompatible dependency wheel', dict(tag='cp314-cp314-macosx_14_0_arm64')),
+            ('python', 'dependency Python mismatch', dict(requires='>=3.14.9')),
+            ('glibc', 'requires newer glibc', dict(library='2.29')),
+            ('missing', 'dependency closure failed', dict(child=None)),
+            ('old', 'dependency closure failed', dict(child='1')),
+            ('hash', 'dependency differs from PyPI', dict(bad_hash=True)),
+            ('size', 'dependency differs from PyPI', dict(bad_size=True)),
+            ('versions', 'duplicate dependency', dict(duplicate=True)),
+            ('name', 'dependency name', dict(identity='Name: else\nVersion: 1\n')),
+            ('version', 'dependency version', dict(identity='Name: demo_lib\nVersion: 2\n')),
+            ('absent', 'dependency version', dict(identity='Name: demo_lib\n')),
+            ('headers', 'dependency name', dict(identity='Name: demo_lib\nName: other\nVersion: 1\n')),
+        ):
+            with self.subTest(case=case):
+                output = self.root/case
+                with self.assertRaisesRegex(ValueError, message):
+                    self.dependency_set(output, **change)
+                self.assertFalse((output/'provenance.json').exists())
 
     def test_runtime_archive_download_rejects_wrong_hash_and_size(self):
         source = self.root/'fixture'

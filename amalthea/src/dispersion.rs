@@ -457,6 +457,19 @@ mod tests {
 
     #[test]
     fn test_sellmeier_gas_d2n_dw2() {
+        // Check both slopes against values (not against each other) in
+        // scaled units before checking the curvature at physical scale.
+        let scaled = SellmeierGas { b1: 0.1, c1: 100.0 };
+        let n = |x| scaled.refractive_index(x);
+        let h = 0.01;
+        for x in [-2.0, 0.0, 2.0, 6.5] {
+            let d1 = (n(x - 2. * h) - 8. * n(x - h) + 8. * n(x + h) - n(x + 2. * h)) / (12. * h);
+            let d2 = (-n(x + 2. * h) + 16. * n(x + h) - 30. * n(x) + 16. * n(x - h)
+                - n(x - 2. * h))
+                / (12. * h * h);
+            assert!((scaled.dn_dω(x) - d1).abs() < 1e-10, "d1 at {x}");
+            assert!((scaled.d2n_dω2(x) - d2).abs() < 1e-10, "d2 at {x}");
+        }
         let gas = SellmeierGas {
             b1: 1.2,
             c1: 3.4e15,

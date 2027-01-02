@@ -1,13 +1,12 @@
 """Silica response normalization, causality, and model-selection regressions."""
 import json
-import os
-from pathlib import Path
 import tomllib
 
 import numpy as np
 import pytest
 from scipy.integrate import quad
 
+from _checks import gnlse_inputs, oracle_root, relative
 from amalthea_native import prop_gnlse
 from amalthea_native.gnlse import _Gnlse
 from amalthea_native.raman import (
@@ -15,13 +14,8 @@ from amalthea_native.raman import (
     _OMEGA, _AMPLITUDE, _GAUSSIAN, _LORENTZIAN,
 )
 
-SETTINGS = dict(lambda0=800e-9, lambda_lims=(550e-9, 1700e-9), trange=400e-15,
-                tau_fwhm=20e-15, power=2000., saveN=7, ramanmodel='SiO2')
-BETAS = [0., 0., -20e-27, 50e-42]
-
-
-def relative(actual, reference):
-    return np.linalg.norm(actual-reference) / np.linalg.norm(reference)
+SETTINGS, BETAS = gnlse_inputs()
+SETTINGS['ramanmodel'] = 'SiO2'
 
 
 def test_continuous_normalization_refinement():
@@ -45,16 +39,14 @@ def test_continuous_normalization_refinement():
 
 
 def test_julia_normalization_and_untapered_response():
-    root = os.environ.get('AMALTHEA_GNLSE_ORACLE')
-    if root is None:
-        pytest.skip('set AMALTHEA_GNLSE_ORACLE for independent Julia acceptance')
+    root = oracle_root("GNLSE")
     for name in ('sio2', 'sio2-fine', 'sio2-long'):
-        directory = Path(root)/name
+        directory = root/name
         oracle = tomllib.loads((directory/'normalization.toml').read_text())
         for name_, coefficients in [('omega',_OMEGA), ('amplitude',_AMPLITUDE),
                                      ('gaussian',_GAUSSIAN), ('lorentzian',_LORENTZIAN)]:
             np.testing.assert_allclose(coefficients, oracle[name_], rtol=1e-15, atol=0)
-        assert oracle['relative_error_estimate'] < 1e-13
+        assert 0 <= oracle['relative_error_estimate'] < 1e-13
         norm = _sio2_normalization()
         assert abs(norm/oracle['refined']-1) < 1e-13
         params = tomllib.loads((directory/'parameters.toml').read_text())
@@ -74,10 +66,7 @@ def test_julia_normalization_and_untapered_response():
 
 
 def test_silica_oracle_physics_sensitivity():
-    root = os.environ.get('AMALTHEA_GNLSE_ORACLE')
-    if root is None:
-        pytest.skip('set AMALTHEA_GNLSE_ORACLE for independent Julia acceptance')
-    root = Path(root)
+    root = oracle_root("GNLSE")
     silica = np.loadtxt(root/'sio2/adaptive.txt')
     for name in ('no-raman', 'base'):
         effect = relative(silica, np.loadtxt(root/name/'adaptive.txt'))
@@ -99,10 +88,12 @@ def test_causal_silica_convolution_and_ownership(delta_t):
     assert np.max(np.abs(actual[:start])) < np.max(np.abs(expected))*1e-13
     np.testing.assert_array_equal(_sio2_response(np.array([-1., -1e-15, 0.]), 1.), 0.)
     reference = model.h.copy()
+    assert np.any(reference)
     for _ in range(5):
-        other = _Gnlse(.01, .03, BETAS, **SETTINGS)
+        other = _Gnlse(.01, .03, BETAS, **SETTINGS, delta_t=delta_t)
+        np.testing.assert_array_equal(other.h, reference)
         other.h[:] = 0
-    np.testing.assert_array_equal(model.h, reference)
+        np.testing.assert_array_equal(model.h, reference)
 
 
 def test_silica_unused_sdo_widths_scaling_and_metadata(tmp_path):
@@ -111,7 +102,8 @@ def test_silica_unused_sdo_widths_scaling_and_metadata(tmp_path):
     np.testing.assert_array_equal(ignored.h, normal.h)
     zero = _Gnlse(.01, .03, BETAS, **SETTINGS, fr=0)
     off = _Gnlse(.01, .03, BETAS, **(SETTINGS | dict(raman=False, fr=0)))
-    np.testing.assert_array_equal(zero.h, 0.)
+    assert np.any(normal.h)
+    np.testing.assert_array_equal(zero.h, np.zeros_like(normal.h))
     np.testing.assert_array_equal(zero.rhs(0, zero.initial), off.rhs(0, off.initial))
     linear = _Gnlse(0., .03, BETAS, **SETTINGS)
     np.testing.assert_array_equal(linear.rhs(0, linear.initial), 0.)

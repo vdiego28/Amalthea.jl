@@ -1,16 +1,12 @@
-# Historical per-file wall-clock durations (seconds) for the `io` test
-# group, one file per process (measured 2026-07-11, via
-# parallel_group_tests.py --group io --update-timings). Used by
-# parallel_group_tests.py to load-balance files across worker processes
-# via LPT (longest-processing-time-first) bin packing. Files not listed
-# here (new test files) fall back to the median duration below. Stale
-# entries are harmless — they only affect scheduling, never correctness.
-# Re-measure periodically with --update-timings.
-test_mixtures.jl 25.8
-test_output.jl 34.4
-test_queueexec_concurrency.jl 35.3
-test_scans.jl 152.4
-# Scheduling estimate only; focused constructor checks, no measured package timing yet.
-test_scan_arguments.jl 25.8
-test_stats.jl 22.1
-test_vectorplasma.jl 58.1
+# Per-item wall times in seconds for LPT scheduling. Measured locally on
+# 2026-12-26 UTC with other checks running, using parallel_group_tests.py
+# --group io --max-workers 3 --update-timings-only. Missing items use the
+# median. These estimates do not set correctness or performance limits.
+test_mixtures.jl 26.8
+test_output.jl::HDF5 propagation identity 25.5
+test_output.jl::Output 39.4
+test_queueexec_concurrency.jl 52.7
+test_scan_arguments.jl 17.0
+test_scans.jl 279.3
+test_stats.jl 25.1
+test_vectorplasma.jl 462.3

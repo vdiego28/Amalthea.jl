@@ -1,20 +1,9 @@
-using TestItemRunner
+include("run_test_roots.jl")
+include(joinpath(@__DIR__, "load_package.jl"))
 import Amalthea: set_fftw_mode, set_fftw_threads
 
-# Runs one or more exact test items, filtered to a single
-# CI test-group tag, in this single process. Used by
-# `parallel_group_tests.py` to distribute any test group across several
-# load-balanced worker processes. Must live in `test/` (not e.g. a scratch
-# dir) — `@run_package_tests` resolves the package root from this file's
-# own location.
-#
-# Deliberately configured via ENV, not command-line ARGS: `Scans.jl`'s
-# `Scan()` constructor defaults to reading Julia's own `ARGS` global and
-# parsing it as CLI flags (-l/-r/-b/-q/-p via ArgParse). Any bucket file
-# that calls `Scan()` with no explicit args (e.g. test_processing.jl) would
-# otherwise see our tag/filenames as unexpected positional arguments and
-# fail with "too many arguments" — confirmed via the `fields` group's
-# first run under this script.
+# The parallel scheduler passes the selection through ENV because
+# Scans.Scan() interprets the Julia process's ARGS as scan options.
 set_fftw_mode(:estimate)
 if Sys.iswindows() || Sys.isapple()
     set_fftw_threads(1)
@@ -42,6 +31,8 @@ target_path(name) = normpath(abspath(joinpath(
 
 const TARGET_FILES = Set{String}()
 const TARGET_ITEMS = Set{Tuple{String,String}}()
+isempty(target_specs) && error("No test items requested for $tag_sym")
+allunique(target_specs) || error("Duplicate test selection for $tag_sym")
 for spec in target_specs
     parts = split(spec, "::"; limit=2)
     path = target_path(parts[1])
@@ -52,10 +43,40 @@ for spec in target_specs
     end
 end
 
+const UNMATCHED_FILES = copy(TARGET_FILES)
+const UNMATCHED_ITEMS = copy(TARGET_ITEMS)
+const SELECTED_ITEMS = Set{Tuple{String,String}}()
 function is_target(ti)
     path = normpath(abspath(String(ti.filename)))
-    path in TARGET_FILES || (path, String(ti.name)) in TARGET_ITEMS
+    key = (path, String(ti.name))
+    path in TARGET_FILES || key in TARGET_ITEMS || return false
+    delete!(UNMATCHED_FILES, path)
+    delete!(UNMATCHED_ITEMS, key)
+    push!(SELECTED_ITEMS, (replace(relpath(path, REPO_ROOT), '\\' => '/'), key[2]))
+    return true
 end
 
-@run_package_tests filter=ti->(tag_sym in ti.tags &&
-                              is_target(ti))
+report_directory = get(ENV, "AMALTHEA_TEST_REPORT_DIR", "")
+selected(ti) = tag_sym in ti.tags && is_target(ti)
+results = run_test_roots(selected)
+
+if !isempty(UNMATCHED_FILES) || !isempty(UNMATCHED_ITEMS)
+    error("Unmatched test selections for $tag_sym: $UNMATCHED_FILES $UNMATCHED_ITEMS")
+end
+
+# Optional inventory for audits. Capture each set's own assertions exactly
+# once, including nested testsets generated at runtime. A process owns its file.
+if !isempty(report_directory)
+    import TOML
+
+    include("worker_inventory.jl")
+    rows = worker_inventory(results, TEST_ROOTS, SELECTED_ITEMS)
+    report_dir = mkpath(report_directory)
+    report_path, report_io = mktemp(report_dir; cleanup=false)
+    try
+        TOML.print(report_io, Dict("group" => String(tag_sym), "sets" => rows))
+    finally
+        close(report_io)
+    end
+    @info "Wrote test-set inventory" report_path
+end

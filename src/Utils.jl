@@ -50,27 +50,23 @@ cachedir() = get_scratch!(Amalthea, "lunacache")
 
 clear_cache() = clear_scratchspaces!(Amalthea)
 
-function sourcecode()
+function sourcecode(; commit=git_commit())
     src = dirname(@__FILE__)
     luna = dirname(src)
-    out = "#= Date: $(Dates.now())\n"
-    out *= "git branch: $(git_branch())\n"
-    out *= "git commit: $(git_commit())\n"
-    out *= "hostname: $(gethostname())\n"
-    out *= "=#"
+    out = IOBuffer()
+    print(out, "#= Date: ", Dates.now(), "\ngit branch: ", git_branch(),
+          "\ngit commit: ", commit, "\nhostname: ", gethostname(), "\n=#")
     for folder in (src, luna)
         for obj in readdir(folder)
             if isfile(joinpath(folder, obj))
                 if split(obj, ".")[end] in ("md", "jl", "txt", "toml") # avoid binary files
-                    out *= "\n" * "#" * "="^8 * obj * "="^8 * "#" * "\n"^2
-                    open(joinpath(folder, obj), "r") do file
-                        out *= read(file, String)
-                    end
+                    print(out, "\n#========", obj, "========#\n\n")
+                    write(out, read(joinpath(folder, obj)))
                 end
             end
         end
     end
-    return out
+    return String(take!(out))
 end
 
 function FFTWthreads()
@@ -107,47 +103,96 @@ function saveFFTwisdom()
     Logging.@info("FFTW wisdom saved to $fpath")
 end
 
-function save_dict_h5(fpath, d; force=false, rmold=false)
-    if isfile(fpath) && rmold
-        rm(fpath)
+# Stage the new dataset before moving the old link. In particular, a type
+# conversion failure must leave the original data available to a resumed run.
+function _replace_h5_dataset(file, path, value)
+    tmp = string(gensym(:dataset))
+    backup = tmp * "_old"
+    while haskey(file, tmp) || haskey(file, backup)
+        tmp = string(gensym(:dataset))
+        backup = tmp * "_old"
     end
-
-    function dict2h5(k::AbstractString, v, parent)
-        if HDF5.haskey(parent, k) && !force
-            error("Dataset $k exists in $fpath. Set force=true to overwrite.")
+    try
+        file[tmp] = value
+        HDF5.move_link(file, path, backup)
+        try
+            HDF5.move_link(file, tmp, path)
+        catch
+            HDF5.move_link(file, backup, path)
+            rethrow()
         end
-        parent[k] = v
+        HDF5.delete_object(file, backup)
+    finally
+        haskey(file, tmp) && HDF5.delete_object(file, tmp)
     end
+end
 
-    function dict2h5(k::AbstractString, v::BitArray, parent)
-        if HDF5.haskey(parent, k) && !force
-            error("Dataset $k exists in $fpath. Set force=true to overwrite.")
+# Validate the entire request before mutating the file. Treat a nested
+# dictionary and a slash-separated path as the same HDF5 hierarchy.
+function _write_h5_dict(file, fpath, d; force=false, warn_duplicate=false)
+    groups = String[]
+    leaves = Dict{String, Any}()
+    function collect_paths(parent, key::AbstractString, value)
+        parts = split(key, '/'; keepempty=false)
+        isempty(parts) && throw(ArgumentError("Empty HDF5 key"))
+        path = parent
+        for (i, part) in enumerate(parts)
+            part in (".", "..") && throw(ArgumentError("Invalid HDF5 key $key"))
+            path = isempty(path) ? String(part) : "$path/$part"
+            if i < length(parts) || value isa AbstractDict
+                path in groups || push!(groups, path)
+            end
         end
-        parent[k] = Array{Bool, 1}(v)
-    end
-
-    function dict2h5(k::AbstractString, v::Nothing, parent)
-        if HDF5.haskey(parent, k) && !force
-            error("Dataset $k exists in $fpath. Set force=true to overwrite.")
-        end
-        parent[k] = Float64[]
-    end
-
-    function dict2h5(k::AbstractString, v::AbstractDict, parent)
-        if !HDF5.haskey(parent, k)
-            subparent = HDF5.create_group(parent, k)
+        if value isa AbstractDict
+            for (child, item) in pairs(value)
+                collect_paths(path, child, item)
+            end
         else
-            subparent = parent[k]
+            haskey(leaves, path) && throw(ArgumentError("Repeated dataset $path"))
+            leaves[path] = value
         end
-        for (kk, vv) in pairs(v)
-            dict2h5(kk, vv, subparent)
+    end
+    for (key, value) in pairs(d)
+        collect_paths("", key, value)
+    end
+    for path in groups
+        haskey(leaves, path) && throw(ArgumentError("$path is both a group and a dataset"))
+        haskey(file, path) || continue
+        obj = file[path]
+        close(obj)
+        obj isa HDF5.Group || throw(ArgumentError("Expected a group at $path in $fpath"))
+    end
+    for path in keys(leaves)
+        haskey(file, path) || continue
+        obj = file[path]
+        close(obj)
+        obj isa HDF5.Dataset || throw(ArgumentError("Cannot replace group $path in $fpath"))
+        if !force
+            msg = "Dataset $path exists in $fpath. Set force=true to overwrite."
+            warn_duplicate || error(msg)
+            Logging.@warn msg
+            return nothing
         end
     end
 
-    HDF5.h5open(fpath, "cw") do file
-        for (k, v) in pairs(d)
-            dict2h5(k, v, file)
+    for path in groups
+        haskey(file, path) || close(HDF5.create_group(file, path))
+    end
+    for (path, value) in leaves
+        value isa BitArray && (value = Array(value))
+        isnothing(value) && (value = Float64[])
+        if haskey(file, path)
+            _replace_h5_dataset(file, path, value)
+        else
+            file[path] = value
         end
+    end
+    return nothing
+end
+
+function save_dict_h5(fpath, d; force=false, rmold=false)
+    HDF5.h5open(fpath, rmold ? "w" : "cw") do file
+        _write_h5_dict(file, fpath, d; force)
     end
 end
 

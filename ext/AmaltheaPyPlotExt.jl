@@ -41,6 +41,8 @@ function Plotting.subplotgrid(N, portrait=true; colw=4, rowh=2.5, title=nothing)
     rows = ceil(Int, N/cols)
     portrait && ((rows, cols) = (cols, rows))
     fig, axs = plt.subplots(rows, cols, num=title)
+    # PyPlot returns a single Axes object for one panel.
+    N == 1 && (axs = [axs])
     ndims(axs) > 1 && (axs = permutedims(axs, (2, 1)))
     if cols*rows > N
         for axi in axs[N+1:end]
@@ -48,10 +50,10 @@ function Plotting.subplotgrid(N, portrait=true; colw=4, rowh=2.5, title=nothing)
         end
     end
     fig.set_size_inches(cols*colw, rows*rowh)
-    fig, N > 1 ? axs : [axs]
+    fig, axs
 end
 
-function Plotting.stats(output; kwargs...)
+function Plotting.stats(output; species=nothing, kwargs...)
     stats = output["stats"]
 
     pstats = [] # pulse statistics
@@ -79,17 +81,19 @@ function Plotting.stats(output; kwargs...)
     haskey(stats, "ω0") && push!(pstats, (1e9*Amalthea.PhysData.wlfreq.(stats["ω0"]), "Central wavelength (nm)"))
 
     fstats = [] # fibre/waveguide/propagation statistics
+    gas_stat(data, label) = (data, label, Plotting._species_labels(data, species))
     if haskey(stats, "electrondensity")
-        push!(fstats, (1e-6*stats["electrondensity"], "Electron density (cm\$^{-3}\$)"))
+        electrons = stats["electrondensity"]
+        push!(fstats, gas_stat(1e-6*electrons, "Electron density (cm\$^{-3}\$)"))
         if haskey(stats, "density")
-            push!(fstats,
-                 (100*stats["electrondensity"]./stats["density"], "Ionisation fraction (%)"))
+            fraction = Plotting._ionisation_fraction(electrons, stats["density"])
+            push!(fstats, gas_stat(fraction, "Ionisation fraction (%)"))
         end
     end
     haskey(stats, "density") && push!(
-        fstats, (1e-6*stats["density"], "Density (cm\$^{-3}\$)"))
+        fstats, gas_stat(1e-6*stats["density"], "Density (cm\$^{-3}\$)"))
     haskey(stats, "pressure") && push!(
-        fstats, (stats["pressure"], "Pressure (bar)"))
+        fstats, gas_stat(stats["pressure"], "Pressure (bar)"))
     haskey(stats, "dz") && push!(fstats, (1e6*stats["dz"], "Stepsize (μm)"))
     haskey(stats, "core_radius") && push!(fstats, (1e6*stats["core_radius"], "Core radius (μm)"))
     haskey(stats, "zdw") && push!(fstats, (1e9*stats["zdw"], "ZDW (nm)"))
@@ -102,41 +106,39 @@ function Plotting.stats(output; kwargs...)
 
 
     z = stats["z"]*1e2
-
-    multimode, modes = get_modes(output)
-
-    Npl = length(pstats)
-    if Npl > 0
-        pfig, axs = Plotting.subplotgrid(Npl, title="Pulse stats")
-        for n in 1:Npl
-            ax = axs[n]
-            data, label = pstats[n]
-            multimode && (ndims(data) > 1) && (data = data')
-            ax.plot(z, data; kwargs...)
+    _, modes = get_modes(output)
+    figures = Figure[]
+    for (entries, title) in ((pstats, "Pulse stats"), (fstats, "Other stats"))
+        isempty(entries) && continue
+        maxrows = maximum(e[1] isa AbstractMatrix ? size(e[1], 1) : 1 for e in entries)
+        # Reserve space beside the data for long mode or species legends.
+        extra = maxrows > 6 ? 1.25 * cld(maxrows, 6) : 0.0
+        fig, axs = Plotting.subplotgrid(length(entries), title=title, colw=4 + extra)
+        for (i, entry) in enumerate(entries)
+            ax = axs[i]
+            data, label = entry
+            # Gas rows are species even when the field also has mode rows.
+            labels = length(entry) == 3 ? entry[3] : modes
+            values = data isa AbstractMatrix ? permutedims(data) : data
+            ax.plot(z, values; kwargs...)
             ax.set_xlabel("Distance (cm)")
             ax.set_ylabel(label)
-            multimode && (ndims(data) > 1) && ax.semilogy()
-            multimode && (ndims(data) > 1) && ax.legend(modes, frameon=false)
+            if data isa AbstractMatrix
+                if (entries === pstats || should_log10(values)) && any(>(0), values)
+                    ax.semilogy()
+                end
+                if !isnothing(labels) && length(labels) > 6
+                    ax.legend(labels, frameon=false, loc="center left", bbox_to_anchor=(1, 0.5),
+                              ncol=cld(length(labels), 6), fontsize="small")
+                elseif !isnothing(labels)
+                    ax.legend(labels, frameon=false)
+                end
+            end
         end
-        pfig.tight_layout()
+        fig.tight_layout()
+        push!(figures, fig)
     end
-
-    Npl = length(fstats)
-    if Npl > 0
-        ffig, axs = Plotting.subplotgrid(Npl, title="Other stats")
-        for n in 1:Npl
-            ax = axs[n]
-            data, label = fstats[n]
-            multimode && (ndims(data) > 1) && (data = data')
-            ax.plot(z, data; kwargs...)
-            ax.set_xlabel("Distance (cm)")
-            ax.set_ylabel(label)
-            multimode && (ndims(data) > 1) && should_log10(data) && ax.semilogy()
-            multimode && (ndims(data) > 1) && ax.legend(modes, frameon=false)
-        end
-        ffig.tight_layout()
-    end
-    [pfig, ffig]
+    return figures
 end
 
 function Plotting.prop_2D(output, specaxis=:f;
@@ -263,7 +265,7 @@ function Plotting.time_1D(output, zslice=maximum(output["z"]);
             modestrs = join(modestrs, "+")
             nmodes = 1
         else
-            isnothing(modes) && (modes = 1:length(modestrs))
+            modes = _mode_selection(modes, length(modestrs))
             yt = yt[:, modes, :]
             modestrs = modestrs[modes]
             nmodes = length(modes)
@@ -282,14 +284,13 @@ function Plotting.time_1D(output, zslice=maximum(output["z"]);
             plt.plot(t*1e15, yfac*yt[:, iz]; label=label[iz], kwargs...)
         end
     end
-    plt.legend(frameon=false)
+    _slice_legend(sfig)
     Plotting.add_fwhm_legends(plt.gca(), "fs")
     plt.xlabel("Time (fs)")
     plt.xlim(1e15.*trange)
     ylab = y == :Et ?  "Field ($unit)" : "Power ($unit)"
     plt.ylabel(ylab)
     y == :Et || plt.ylim(ymin=0)
-    sfig.set_size_inches(8.5, 5)
     sfig.tight_layout()
     sfig
 end
@@ -306,13 +307,12 @@ function Plotting.spec_1D(output, zslice=maximum(output["z"]), specaxis=:λ;
     speclims, speclabel, specxfac = getspeclims(λrange, specaxis)
     multimode, modestrs = get_modes(output)
     if multimode
-        modes = isnothing(modes) ? (1:size(Iω, 2)) : modes
         if modes == :sum
             Iω = dropdims(sum(Iω, dims=2), dims=2)
             modestrs = join(modestrs, "+")
             nmodes = 1
         else
-            isnothing(modes) && (modes = 1:length(modestrs))
+            modes = _mode_selection(modes, length(modestrs))
             Iω = Iω[:, modes, :]
             modestrs = modestrs[modes]
             nmodes = length(modes)
@@ -331,24 +331,45 @@ function Plotting.spec_1D(output, zslice=maximum(output["z"]), specaxis=:λ;
             (log10 ? plt.semilogy : plt.plot)(specx, Iω[:, iz]; label=label[iz], kwargs...)
         end
     end
-    plt.legend(frameon=false)
+    _slice_legend(sfig)
     plt.xlabel(speclabel)
     plt.ylabel("Spectral energy density")
     log10 && plt.ylim(3*maximum(Iω)*log10min, 3*maximum(Iω))
     plt.xlim(speclims...)
-    sfig.set_size_inches(8.5, 5)
     sfig.tight_layout()
     sfig
 end
 
-function _plot_slice_mm(ax, x, y, z, modestrs, log10=false, fwhm=false; kwargs...)
+function _mode_selection(modes, count)
+    selected = isnothing(modes) ? (1:count) : modes
+    isempty(selected) && throw(ArgumentError("Select at least one mode"))
+    return length(selected) == 1 ? only(selected) : selected
+end
+
+function _slice_legend(fig)
+    ax = plt.gca()
+    n = length(ax.get_lines())
+    if n > 8
+        cols = cld(n, 15)
+        fig.set_size_inches(8.5 + 3cols, 5)
+        ax.legend(frameon=false, loc="center left", bbox_to_anchor=(1, 0.5), ncol=cols)
+    else
+        fig.set_size_inches(8.5, 5)
+        ax.legend(frameon=false)
+    end
+end
+
+function _plot_slice_mm(ax, x, y, z, modestrs, log10=false; kwargs...)
     pfun = (log10 ? ax.semilogy : ax.plot)
-    for sidx = 1:size(y, 3) # iterate over z-slices
+    count = size(y, 2)
+    colours = Plotting.cmap_colours(count, count <= 20 ? "tab20" : "viridis"; cmax=1.0)
+    styles = ("-", "--", "-.", ":", dashes...)
+    for sidx in axes(y, 3)
         zs = Printf.@sprintf("%.2f cm", z[sidx]*100)
-        line = pfun(x, y[:, 1, sidx]; label="$zs ($(modestrs[1]))", kwargs...)[1]
-        for midx = 2:size(y, 2) # iterate over modes
-            pfun(x, y[:, midx, sidx], linestyle=dashes[midx], color=line.get_color(),
-                 label="$zs ($(modestrs[midx]))"; kwargs...)
+        style = styles[mod1(sidx, length(styles))]
+        for midx in axes(y, 2)
+            pfun(x, y[:, midx, sidx]; linestyle=style, color=colours[midx],
+                 label="$zs ($(modestrs[midx]))", kwargs...)
         end
     end
 end

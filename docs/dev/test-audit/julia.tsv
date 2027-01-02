@@ -1,0 +1,140 @@
+group	source	item	decision	cpu_pass	cpu_skip	cuda_pass	cuda_skip	threads_pass	threads_skip	absent_pass	absent_skip	review
+rust	amalthea/tests/test_gpu_cuda.jl	Julia-Rust Phase 5 GPU CUDA Dispatch	Improve	4	1	2	0	-	-	0	1	2026-12-26--julia-abi-and-installation
+rust	amalthea/tests/test_julia_ffi.jl	Julia-Rust FFI Verification	Improve	1	0	1	0	-	-	0	1	2026-12-26--julia-abi-and-installation
+rust	amalthea/tests/test_scans_io.jl	Julia-Rust Phase 4 Integration (Scans & I/O)	Improve	14	0	14	0	-	-	0	1	2026-12-26--julia-abi-and-installation
+rust	amalthea/tests/test_stepper_dispatch.jl	Julia-Rust Phase 3 Integration (Stepper & Dispatch)	Improve	8	0	8	0	-	-	0	1	2026-12-26--julia-abi-and-installation
+physics	test/test_antiresonant.jl	Antiresonant	Improve	23	0	-	-	-	-	23	0	2026-12-26--materials-ionisation-and-modes,2026-12-30--julia-coverage-transfers-across-groups,2026-12-30--explicit-tube-overlap-warning
+rust	test/test_backend_config.jl	BackendConfig / backend_report()	Improve	69	0	69	0	-	-	69	0	2026-12-26--backend-settings-and-fallback,2026-12-30--native-rejection-and-observer-controls
+physics	test/test_capillary.jl	Capillary	Improve	683	0	-	-	-	-	683	0	2026-12-26--materials-ionisation-and-modes,2026-12-30--named-julia-test-imports,2026-12-30--callable-transverse-fields
+rust	test/test_dispersion_rust.jl	Rust MarcatiliMode dispersion equivalence	Improve	111	0	111	0	-	-	0	1	2026-12-27--six-julia-kernel-cases
+rust	test/test_dispersion_rust.jl	Rust Zeisberger dispersion equivalence	Improve	94	0	94	0	-	-	0	1	2026-12-27--six-julia-kernel-cases
+physics	test/test_dopri.jl	dopri	Improve	783	0	-	-	-	-	783	0	2026-12-26--mathematical-methods-and-grids
+physics	test/test_dynamic_materials.jl	Dynamic material registry	Improve	18	0	-	-	-	-	18	0	2026-12-26--materials-ionisation-and-modes
+examples	test/test_examples_smoke.jl	Low-level example smoke run	Improve	173	0	-	-	-	-	173	0	2026-12-26--low-level-examples,2026-12-30--julia-coverage-transfers-across-groups,2026-12-30--manual-examples-and-failure-reporting,2026-12-30--mixture-example-density,2026-12-30--drawing-the-full-examples
+fields	test/test_fields.jl	Fields	Improve	269	0	-	-	-	-	269	0	2026-12-26--fields-noise-and-processing,2026-12-30--mirror-and-spectral-phase-warnings,2026-12-30--julia-coverage-transfers-across-groups
+sim_propagation	test/test_full_freespace.jl	Full_freespace	Improve	7	0	-	-	-	-	7	0	2026-12-26--propagation
+sim_propagation	test/test_gnlse.jl	GNLSE instantaneous Kerr phase	Improve	30	0	-	-	-	-	15	1	2026-12-26--propagation
+sim_propagation	test/test_gnlse.jl	Gnlse	Improve	7	0	-	-	-	-	7	0	2026-12-26--propagation
+fields	test/test_gradient.jl	Capillary setup shares one gradient per fill	Keep	34	0	-	-	-	-	34	0	2026-12-26--fields-noise-and-processing
+fields	test/test_gradient.jl	Gradient	Improve	15	0	-	-	-	-	15	0	2026-12-26--fields-noise-and-processing
+sim_interface	test/test_greek_aliases.jl	Greek aliases	Improve	63	0	-	-	-	-	63	0	2026-12-26--interface-and-aliases
+physics	test/test_grid.jl	Grid	Improve	115	0	-	-	-	-	115	0	2026-12-26--mathematical-methods-and-grids
+rust	test/test_install_policy.jl	Native installer platform policy	Improve	31	0	31	0	-	-	31	0	2026-12-26--julia-abi-and-installation,2026-12-30--offline-installer-and-toolchain-requirements
+sim_interface	test/test_interface.jl	Interface LunaPulse	Improve	18	0	-	-	-	-	18	0	2026-12-26--interface-and-aliases
+sim_interface	test/test_interface.jl	Interface defaults	Improve	272	0	-	-	-	-	272	0	2026-12-26--interface-and-aliases
+sim_interface	test/test_interface.jl	Interface modal pulse inputs	Improve	74	0	-	-	-	-	74	0	2026-12-26--interface-and-aliases
+sim_interface	test/test_interface.jl	Interface non-Marcatili modes	Improve	23	0	-	-	-	-	23	1	2026-12-26--interface-and-aliases,2026-12-30--optional-library-and-required-preflight,2026-12-30--native-rejection-and-observer-controls,2026-12-30--prebuilt-gas-modes-and-oscillator-shape
+sim_interface	test/test_interface.jl	Interface polarisation and pulse power	Improve	96	0	-	-	-	-	96	0	2026-12-26--interface-and-aliases,2026-12-30--named-julia-test-imports
+sim_interface	test/test_interface.jl	Interface propagators and Gaussian beam pulses	Improve	93	0	-	-	-	-	93	0	2026-12-26--interface-and-aliases
+sim_interface	test/test_interface.jl	Interface temperature	Improve	9	0	-	-	-	-	9	0	2026-12-26--interface-and-aliases
+physics	test/test_ionisation.jl	Ionisation	Improve	143	0	-	-	-	-	143	0	2026-12-26--materials-ionisation-and-modes,2026-12-30--named-julia-test-imports,2026-12-30--direct-ppt-inputs-and-plot-checks
+rust	test/test_ionisation_rust.jl	Rust PPT ionization equivalence	Improve	28	0	28	0	-	-	0	1	2026-12-27--six-julia-kernel-cases
+sim_propagation	test/test_kerr.jl	Kerr	Improve	9	0	-	-	-	-	9	0	2026-12-26--propagation
+sim_propagation	test/test_linearprop.jl	Linearprop	Improve	5	0	-	-	-	-	5	0	2026-12-26--propagation
+physics	test/test_linops.jl	Linops	Improve	241	0	-	-	-	-	241	0	2026-12-26--mathematical-methods-and-grids
+physics	test/test_maths.jl	Maths	Improve	188	0	-	-	-	-	188	0	2026-12-26--mathematical-methods-and-grids
+io	test/test_mixtures.jl	Mixtures	Improve	2316	0	-	-	-	-	2316	0	2026-12-26--io-and-shared-fixtures,2026-12-30--julia-coverage-transfers-across-groups,2026-12-30--independent-mixture-propagation-setups,2026-12-30--final-mixture-and-discovery-checks-on-five-julia-versions
+physics	test/test_modes.jl	Modes	Improve	617	0	-	-	-	-	617	0	2026-12-26--materials-ionisation-and-modes,2026-12-30--isolated-physics-worker-and-empty-mode
+sim_multimode	test/test_multimode.jl	Multimode	Improve	19	0	-	-	-	-	19	0	2026-12-26--io-scheduling-and-multimode
+rust	test/test_native_adk_ionisation.jl	Native-Rust Phase I item 3 (ADK ionisation, RealGrid)	Improve	38	0	38	0	-	-	0	1	2026-12-27--spatial-fields-and-ionisation
+rust	test/test_native_cuda.jl	Native-Rust GPU-resident stepper (CUDA, mode-avg ADK plasma)	Improve	18	1	96	0	-	-	0	1	2026-12-27--cuda-mode-averaged-fields
+rust	test/test_native_cuda.jl	Native-Rust GPU-resident stepper (CUDA, mode-avg Kerr)	Improve	9	1	215	0	-	-	0	1	2026-12-27--cuda-mode-averaged-fields,2026-12-30--native-rejection-and-observer-controls
+rust	test/test_native_cuda.jl	Native-Rust GPU-resident stepper (CUDA, mode-avg Kerr+plasma)	Improve	37	2	153	0	-	-	0	2	2026-12-27--cuda-mode-averaged-fields
+rust	test/test_native_cuda_free.jl	Native-Rust CUDA free-space RealGrid Kerr (Plan 17)	Improve	11	1	119	0	-	-	0	1	2026-12-27--cuda-spatial-kerr
+rust	test/test_native_cuda_free_adk.jl	Native-Rust CUDA free-space RealGrid thresholded ADK plasma (Plan 20)	Improve	13	1	140	0	-	-	0	1	2026-12-27--cuda-spatial-plasma
+rust	test/test_native_cuda_free_env.jl	Native-Rust CUDA free-space EnvGrid Kerr (Plan 18)	Improve	11	1	124	0	-	-	0	1	2026-12-27--cuda-spatial-kerr
+rust	test/test_native_cuda_free_ppt.jl	Native-Rust CUDA free-space RealGrid PPT plasma (Plan 19)	Improve	13	1	148	0	-	-	0	1	2026-12-27--cuda-spatial-plasma
+rust	test/test_native_cuda_free_raman.jl	Native-Rust CUDA free-space RealGrid SDO Raman	Improve	61	6	298	0	-	-	0	1	2026-12-27--cuda-raman-propagation
+rust	test/test_native_cuda_modal.jl	Native-Rust CUDA modal RealGrid Kerr (Plan 14)	Improve	44	4	302	0	-	-	0	1	2026-12-27--modal-cuda-quadrature
+rust	test/test_native_cuda_modal_env.jl	Native-Rust CUDA modal EnvGrid Kerr (Plan 15)	Improve	44	4	324	0	-	-	0	1	2026-12-27--modal-cuda-quadrature
+rust	test/test_native_cuda_modal_raman.jl	Native-Rust CUDA modal RealGrid SDO Raman (Plan 16)	Improve	66	2	246	0	-	-	0	1	2026-12-27--modal-cuda-quadrature
+rust	test/test_native_cuda_radial.jl	Native-Rust GPU-resident stepper (CUDA, radial RealGrid Kerr)	Improve	12	1	85	0	-	-	0	1	2026-12-27--cuda-spatial-kerr
+rust	test/test_native_cuda_radial_adk.jl	Native-Rust GPU-resident stepper (CUDA, radial RealGrid thresholded ADK)	Improve	17	1	175	0	-	-	0	1	2026-12-27--cuda-spatial-plasma
+rust	test/test_native_cuda_radial_env.jl	Native-Rust GPU-resident stepper (CUDA, radial EnvGrid Kerr)	Improve	12	1	90	0	-	-	0	1	2026-12-27--cuda-spatial-kerr
+rust	test/test_native_cuda_radial_env_raman.jl	Native-Rust CUDA radial EnvGrid SDO Raman	Improve	19	2	115	0	-	-	0	1	2026-12-27--cuda-raman-propagation
+rust	test/test_native_cuda_radial_plasma.jl	Native-Rust GPU-resident stepper (CUDA, radial RealGrid PPT plasma)	Improve	11	1	130	0	-	-	0	1	2026-12-27--cuda-spatial-plasma
+rust	test/test_native_cuda_radial_raman.jl	Native-Rust CUDA radial RealGrid SDO Raman	Improve	39	4	192	0	-	-	0	1	2026-12-27--cuda-raman-propagation
+rust	test/test_native_cuda_raman.jl	Native-Rust CUDA mode-averaged SDO Raman	Improve	86	7	621	0	-	-	0	1	2026-12-27--cuda-raman-propagation
+rust	test/test_native_default_workload.jl	Native default workload actually runs natively	Improve	16	0	16	0	-	-	0	1	2026-12-26--backend-settings-and-fallback,2026-12-30--native-rejection-and-observer-controls
+rust	test/test_native_dense_order5.jl	Native-Rust dense output: GPU-resident backend (BACKLOG S5 item 3)	Improve	0	1	116	0	-	-	0	1	2026-12-27--dense-output-and-gpu-policy
+rust	test/test_native_dense_order5.jl	Native-Rust dense output: order-5 continuous extension (BACKLOG S5 item 3)	Improve	128	0	128	0	-	-	0	1	2026-12-27--dense-output-and-gpu-policy
+rust	test/test_native_dense_order5.jl	Native-Rust dense output: order-5 extra stages in every geometry (BACKLOG S5 item 3)	Improve	98	0	98	0	-	-	0	1	2026-12-27--dense-output-and-gpu-policy
+rust	test/test_native_density_guard.jl	Native density z-independence guard	Improve	11	0	11	0	-	-	0	1	2026-12-26--backend-settings-and-fallback,2026-12-30--native-rejection-and-observer-controls,2026-12-30--named-julia-test-imports
+rust	test/test_native_deterministic.jl	Native deterministic mode (AMALTHEA_NATIVE_DETERMINISTIC)	Improve	54	0	54	0	-	-	0	1	2026-12-27--spatial-fields-and-ionisation
+rust	test/test_native_envgrid_shotnoise.jl	Native-Rust Phase I item 1 (mode-averaged shot noise, EnvGrid)	Improve	40	0	40	0	-	-	0	1	2026-12-27--noise-input-and-retirement
+rust	test/test_native_envgrid_shotnoise.jl	Native-Rust Phase I item 1 (radial shot noise, EnvGrid)	Improve	42	0	42	0	-	-	0	1	2026-12-27--noise-input-and-retirement
+rust	test/test_native_fftw_wisdom.jl	Native FFTW wisdom persistence toggle (AMALTHEA_NATIVE_FFTW_WISDOM)	Improve	25	0	25	0	-	-	0	1	2026-12-26--io-and-shared-fixtures
+rust	test/test_native_free.jl	Native-Rust Phase 6 (free-space, 3-D FFT)	Improve	26	0	26	0	-	-	0	1	2026-12-27--spatial-fields-and-ionisation
+rust	test/test_native_free_env.jl	Native-Rust Phase D.3 (free-space, EnvGrid, 3-D FFT)	Improve	26	0	26	0	-	-	0	1	2026-12-27--spatial-fields-and-ionisation
+rust	test/test_native_free_mixture.jl	Native-Rust Phase I item 4 (free-space gas mixture, RealGrid)	Improve	84	0	84	0	-	-	0	1	2026-12-27--four-gas-mixture-geometries,2026-12-30--native-rejection-and-observer-controls
+rust	test/test_native_free_plasma.jl	Native-Rust Phase I item 6 (plasma, free-space)	Improve	60	0	60	0	-	-	0	1	2026-12-27--spatial-fields-and-ionisation
+rust	test/test_native_free_raman.jl	Native-Rust Phase I item 6 (Raman, free-space)	Improve	29	0	29	0	-	-	0	1	2026-12-27--raman-propagation
+rust	test/test_native_free_threading.jl	Native-Rust S2 item 4 (free-space 3-D FFT threading, bit-identical)	Improve	68	0	68	0	-	-	0	1	2026-12-27--spatial-fields-and-ionisation
+rust	test/test_native_free_zdep.jl	Native-Rust Phase D.5 (free-space, z-dependent linop+normfun)	Improve	35	0	35	0	-	-	0	1	2026-12-27--wrapped-modes-tapers-and-pressure-gradients
+rust	test/test_native_gpu_dispatch.jl	Native-Rust GPU dispatch policy (:off/:on/:auto)	Improve	282	0	282	0	-	-	0	1	2026-12-27--dense-output-and-gpu-policy
+rust	test/test_native_ineligible_guards.jl	Native-Rust Phase I item 7 (NativeIneligible guard regressions)	Improve	76	0	76	0	-	-	0	1	2026-12-26--backend-settings-and-fallback,2026-12-30--native-rejection-and-observer-controls,2026-12-30--named-julia-test-imports
+rust	test/test_native_kerr_thg_guard.jl	Native-Rust Kerr thg-variant guard (Kerr_field_nothg/Kerr_env_thg rejected)	Improve	52	0	52	0	-	-	0	1	2026-12-26--backend-settings-and-fallback,2026-12-30--native-rejection-and-observer-controls
+rust	test/test_native_mixture.jl	Native-Rust Phase F.4 (gas mixtures, mode-avg Kerr)	Improve	92	0	92	0	-	-	0	1	2026-12-27--four-gas-mixture-geometries,2026-12-30--native-rejection-and-observer-controls
+rust	test/test_native_modal.jl	Native-Rust Phase 5 (modal, resident libcubature)	Improve	34	0	34	0	-	-	0	1	2026-12-27--modal-projection-raman-and-workers,2026-12-30--native-rejection-and-observer-controls,2026-12-30--modal-launch-projection
+rust	test/test_native_modal_env.jl	Native-Rust Phase E.4 item 5 (modal, EnvGrid)	Improve	155	0	155	0	-	-	0	1	2026-12-27--modal-projection-raman-and-workers,2026-12-30--native-rejection-and-observer-controls
+rust	test/test_native_modal_full.jl	Native-Rust Phase E.3 (modal, full=true 2-D integral)	Improve	148	0	148	0	-	-	0	1	2026-12-27--modal-projection-raman-and-workers
+rust	test/test_native_modal_general_order.jl	Native-Rust Phase E.1 (modal, general mode orders)	Improve	108	0	108	0	-	-	0	1	2026-12-27--modal-projection-raman-and-workers,2026-12-30--modal-launch-projection
+rust	test/test_native_modal_mixture.jl	Native-Rust Phase I item 4 (modal gas mixture, RealGrid)	Improve	81	0	81	0	-	-	0	1	2026-12-27--four-gas-mixture-geometries,2026-12-30--native-rejection-and-observer-controls
+rust	test/test_native_modal_npol2.jl	Native-Rust Phase E.4 (modal, npol=2)	Improve	134	0	134	0	-	-	0	1	2026-12-27--modal-projection-raman-and-workers,2026-12-30--native-rejection-and-observer-controls
+rust	test/test_native_modal_raman.jl	Native-Rust Phase D.4 (Raman, modal)	Improve	41	0	41	0	-	-	0	1	2026-12-27--modal-projection-raman-and-workers
+rust	test/test_native_modal_taper.jl	Native-Rust Phase E.2 (modal, tapered radius)	Improve	228	0	228	0	-	-	0	1	2026-12-27--wrapped-modes-tapers-and-pressure-gradients,2026-12-30--native-rejection-and-observer-controls
+rust	test/test_native_modal_threading.jl	Native-Rust S2 Phase 4 (modal RHS threading, bit-identical)	Improve	204	0	204	0	-	-	0	1	2026-12-27--modal-projection-raman-and-workers
+rust	test/test_native_modal_zv.jl	Native-Rust Phase I.5a (modal, multi-mode VincettiMode)	Improve	56	0	56	0	-	-	0	1	2026-12-27--wrapped-modes-tapers-and-pressure-gradients,2026-12-30--native-rejection-and-observer-controls
+rust	test/test_native_modal_zv.jl	Native-Rust Phase I.5a (modal, multi-mode ZeisbergerMode)	Improve	39	0	39	0	-	-	0	1	2026-12-27--wrapped-modes-tapers-and-pressure-gradients,2026-12-30--native-rejection-and-observer-controls
+rust	test/test_native_multipoint_gradient.jl	Native-Rust Phase F.3 (multi-point pressure gradient)	Improve	96	0	96	0	-	-	0	1	2026-12-27--wrapped-modes-tapers-and-pressure-gradients
+rust	test/test_native_phase0.jl	Native-Rust Phase 0 (callback-free stepper)	Improve	74	0	74	0	-	-	0	1	2026-12-26--backend-settings-and-fallback
+rust	test/test_native_phase1.jl	Native-Rust Phase 1 (mode-avg Kerr, RealGrid)	Improve	68	0	68	0	-	-	0	1	2026-12-26--mode-averaged-cpu-reference-comparisons
+rust	test/test_native_phase2.jl	Native-Rust Phase 2a (mode-avg Kerr, EnvGrid)	Improve	23	0	23	0	-	-	0	1	2026-12-26--mode-averaged-cpu-reference-comparisons
+rust	test/test_native_phase2.jl	Native-Rust Phase 2b (plasma, RealGrid)	Improve	75	0	75	0	-	-	0	1	2026-12-26--mode-averaged-cpu-reference-comparisons
+rust	test/test_native_phase8.jl	Native-Rust Phase 8 (default-flip + NativeIneligible fallback)	Improve	54	0	54	0	-	-	0	1	2026-12-26--backend-settings-and-fallback,2026-12-30--native-rejection-and-observer-controls
+rust	test/test_native_radial.jl	Native-Rust Phase 3 (radial, resident QDHT)	Improve	33	0	33	0	-	-	0	1	2026-12-27--spatial-fields-and-ionisation
+rust	test/test_native_radial_env.jl	Native-Rust Phase D.1 (EnvGrid radial, resident QDHT)	Improve	27	0	27	0	-	-	0	1	2026-12-27--spatial-fields-and-ionisation
+rust	test/test_native_radial_env_raman.jl	Native-Rust radial-env Raman (RamanPolarEnv, TransRadial)	Improve	34	0	34	0	-	-	0	1	2026-12-27--raman-propagation
+rust	test/test_native_radial_mixture.jl	Native-Rust Phase I item 4 (radial gas mixture, RealGrid)	Improve	76	0	76	0	-	-	0	1	2026-12-27--four-gas-mixture-geometries,2026-12-30--native-rejection-and-observer-controls
+rust	test/test_native_radial_plasma.jl	Native-Rust Phase D.2 (plasma, radial)	Improve	57	0	57	0	-	-	0	1	2026-12-27--spatial-fields-and-ionisation
+rust	test/test_native_radial_raman.jl	Native-Rust Phase D.4 (Raman, radial)	Improve	72	0	72	0	-	-	0	1	2026-12-27--raman-propagation
+rust	test/test_native_radial_shotnoise.jl	Native-Rust Phase I item 1 (radial shot noise, RealGrid)	Improve	42	0	42	0	-	-	0	1	2026-12-27--noise-input-and-retirement
+rust	test/test_native_raman.jl	Native-Rust Phase 4 (Raman, RealGrid)	Improve	49	0	49	0	-	-	0	1	2026-12-27--raman-propagation
+rust	test/test_native_raman_env_rotational.jl	Native-Rust Phase F.2 (envelope Raman + rotational multi-oscillator)	Improve	135	0	135	0	-	-	0	1	2026-12-27--raman-propagation,2026-12-29--envelope-resolution
+rust	test/test_native_raman_nothg.jl	Native-Rust Phase F.1 (Raman thg=false, mode-avg/radial/modal)	Improve	111	0	111	0	-	-	0	1	2026-12-27--raman-propagation
+rust	test/test_native_raman_sio2.jl	Native GNLSE sampled SDO across temporal grids	Improve	106	0	106	0	-	-	0	1	2026-12-27--raman-propagation
+rust	test/test_native_raman_sio2.jl	Native-Rust Phase I item 2 (ramanmodel=:SiO2, mode-avg EnvGrid)	Improve	43	0	43	0	-	-	0	1	2026-12-27--raman-propagation
+rust	test/test_native_shotnoise.jl	Native-Rust Phase I item 1 (mode-averaged shot noise, RealGrid)	Improve	40	0	40	0	-	-	0	1	2026-12-27--noise-input-and-retirement
+rust	test/test_native_zdep_linop.jl	Native-Rust Phase 7 (z-dependent linop, pressure-gradient capillary)	Improve	83	0	83	0	-	-	0	1	2026-12-27--wrapped-modes-tapers-and-pressure-gradients
+rust	test/test_native_zdep_linop.jl	Real-valued complex gas gradient metadata	Improve	234	0	234	0	-	-	0	1	2026-12-27--wrapped-modes-tapers-and-pressure-gradients
+fields	test/test_noise.jl	Noise	Improve	102	0	-	-	-	-	102	0	2026-12-26--fields-noise-and-processing
+io	test/test_output.jl	HDF5 propagation identity	Keep	17	0	-	-	-	-	17	0	2026-12-26--io-and-shared-fixtures
+io	test/test_output.jl	Output	Improve	104	0	-	-	-	-	104	0	2026-12-26--io-and-shared-fixtures
+physics	test/test_physdata.jl	Physdata	Improve	234	0	-	-	-	-	234	0	2026-12-26--materials-ionisation-and-modes
+sim_multimode	test/test_polarisation.jl	Polarisation	Improve	18	0	-	-	-	-	18	0	2026-12-26--io-scheduling-and-multimode
+sim_multimode	test/test_polarisation_env.jl	Polarisation_env	Improve	11	0	-	-	-	-	11	0	2026-12-26--io-scheduling-and-multimode
+sim_multimode	test/test_polarisation_field.jl	Polarisation_field	Improve	22	0	-	-	-	-	22	0	2026-12-26--io-scheduling-and-multimode
+fields	test/test_processing.jl	Processing	Improve	76	0	-	-	-	-	76	0	2026-12-26--fields-noise-and-processing,2026-12-30--julia-coverage-transfers-across-groups
+fields	test/test_processing_math.jl	Spectral diagnostics analytic checks	Keep	16	0	-	-	-	-	16	0	2026-12-26--fields-noise-and-processing,2026-12-30--mirror-and-spectral-phase-warnings
+rust	test/test_qdht_rust.jl	Rust QDHT equivalence	Improve	99	0	99	0	-	-	0	1	2026-12-27--six-julia-kernel-cases,2026-12-30--native-rejection-and-observer-controls,2026-12-30--julia-coverage-transfers-across-groups
+io	test/test_queueexec_concurrency.jl	QueueExec topology, exact-once execution, and cleanup	Improve	25	0	-	-	-	-	25	1	2026-12-26--io-and-shared-fixtures,2026-12-30--queue-worker-participation,2026-12-30--optional-library-and-required-preflight
+sim_propagation	test/test_radial.jl	Radial	Improve	10	0	-	-	-	-	10	0	2026-12-26--propagation
+sim_propagation	test/test_raman.jl	Raman	Improve	20	0	-	-	-	-	20	0	2026-12-26--propagation,2026-12-30--prebuilt-gas-modes-and-oscillator-shape
+rust	test/test_raman_rust.jl	Rust Raman equivalence	Improve	19	0	19	0	-	-	0	1	2026-12-27--six-julia-kernel-cases
+physics	test/test_rect_modes.jl	Rect_modes	Improve	418	0	-	-	-	-	418	0	2026-12-26--materials-ionisation-and-modes,2026-12-30--named-julia-test-imports,2026-12-30--callable-transverse-fields
+physics	test/test_rk45.jl	Rk45	Improve	35	0	-	-	-	-	35	0	2026-12-26--mathematical-methods-and-grids
+rust	test/test_rust_ffi.jl	Rust FFI	Improve	3	0	3	0	-	-	1	1	2026-12-26--julia-abi-and-installation
+io	test/test_scan_arguments.jl	Scan argument ownership	Keep	32	0	-	-	-	-	32	0	2026-12-26--io-and-shared-fixtures,2026-12-30--scan-argument-ownership-without-a-file-hit
+rust	test/test_scan_native_write.jl	Native scan-point HDF5 writer	Improve	20	0	20	0	-	-	0	1	2026-12-26--io-and-shared-fixtures
+io	test/test_scans.jl	Scans	Improve	2453	0	-	-	-	-	2453	0	2026-12-26--io-and-shared-fixtures,2026-12-30--queue-worker-participation,2026-12-30--julia-coverage-transfers-across-groups
+physics	test/test_simplefibre.jl	SimpleFibre	Keep	14	0	-	-	-	-	14	0	2026-12-26--materials-ionisation-and-modes
+fields	test/test_spectral_phase_api.jl	Spectral phase API compatibility	Keep	9	0	-	-	-	-	9	0	2026-12-26--fields-noise-and-processing,2026-12-30--mirror-and-spectral-phase-warnings
+io	test/test_stats.jl	Stats	Improve	5	0	-	-	-	-	5	0	2026-12-26--io-and-shared-fixtures
+rust	test/test_stepper_rust.jl	Rust PreconStepper equivalence	Improve	109	0	109	0	-	-	0	1	2026-12-27--six-julia-kernel-cases,2026-12-30--native-rejection-and-observer-controls,2026-12-30--named-julia-test-imports
+physics	test/test_tapers.jl	Tapers	Improve	23	0	-	-	-	-	23	0	2026-12-26--materials-ionisation-and-modes
+rust	test/test_test_manifest.jl	Maintained test coverage and scheduler manifests agree	Improve	432	0	432	0	-	-	432	0	2026-12-26--scheduling-and-gate-orchestration,2026-12-30--full-workflow-comparisons-across-runner-revisions,2026-12-30--stable-worker-results-across-testitemrunner-versions,2026-12-30--final-mixture-and-discovery-checks-on-five-julia-versions
+fields	test/test_tools.jl	Tools	Improve	48	0	-	-	-	-	48	0	2026-12-26--fields-noise-and-processing
+sim_multimode	test/test_transmodal_julia_threading.jl	Julia TransModal callback threading and safe fallback	Improve	0	1	-	-	23	0	0	1	2026-12-26--io-scheduling-and-multimode
+sim_multimode	test/test_transmodal_vector_plasma.jl	TransModal full vector plasma	Keep	8	0	-	-	-	-	8	0	2026-12-26--io-scheduling-and-multimode
+fields	test/test_utils.jl	Utils	Improve	49	0	-	-	-	-	49	0	2026-12-26--io-and-shared-fixtures
+io	test/test_vectorplasma.jl	Vectorplasma	Improve	13	0	-	-	-	-	13	0	2026-12-26--io-and-shared-fixtures

@@ -32,54 +32,9 @@ impl GpuBuffers {
     }
 }
 
-/// Evaluation of the 0-th order Bessel function of the first kind J0(x)
-pub fn j0(x: f64) -> f64 {
-    if x.abs() < 8.0 {
-        // Power series representation
-        let y = x * x / 4.0;
-        let mut term = 1.0;
-        let mut sum = 1.0;
-        for i in 1..25 {
-            let i_f = i as f64;
-            term *= -y / (i_f * i_f);
-            sum += term;
-            if term.abs() < 1e-16 {
-                break;
-            }
-        }
-        sum
-    } else {
-        // Asymptotic expansion
-        let z = x.abs();
-        let chi = z - std::f64::consts::PI / 4.0;
-        (2.0 / (std::f64::consts::PI * z)).sqrt() * (chi.cos() + 0.125 * chi.sin() / z)
-    }
-}
-
-/// Evaluation of the 1-st order Bessel function of the first kind J1(x)
-pub fn j1(x: f64) -> f64 {
-    if x.abs() < 8.0 {
-        // Power series representation
-        let y = x * x / 4.0;
-        let mut term = 0.5 * x;
-        let mut sum = term;
-        for i in 1..25 {
-            let i_f = i as f64;
-            term *= -y / (i_f * (i_f + 1.0));
-            sum += term;
-            if term.abs() < 1e-16 {
-                break;
-            }
-        }
-        sum
-    } else {
-        // Asymptotic expansion
-        let z = x.abs();
-        let chi = z - 3.0 * std::f64::consts::PI / 4.0;
-        let sign = if x < 0.0 { -1.0 } else { 1.0 };
-        sign * (2.0 / (std::f64::consts::PI * z)).sqrt() * (chi.cos() - 0.375 * chi.sin() / z)
-    }
-}
+// Keep the same portable implementation for mode fields, QDHT roots
+// and the internally constructed transform, including higher oscillations.
+pub use libm::{j0, j1};
 
 /// Derivative of J0(x), which is -J1(x)
 fn j0_prime(x: f64) -> f64 {
@@ -90,7 +45,7 @@ fn j0_prime(x: f64) -> f64 {
 /// `J_order(x)`, `order >= 0`, via downward Miller recurrence — docs/dev/BACKLOG.md
 /// Phase E.1 (general Marcatili mode orders `n>1`, needed for `J_{n-1}`).
 ///
-/// `order` 0/1 dispatch to the dedicated power-series/asymptotic `j0`/`j1`
+/// `order` 0/1 dispatch to the dedicated libm `j0`/`j1`
 /// above (more accurate than the recurrence at those orders). For `order >=
 /// 2`, the upward three-term recurrence `J_{k+1} = (2k/x)·J_k - J_{k-1}` is
 /// numerically unstable (it amplifies rounding error relative to the true,
@@ -357,9 +312,45 @@ mod tests {
 
     #[test]
     fn jn_matches_j0_j1() {
-        for &x in &[0.0, 0.5, 1.0, 2.4048, 5.0, 8.0, 15.0, 40.0] {
-            assert!((jn(0, x) - j0(x)).abs() < 1e-13);
-            assert!((jn(1, x) - j1(x)).abs() < 1e-13);
+        // mpmath at 70 decimal digits, evaluated at the binary64 inputs.
+        // Use absolute errors at the zeros and their nearest floats.
+        for (x, v0, v1) in [
+            (0., 1., 0.),
+            (0.5, 0.9384698072408129, 0.2422684576748739),
+            (1., 0.7651976865579666, 0.4400505857449335),
+            (2.4048, 1.3268284301174522e-5, 0.5191530145075532),
+            (5., -0.1775967713143383, -0.32757913759146523),
+            (8f64.next_down(), 0.17165080713755412, 0.2346363468539145),
+            (8., 0.1716508071375539, 0.23463634685391463),
+            (8f64.next_up(), 0.17165080713755348, 0.23463634685391488),
+            (
+                8.653727912911013,
+                -7.948465570525162e-17,
+                0.27145229992838193,
+            ),
+            (
+                10.173468135062722,
+                -0.2497048770578432,
+                1.1192177797744682e-16,
+            ),
+            (15., -0.014224472826780769, 0.20510403861352278),
+            (
+                24.352471530749302,
+                -1.4826523739337244e-16,
+                -0.16170155068925002,
+            ),
+            (40., 0.007366890584237289, 0.126038318037585),
+            (1000., 0.024786686152420176, 0.004728311907089524),
+            (1e6, 0.00033104301373987376, -0.000725968356813763),
+        ] {
+            for (n, direct, expected) in [(0, j0(x), v0), (1, j1(x), v1)] {
+                assert_eq!(jn(n, x), direct);
+                assert!((direct - expected).abs() < 1e-15, "J{n}({x}) = {direct}");
+                let neg = if n == 0 { j0(-x) } else { j1(-x) };
+                let signed = if n == 0 { direct } else { -direct };
+                assert_eq!(neg.to_bits(), signed.to_bits());
+                assert_eq!(jn(n, -x).to_bits(), signed.to_bits());
+            }
         }
     }
 
@@ -374,10 +365,14 @@ mod tests {
             (4, 10.0, -0.2196026861020085),
             (5, 0.5, 8.053627241357474e-6),
             (6, 20.0, -0.05508604956366578),
+            (2, 100., -0.02152875734450536),
+            (15, 25., 0.09780898449246993),
+            (12, 0.03, 2.708635885537243e-31),
+            (50, 0.01, 2.9202842854069274e-180),
         ];
         for &(n, x, expected) in cases {
             let got = jn(n, x);
-            let tol = (1e-9 * expected.abs()).max(1e-12);
+            let tol = 1e-12 * expected.abs();
             assert!(
                 (got - expected).abs() < tol,
                 "jn({n}, {x}) = {got}, expected {expected}"
@@ -387,6 +382,11 @@ mod tests {
 
     #[test]
     fn jn_negative_order_and_argument() {
+        for n in [2, 3] {
+            assert_eq!(jn(n, 0.0), 0.0);
+            assert_ne!(jn(n, 3.0), 0.0);
+            assert_eq!(jn(-n, -3.0), jn(n, 3.0));
+        }
         assert!((jn(-2, 3.0) - jn(2, 3.0)).abs() < 1e-13);
         assert!((jn(-3, 3.0) + jn(3, 3.0)).abs() < 1e-13);
         assert!((jn(2, -3.0) - jn(2, 3.0)).abs() < 1e-13);

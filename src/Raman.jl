@@ -244,13 +244,16 @@ struct CombinedRamanResponse
     t::Vector{Float64} # time grid
     w::Vector{Float64} # filter window
     hpres::Vector{Vector{Float64}} # pre Raman responses for each R in Rs
+    sampled_fft::Bool
 end
 
-function CombinedRamanResponse(t, Rs)
+CombinedRamanResponse(Rs, t, w, hpres) = CombinedRamanResponse(Rs, t, w, hpres, false)
+
+function CombinedRamanResponse(t, Rs; sampled_fft=false)
     tt = collect(0:(length(t) - 1)) .* (t[2] - t[1])
     hpres = [hrpre.(R, tt) for R in Rs]
     w = planck_taper(tt, -tt[end], -tt[end]*0.7, tt[end]*0.7, tt[end])
-    CombinedRamanResponse(Rs, tt, w, hpres)
+    CombinedRamanResponse(Rs, tt, w, hpres, sampled_fft)
 end
 
 function (R::CombinedRamanResponse)(ht::AbstractVector, ρ)

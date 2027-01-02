@@ -1,12 +1,15 @@
 """Transport/byte-binding tests; synthetic fixtures are not release acceptance."""
 from pathlib import Path
+import hashlib
 import shutil
 import tempfile
+import sys
 import unittest
 from unittest.mock import patch
 
-import test_release as fixtures
-import verify_release_assets as verification
+with patch.object(sys, "path", [str(Path(__file__).resolve().parent), *sys.path]):
+    import test_release as fixtures
+    import verify_release_assets as verification
 
 release = fixtures.release
 SHA = fixtures.SHA
@@ -40,6 +43,9 @@ class ActualAssets(unittest.TestCase):
         proof = self.verify()
         self.assertEqual(proof['wheel_cells'], 16)
         self.assertEqual(len(proof['sha256']), 26)
+        self.assertEqual(proof['sha256'], {
+            path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in self.assets.iterdir()
+        })
 
     def test_altered_wheel_library_and_evidence_are_rejected(self):
         for name in [release.LIBRARIES[0], 'wheel-evidence.json', next(self.assets.glob('*.whl')).name]:
@@ -91,7 +97,15 @@ class ActualAssets(unittest.TestCase):
             shutil.copytree(fixture.root / 'builds' / ('linux-x86_64-' + p), target / 'build')
             shutil.copytree(fixture.root / 'gates' / p, target / 'gate')
         output = self.root / 'relocated'
+        def snapshot(directory):
+            return {p.relative_to(directory): p.read_bytes() for p in directory.rglob('*') if p.is_file()}
+        original = snapshot(raw)
         verification.arrange(raw, output)
+        self.assertEqual(snapshot(raw), original)
+        for p in release.wheels.PYTHONS:
+            incoming = raw / ('glibc228-linux-x86_64-' + p) / 'evidence'
+            self.assertEqual(snapshot(incoming/'gate'), snapshot(output/'gates'/p))
+            self.assertEqual(snapshot(incoming/'build'), snapshot(output/'builds'/('linux-x86_64-' + p)))
         with patch.object(release.subprocess, 'check_output', return_value=SHA + '\n'):
             result = release.verify_glibc(output / 'gates', output / 'builds',
                 fixture.root / 'repository', fixture.root / 'oracles', fixture.root / 'assets')

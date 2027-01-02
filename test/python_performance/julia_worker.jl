@@ -56,6 +56,7 @@ function measure(operation, root)
     record = Dict{String,Any}("operation"=>operation,"requested_backend"=>BACKEND,
         "package"=>pathof(Amalthea),"julia"=>string(VERSION),"import_seconds"=>IMPORT_SECONDS,
         "arrays"=>Dict{String,Any}())
+    Amalthea.RK45._LAST_STEPPER_TYPE[] = nothing
     if operation == "cold"
         args, options = inputs()
         f = CASE["api"] == "gnlse" ? Amalthea.prop_gnlse : Amalthea.prop_capillary
@@ -95,10 +96,16 @@ function measure(operation, root)
             record["arrays"]["rhs"] = dump_array(root,"rhs",nl)
         end
     end
-    actual = string(Amalthea.RK45._LAST_STEPPER_TYPE[])
-    record["actual_stepper"] = actual
-    record["native_eligible"] = occursin("RustNativeStepper",actual)
-    BACKEND == "julia" && record["native_eligible"] && error("unexpected native selection")
+    actual = Amalthea.RK45._LAST_STEPPER_TYPE[]
+    native = BACKEND == "rust" && get(CASE, "julia_native", true)
+    expected = native ? Amalthea.RK45.RustNativeStepper : Amalthea.RK45.PreconStepper
+    actual isa Type && actual <: expected || error("expected $expected, got $actual")
+    record["actual_stepper"] = string(actual)
+    record["native_eligible"] = actual <: Amalthea.RK45.RustNativeStepper
+    length(z) == BASE["saveN"] && z ≈ range(0, grid.zmax; length=length(z)) ||
+        error("incomplete save positions")
+    size(field, 1) == length(grid.ω) && size(field, ndims(field)) == length(z) &&
+        all(isfinite, field) && norm(field) > 0 || error("invalid field")
     elapsed = @elapsed copied = copy(field)
     record["copy_seconds"] = elapsed
     copied == field || error("copy changed values")
@@ -106,6 +113,9 @@ function measure(operation, root)
         file["Eω"] = field; file["z"] = z
     end
     record["hdf5_seconds"] = elapsed
+    h5open(joinpath(root,"output.h5"),"r") do file
+        read(file,"Eω") == field && read(file,"z") == z || error("HDF5 round trip failed")
+    end
     record["hdf5_scope"] = "Julia HDF5 numeric field and saved positions only"
     record["hdf5_bytes"] = filesize(joinpath(root,"output.h5"))
     for (name,array) in (("field",field),("z",z),("t",grid.t),("omega",grid.ω))

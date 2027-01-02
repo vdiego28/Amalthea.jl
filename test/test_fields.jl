@@ -15,346 +15,87 @@ function getceo(t, Et, It, ω0)
     Δt*ω0
 end
 
-@testset "Wavelength" begin
-    # real
-    τfwhm = 30e-15
-    λ0 = 800e-9
-    energy = 1e-6
-    ϕ = [0.0, 0.0]
-    grid = Grid.RealGrid(1.0, λ0, (160e-9, 3000e-9), 10e-12)
-    x = Array{Float64}(undef, length(grid.t))
-    FT = FFTW.plan_rfft(x, 1)
-
-    input = Fields.GaussField(λ0=λ0, τfwhm=τfwhm, energy=energy, ϕ=ϕ)
-    Eω = input(grid, FT)
-    @test isapprox(PhysData.wlfreq(grid.ω[argmax(abs2.(Eω))]), λ0, rtol=3e-4)
-    λ0 = 320e-9
-    input = Fields.GaussField(λ0=λ0, τfwhm=τfwhm, energy=energy, ϕ=ϕ)
-    Eω = input(grid, FT)
-    @test isapprox(PhysData.wlfreq(grid.ω[argmax(abs2.(Eω))]), λ0, rtol=3e-4)
-    λ0 = 800e-9
-    input = Fields.SechField(λ0=λ0, τfwhm=τfwhm, energy=energy, ϕ=ϕ)
-    Eω = input(grid, FT)
-    @test isapprox(PhysData.wlfreq(grid.ω[argmax(abs2.(Eω))]), λ0, rtol=3e-4)
-    λ0 = 320e-9
-    input = Fields.SechField(λ0=λ0, τfwhm=τfwhm, energy=energy, ϕ=ϕ)
-    Eω = input(grid, FT)
-    @test isapprox(PhysData.wlfreq(grid.ω[argmax(abs2.(Eω))]), λ0, rtol=3e-4)
-
-    # Envelope
-    τfwhm = 30e-15
-    λ0 = 800e-9
-    energy = 1e-6
-    ϕ = [0.0, 0.0]
-    grid = Grid.EnvGrid(1.0, λ0, (160e-9, 3000e-9), 10e-12)
-    x = Array{ComplexF64}(undef, length(grid.t))
-    FT = FFTW.plan_fft(x, 1)
-
-    input = Fields.GaussField(λ0=λ0, τfwhm=τfwhm, energy=energy, ϕ=ϕ)
-    Eω = input(grid, FT)
-    @test isapprox(PhysData.wlfreq(grid.ω[argmax(abs2.(Eω))]), λ0, rtol=3e-4)
-    λ0 = 320e-9
-    input = Fields.GaussField(λ0=λ0, τfwhm=τfwhm, energy=energy, ϕ=ϕ)
-    Eω = input(grid, FT)
-    @test isapprox(PhysData.wlfreq(grid.ω[argmax(abs2.(Eω))]), λ0, rtol=3e-4)
-    λ0 = 800e-9
-    input = Fields.SechField(λ0=λ0, τfwhm=τfwhm, energy=energy, ϕ=ϕ)
-    Eω = input(grid, FT)
-    @test isapprox(PhysData.wlfreq(grid.ω[argmax(abs2.(Eω))]), λ0, rtol=3e-4)
-    λ0 = 320e-9
-    input = Fields.SechField(λ0=λ0, τfwhm=τfwhm, energy=energy, ϕ=ϕ)
-    Eω = input(grid, FT)
-    @test isapprox(PhysData.wlfreq(grid.ω[argmax(abs2.(Eω))]), λ0, rtol=3e-4)
+function pulse_plan(grid)
+    grid isa Grid.RealGrid ? FFTW.plan_rfft(similar(grid.t), 1) :
+                             FFTW.plan_fft(similar(grid.t, ComplexF64), 1)
 end
+analytic_pulse(grid, Et) = grid isa Grid.RealGrid ? Maths.hilbert(Et) : Et
+carrier(grid, Et) = grid isa Grid.RealGrid ? Et : real.(Et .* cis.(grid.ω0 .* grid.t))
 
-@testset "Energy" begin
-    # real
-    τfwhm = 30e-15
-    λ0 = 800e-9
-    energy = 1e-6
-    ϕ = [0.0, 0.0]
-    grid = Grid.RealGrid(1.0, λ0, (160e-9, 3000e-9), 10e-12)
-    energy_t = Fields.energyfuncs(grid)[1]
-    x = Array{Float64}(undef, length(grid.t))
-    FT = FFTW.plan_rfft(x, 1)
-
-    input = Fields.GaussField(λ0=λ0, τfwhm=τfwhm, energy=energy, ϕ=ϕ)
-    Eω = input(grid, FT)
-    Et = FT \ Eω
-    @test isapprox(energy_t(Et), energy, rtol=1e-14)
-    
-    input = Fields.SechField(λ0=λ0, τfwhm=τfwhm, energy=energy, ϕ=ϕ)
-    Eω = input(grid, FT)
-    Et = FT \ Eω
-    @test isapprox(energy_t(Et), energy, rtol=1e-14)
-
-    # Envelope
-    τfwhm = 30e-15
-    λ0 = 800e-9
-    energy = 1e-6
-    ϕ = [0.0, 0.0]
-    grid = Grid.EnvGrid(1.0, λ0, (160e-9, 3000e-9), 10e-12)
-    energy_t = Fields.energyfuncs(grid)[1]
-    x = Array{ComplexF64}(undef, length(grid.t))
-    FT = FFTW.plan_fft(x, 1)
-
-    input = Fields.GaussField(λ0=λ0, τfwhm=τfwhm, energy=energy, ϕ=ϕ)
-    Eω = input(grid, FT)
-    Et = FT \ Eω
-    @test isapprox(energy_t(Et), energy, rtol=1e-14)
-
-    input = Fields.SechField(λ0=λ0, τfwhm=τfwhm, energy=energy, ϕ=ϕ)
-    Eω = input(grid, FT)
-    Et = FT \ Eω
-    @test isapprox(energy_t(Et), energy, rtol=1e-14)
-end
-
-@testset "Duration" begin
-    # real
-    τfwhm = 30e-15
-    λ0 = 800e-9
-    energy = 1e-6
-    ϕ = [0.0, 0.0]
-    grid = Grid.RealGrid(1.0, λ0, (160e-9, 3000e-9), 10e-12)
-    x = Array{Float64}(undef, length(grid.t))
-    FT = FFTW.plan_rfft(x, 1)
-
-    input = Fields.GaussField(λ0=λ0, τfwhm=τfwhm, energy=energy, ϕ=ϕ)
-    Eω = input(grid, FT)
-    Et = FT \ Eω
-    It = abs2.(Maths.hilbert(Et))
-    @test isapprox(Maths.fwhm(grid.t, It), τfwhm, rtol=1e-5)
-    
-    input = Fields.SechField(λ0=λ0, τfwhm=τfwhm, energy=energy, ϕ=ϕ)
-    Eω = input(grid, FT)
-    Et = FT \ Eω
-    It = abs2.(Maths.hilbert(Et))
-    @test isapprox(Maths.fwhm(grid.t, It), τfwhm, rtol=1e-5)
-
-    # Envelope
-    τfwhm = 30e-15
-    λ0 = 800e-9
-    energy = 1e-6
-    ϕ = [0.0, 0.0]
-    grid = Grid.EnvGrid(1.0, λ0, (160e-9, 3000e-9), 10e-12)
-    x = Array{ComplexF64}(undef, length(grid.t))
-    FT = FFTW.plan_fft(x, 1)
-
-    input = Fields.GaussField(λ0=λ0, τfwhm=τfwhm, energy=energy, ϕ=ϕ)
-    Eω = input(grid, FT)
-    Et = FT \ Eω
-    It = abs2.(Et)
-    @test isapprox(Maths.fwhm(grid.t, It), τfwhm, rtol=2e-5)
-
-    input = Fields.SechField(λ0=λ0, τfwhm=τfwhm, energy=energy, ϕ=ϕ)
-    Eω = input(grid, FT)
-    Et = FT \ Eω
-    It = abs2.(Et)
-    @test isapprox(Maths.fwhm(grid.t, It), τfwhm, rtol=3e-5)
-end
-
-@testset "Position" begin
-    # real
-    τfwhm = 30e-15
-    λ0 = 800e-9
-    energy = 1e-6
-    τ0 = 5e-15
-    # elements of ϕ are [CEP, group delay, GDD, TOD, ...]
-    # so [0.0, τ0] is a delay by τ0
-    ϕ = [0.0, τ0]
-    grid = Grid.RealGrid(1.0, λ0, (160e-9, 3000e-9), 10e-12)
-    x = Array{Float64}(undef, length(grid.t))
-    FT = FFTW.plan_rfft(x, 1)
-
-    input = Fields.GaussField(λ0=λ0, τfwhm=τfwhm, energy=energy, ϕ=ϕ)
-    Eω = input(grid, FT)
-    Et = FT \ Eω
-    It = abs2.(Maths.hilbert(Et))
-    @test isapprox(grid.t[argmax(It)], τ0, rtol=1e-15, atol=1e-15)
-    
-    input = Fields.SechField(λ0=λ0, τfwhm=τfwhm, energy=energy, ϕ=ϕ)
-    Eω = input(grid, FT)
-    Et = FT \ Eω
-    It = abs2.(Maths.hilbert(Et))
-    @test isapprox(grid.t[argmax(It)], τ0, rtol=1e-15, atol=1e-15)
-
-    # Envelope
-    τfwhm = 30e-15
-    λ0 = 800e-9
-    energy = 1e-6
-    τ0 = 5e-15
-    # elements of ϕ are [CEP, group delay, GDD, TOD, ...]
-    # so [0.0, τ0] is a delay by τ0
-    ϕ = [0.0, τ0]
-    grid = Grid.EnvGrid(1.0, λ0, (160e-9, 3000e-9), 10e-12)
-    x = Array{ComplexF64}(undef, length(grid.t))
-    FT = FFTW.plan_fft(x, 1)
-
-    input = Fields.GaussField(λ0=λ0, τfwhm=τfwhm, energy=energy, ϕ=ϕ)
-    Eω = input(grid, FT)
-    Et = FT \ Eω
-    It = abs2.(Et)
-    @test isapprox(grid.t[argmax(It)], τ0, rtol=1e-15, atol=1e-15)
-
-    input = Fields.SechField(λ0=λ0, τfwhm=τfwhm, energy=energy, ϕ=ϕ)
-    Eω = input(grid, FT)
-    Et = FT \ Eω
-    It = abs2.(Et)
-    @test isapprox(grid.t[argmax(It)], τ0, rtol=1e-15, atol=1e-15)
-
-    # non zero
-
-    #real 
-    τfwhm = 30e-15
-    λ0 = 800e-9
-    energy = 1e-6
-    τ0 = 5e-15
-    # elements of ϕ are [CEP, group delay, GDD, TOD, ...]
-    # so [0.0, τ0] is a delay by τ0
-    ϕ = [0.0, τ0]
-    grid = Grid.RealGrid(1.0, λ0, (160e-9, 3000e-9), 10e-12)
-    x = Array{Float64}(undef, length(grid.t))
-    FT = FFTW.plan_rfft(x, 1)
-
-    input = Fields.GaussField(λ0=λ0, τfwhm=τfwhm, energy=energy, ϕ=ϕ)
-    Eω = input(grid, FT)
-    Et = FT \ Eω
-    It = abs2.(Maths.hilbert(Et))
-    @test isapprox(grid.t[argmax(It)], τ0, rtol=1e-15, atol=1e-15)
-    
-    input = Fields.SechField(λ0=λ0, τfwhm=τfwhm, energy=energy, ϕ=ϕ)
-    Eω = input(grid, FT)
-    Et = FT \ Eω
-    It = abs2.(Maths.hilbert(Et))
-    @test isapprox(grid.t[argmax(It)], τ0, rtol=1e-15, atol=1e-15)
-
-    # Envelope
-    τfwhm = 30e-15
-    λ0 = 800e-9
-    energy = 1e-6
-    τ0 = 5e-15
-    # elements of ϕ are [CEP, group delay, GDD, TOD, ...]
-    # so [0.0, τ0] is a delay by τ0
-    ϕ = [0.0, τ0]
-    grid = Grid.EnvGrid(1.0, λ0, (160e-9, 3000e-9), 10e-12)
-    x = Array{ComplexF64}(undef, length(grid.t))
-    FT = FFTW.plan_fft(x, 1)
-
-    input = Fields.GaussField(λ0=λ0, τfwhm=τfwhm, energy=energy, ϕ=ϕ)
-    Eω = input(grid, FT)
-    Et = FT \ Eω
-    It = abs2.(Et)
-    @test isapprox(grid.t[argmax(It)], τ0, rtol=1e-15, atol=1e-15)
-
-    input = Fields.SechField(λ0=λ0, τfwhm=τfwhm, energy=energy, ϕ=ϕ)
-    Eω = input(grid, FT)
-    Et = FT \ Eω
-    It = abs2.(Et)
-    @test isapprox(grid.t[argmax(It)], τ0, rtol=1e-15, atol=1e-15)
-end
-
-@testset "CEO" begin
-    # real
-    τfwhm = 30e-15
-    λ0 = 800e-9
-    energy = 1e-6
-    ϕCEO = 0.0
-    grid = Grid.RealGrid(1.0, λ0, (160e-9, 3000e-9), 10e-12)
-    x = Array{Float64}(undef, length(grid.t))
-    FT = FFTW.plan_rfft(x, 1)
-
-    input = Fields.GaussField(λ0=λ0, τfwhm=τfwhm, energy=energy, ϕ=[ϕCEO])
-    Eω = input(grid, FT)
-    Et = FT \ Eω
-    It = abs2.(Maths.hilbert(Et))
-    @test isapprox(getceo(grid.t, Et, It, PhysData.wlfreq(λ0)), ϕCEO, rtol=1e-15, atol=1e-15)
-    
-    input = Fields.SechField(λ0=λ0, τfwhm=τfwhm, energy=energy, ϕ=[ϕCEO])
-    Eω = input(grid, FT)
-    Et = FT \ Eω
-    It = abs2.(Maths.hilbert(Et))
-    @test isapprox(getceo(grid.t, Et, It, PhysData.wlfreq(λ0)), ϕCEO, rtol=1e-15, atol=1e-15)
-
-    # Envelope
-    τfwhm = 30e-15
-    λ0 = 800e-9
-    energy = 1e-6
-    ϕCEO = 0.0
-    grid = Grid.EnvGrid(1.0, λ0, (160e-9, 3000e-9), 10e-12)
-    x = Array{ComplexF64}(undef, length(grid.t))
-    FT = FFTW.plan_fft(x, 1)
-
-    input = Fields.GaussField(λ0=λ0, τfwhm=τfwhm, energy=energy, ϕ=[ϕCEO])
-    Eω = input(grid, FT)
-    Et = FT \ Eω
-    It = abs2.(Et)
-    @test isapprox(getceo(grid.t, real(Et.*exp.(im .* grid.ω0 .* grid.t)), It, PhysData.wlfreq(λ0)), ϕCEO, rtol=1e-15, atol=1e-15)
-
-    input = Fields.SechField(λ0=λ0, τfwhm=τfwhm, energy=energy, ϕ=[ϕCEO])
-    Eω = input(grid, FT)
-    Et = FT \ Eω
-    It = abs2.(Et)
-    @test isapprox(getceo(grid.t, real(Et.*exp.(im .* grid.ω0 .* grid.t)), It, PhysData.wlfreq(λ0)), ϕCEO, rtol=1e-15, atol=1e-15)
-
-    # non zero
-
-    #real 
-    τfwhm = 30e-15
-    λ0 = 800e-9
-    energy = 1e-6
-    grid = Grid.RealGrid(1.0, λ0, (100e-9, 3000e-9), 1e-12)
-    x = Array{Float64}(undef, length(grid.t))
-    FT = FFTW.plan_rfft(x, 1)
-
-    # Make CEO exact multiple of one grid point to avoid issues with argmax() in getceo()
-    δt = grid.t[2] - grid.t[1]
-    for i = 1:10
-        ϕCEO = i*δt*PhysData.wlfreq(λ0)
-
-        input = Fields.GaussField(λ0=λ0, τfwhm=τfwhm, energy=energy, ϕ=[ϕCEO])
-        Eω = input(grid, FT)
-        Et = FT \ Eω
-        It = abs2.(Maths.hilbert(Et))
-        @test isapprox(abs(getceo(grid.t, Et, It, PhysData.wlfreq(λ0))), ϕCEO, rtol=1e-10)
-        
-        input = Fields.SechField(λ0=λ0, τfwhm=τfwhm, energy=energy, ϕ=[ϕCEO])
-        Eω = input(grid, FT)
-        Et = FT \ Eω
-        It = abs2.(Maths.hilbert(Et))
-        @test isapprox(abs(getceo(grid.t, Et, It, PhysData.wlfreq(λ0))), ϕCEO, rtol=1e-10)
+@testset "Heterogeneous field tuples" begin
+    args = (; λ0=800e-9, τfwhm=18e-15, energy=1e-6)
+    grid = Grid.RealGrid(0.1, args.λ0, (200e-9, 3000e-9), 250e-15)
+    FT = pulse_plan(grid)
+    a = Fields.GaussField(; args...)
+    b = Fields.SechField(; args...)
+    left, right = a(grid, FT), b(grid, FT)
+    @test typeof(a) != typeof(b)
+    named = ((mode=1, fields=(a,)), (mode=1, fields=(b,)))
+    for mixed in ((a, b), named)
+        @test Amalthea.doinput_sm(grid, mixed, FT) ≈ left + right
+        output = zeros(ComplexF64, length(grid.ω), 2)
+        Amalthea.doinput_mm!(output, grid, mixed, FT)
+        @test output[:, 1] ≈ left + right
+        @test iszero(output[:, 2])
     end
+    q = Hankel.QDHT(500e-6, 16, dim=2)
+    beams = (Fields.GaussGaussField(; args..., w0=150e-6),
+             Fields.GaussGaussField(; args..., w0=150e-6, m=2.0))
+    @test typeof(beams[1]) != typeof(beams[2])
+    radial = FFTW.plan_rfft(zeros(length(grid.t), length(q.r)), 1; flags=FFTW.ESTIMATE)
+    combined = zeros(ComplexF64, length(grid.ω), length(q.r))
+    Amalthea.doinputs_fs!(combined, grid, q, radial, beams)
+    @test combined ≈ beams[1](grid, q, radial) + beams[2](grid, q, radial)
+end
 
-    # Envelope
-    τfwhm = 30e-15
-    λ0 = 800e-9
-    energy = 1e-6
-    grid = Grid.EnvGrid(1.0, λ0, (100e-9, 3000e-9), 1e-12)
-    x = Array{ComplexF64}(undef, length(grid.t))
-    FT = FFTW.plan_fft(x, 1)
+@testset "Pulse properties $GridType" for GridType in (Grid.RealGrid, Grid.EnvGrid)
+    λ0, τfwhm, energy = 800e-9, 30e-15, 1e-6
+    grid = GridType(1.0, λ0, (160e-9, 3000e-9), 10e-12)
+    FT = pulse_plan(grid)
+    δt = grid.t[2]-grid.t[1]
+    energy_t, energy_ω = Fields.energyfuncs(grid)
+    @testset "$pulse" for pulse in (Fields.GaussField, Fields.SechField)
+        @testset "Wavelength $λ" for λ in (λ0, 320e-9)
+            spectrum = pulse(; λ0=λ, τfwhm, energy, ϕ=[0.0, 0.0])(grid, FT)
+            @test PhysData.wlfreq(grid.ω[argmax(abs2.(spectrum))]) ≈ λ rtol=3e-4
+        end
+        Eω = pulse(; λ0, τfwhm, energy, ϕ=[0.0, 0.0])(grid, FT)
+        Et = FT \ Eω
+        @test energy_t(Et) ≈ energy rtol=1e-14
+        @test energy_ω(Eω) ≈ energy rtol=1e-12
+        intensity = abs2.(analytic_pulse(grid, Et))
+        tol = GridType === Grid.RealGrid ? 1e-5 : (pulse === Fields.GaussField ? 2e-5 : 3e-5)
+        @test Maths.fwhm(grid.t, intensity) ≈ τfwhm rtol=tol
+        @testset "Position $delay" for delay in (-5e-15, 0.0, 5e-15)
+            shifted = pulse(; λ0, τfwhm, energy, ϕ=[0.0, delay])(grid, FT)
+            profile = abs2.(analytic_pulse(grid, FT \ shifted))
+            @test abs(grid.t[argmax(profile)] - delay) <= δt/2
+            @test abs(Maths.moment(grid.t, profile) - delay) < 1e-5δt
+        end
+        zero_phase = FT \ pulse(; λ0, τfwhm, energy, ϕ=[0.0])(grid, FT)
+        @test getceo(grid.t, carrier(grid, zero_phase),
+                     abs2.(analytic_pulse(grid, zero_phase)), PhysData.wlfreq(λ0)) == 0
+    end
+end
 
-    # Make CEO exact multiple of one grid point to avoid issues with argmax() in getceo()
+@testset "CEO $GridType" for GridType in (Grid.RealGrid, Grid.EnvGrid)
+    λ0, τfwhm, energy = 800e-9, 30e-15, 1e-6
+    grid = GridType(1.0, λ0, (100e-9, 3000e-9), 1e-12)
+    FT = pulse_plan(grid)
     δt = grid.t[2] - grid.t[1]
-
-    for i = 1:10
-        ϕCEO = i*δt*PhysData.wlfreq(λ0)
-
-        input = Fields.GaussField(λ0=λ0, τfwhm=τfwhm, energy=energy, ϕ=[ϕCEO])
-        Eω = input(grid, FT)
-        Et = FT \ Eω
-        It = abs2.(Et)
-        @test isapprox(
-            abs(getceo(grid.t, real(Et.*exp.(im .* grid.ω0 .* grid.t)), It, PhysData.wlfreq(λ0))),
-            ϕCEO,
-            rtol=1e-10)
-
-        input = Fields.SechField(λ0=λ0, τfwhm=τfwhm, energy=energy, ϕ=[ϕCEO])
-        Eω = input(grid, FT)
-        Et = FT \ Eω
-        It = abs2.(Et)
-        @test isapprox(
-            abs(getceo(grid.t,real(Et.*exp.(im .* grid.ω0 .* grid.t)), It, PhysData.wlfreq(λ0))),
-            ϕCEO,
-            rtol=1e-10)
+    ω0 = PhysData.wlfreq(λ0)
+    @testset "$pulse" for pulse in (Fields.GaussField, Fields.SechField)
+        reference = pulse(; λ0, τfwhm, energy, ϕ=[0.0])(grid, FT)
+        # Use integer sample offsets. The spectral factor exp(-iϕ) delays
+        # the carrier maximum relative to the envelope for positive ϕ.
+        for i in -1:10
+            ϕ = i*δt*ω0
+            Eω = pulse(; λ0, τfwhm, energy, ϕ=[ϕ])(grid, FT)
+            @test Eω ≈ reference .* cis(-ϕ) rtol=1e-12
+            Et = FT \ Eω
+            intensity = abs2.(analytic_pulse(grid, Et))
+            @test getceo(grid.t, carrier(grid, Et), intensity, ω0) ≈ -ϕ rtol=1e-10
+        end
     end
 end
 
@@ -375,23 +116,21 @@ end
     @test isapprox(mean(I[istart:iend]), Pavg, rtol=5e-16)
     # test coherence time
     @test isapprox(Processing.coherence_time(grid, Et), 3.35/(PhysData.c*(Δλ)/λ0^2*2π), rtol=1e-2)
-    idcs = sortperm(PhysData.wlfreq.(grid.ω)) 
+    idcs = sortperm(PhysData.wlfreq.(grid.ω))
     # test spectral width
     @test isapprox(Maths.fwhm(PhysData.wlfreq.(grid.ω)[idcs], abs2.(Eω[idcs])), Δλ, rtol=3e-3)
     # now do the same for a number of realisations
     Eωs = hcat([Fields.CWSech(λ0=λ0, Pavg=Pavg, Δλ=Δλ, rng=MersenneTwister(i))(grid, FT) for i = 1:5]...)
     Iωs = abs2.(Eωs)
     Iωav = mean(Iωs, dims=2)[:,1]
-    idcs = sortperm(PhysData.wlfreq.(grid.ω)) 
     # test average spectral width
     @test isapprox(Maths.fwhm(PhysData.wlfreq.(grid.ω)[idcs], Iωav[idcs], minmax=:max), Δλ, rtol=6e-4)
     Ets = FFTW.ifft(Eωs, 1)
     Its = abs2.(Ets)
-    Itav = mean(Its[istart:iend,:])
-    # test average power
-    @test isapprox(Itav, Pavg, rtol=5e-16)
-    # test diversity of power fluctuations
-    @test mean(std(Its[istart:iend,:], dims=2)[:,1]) > 10
+    power = Its[istart:iend, :]
+    @test isapprox(mean(power), Pavg, rtol=5e-16)
+    # At each time sample, measure the spread across the five realisations.
+    @test mean(std, eachrow(power)) > 10
 end
 ##
 @testset "Propagation" begin
@@ -411,7 +150,7 @@ end
     Et = FT \ Eωβ2
     gab = Maths.gabor(grid.t, Et, [-10e-15, 10e-15], 3e-15) # spectrogram
     ω0 = Maths.moment(grid.ω, abs2.(gab))
-    @test ω0[1] < ω0[2] # mean frequency at earlier time should be lower (upchirp)
+    @test ω0[2] - ω0[1] > 1e-6 * ω0[1] # mean frequency at earlier time should be lower (upchirp)
 
     # Test pulse stretching for Gaussian pulse
     τfwhm = 30e-15
@@ -443,7 +182,7 @@ end
     # β2 > 0 should give positive chirp:
     gab = Maths.gabor(grid.t, Et, [-10e-15, 10e-15], 3e-15)
     ω0 = Maths.moment(grid.ω, abs2.(gab))
-    @test ω0[1] < ω0[2]
+    @test ω0[2] - ω0[1] > 1e-6 * ω0[1]
 
 
     # Test sign of dispersion for glass
@@ -451,7 +190,7 @@ end
     Et = FT \ Eωglass
     gab = Maths.gabor(grid.t, Et, [-10e-15, 10e-15], 3e-15)
     ω0 = Maths.moment(grid.ω, abs2.(gab))
-    @test ω0[1] < ω0[2]
+    @test ω0[2] - ω0[1] > 1e-6 * ω0[1]
 
     # Test sign of dispersion for chirped mirrors
     for mirror in (:PC70, :ThorlabsUMC)
@@ -459,7 +198,7 @@ end
         Et = FT \ Eωmirr
         gab = Maths.gabor(grid.t, Et, [-10e-15, 10e-15], 3e-15)
         ω0 = Maths.moment(grid.ω, abs2.(gab))
-        @test ω0[1] > ω0[2] # negative chirp, so frequency should go down with time
+        @test ω0[1] - ω0[2] > 1e-6 * ω0[1] # negative chirp, so frequency should go down with time
     end
 
     # custom chirped mirrors
@@ -468,61 +207,34 @@ end
     GDD = ones(size(λGDD)) .* gdd
     λR = collect(range(500e-9, 1200e-9, 256))
     R = Maths.planck_taper.(λR, 500e-9, 520e-9, 1180e-9, 1200e-9)
+    transfer = PhysData.process_mirror_data(λR, R, λGDD, GDD, λ0, 600e-9, 1000e-9)
     @testset for reflections in 1:10
         Eωmirr = Fields.prop_mirror(Eω, grid, reflections, λR, R, λGDD, GDD, λ0, 600e-9, 1000e-9)
+        @test Eωmirr == Fields.prop_mirror(Eω, grid, reflections, transfer)
         Et = FT \ Eωmirr
         gab = Maths.gabor(grid.t, Et, [-10e-15, 10e-15], 3e-15)
         ω0 = Maths.moment(grid.ω, abs2.(gab))
-        @test ω0[1] > ω0[2] # negative chirp, so frequency should go down with time
+        @test ω0[1] - ω0[2] > 1e-6 * ω0[1] # negative chirp, so frequency should go down with time
         # check that this can be compressed by exactly removing the mirror chirp
         ϕs, Eωcomp = Fields.optcomp_taylor(Eωmirr, grid, λ0)
         @test isapprox(ϕs[3], -reflections*gdd, rtol=1e-4)
     end
 
-    λ0 = 1030e-9
-    τfwhm = 15e-15
-    grid = Grid.RealGrid(1, λ0, (400e-9, 1500e-9), 2e-12)
-    input = Fields.GaussField(λ0=λ0, τfwhm=τfwhm, energy=1e-6)
-    x = Array{Float64}(undef, length(grid.t))
-    FT = FFTW.plan_rfft(x, 1)
-    Eω = input(grid, FT)
-    mirrors = Dict(
-        :PC147 => -60e-30,
-        :PC1611 => -150e-30,
-        :PC1821 => -120e-30
-    )
-    reflections = 1
-    @testset for (mirror, gdd) in pairs(mirrors)
-        Eωmirr = Fields.prop_mirror(Eω, grid, reflections, mirror) # one pair
-        Et = FT \ Eωmirr
-        gab = Maths.gabor(grid.t, Et, [-10e-15, 10e-15], 3e-15)
-        ω0 = Maths.moment(grid.ω, abs2.(gab))
-        @test ω0[1] > ω0[2] # negative chirp, so frequency should go down with time
-        ϕs, Eωcomp = Fields.optcomp_taylor(Eωmirr, grid, λ0; order=3)
-        @test isapprox(ϕs[3], -reflections*gdd, rtol=0.1)
-    end
-
-    # Strong chirped mirrors: longer pulses
-    λ0 = 1030e-9
-    τfwhm = 50e-15
-    grid = Grid.RealGrid(1, λ0, (400e-9, 1500e-9), 2e-12)
-    input = Fields.GaussField(λ0=λ0, τfwhm=τfwhm, energy=1e-6)
-    x = Array{Float64}(undef, length(grid.t))
-    FT = FFTW.plan_rfft(x, 1)
-    Eω = input(grid, FT)
-    mirrors = Dict(
-        :HD120 => -200e-30,
-        :HD59 => -500e-30,
-    )
-    reflections = 1
-    @testset for (mirror, gdd) in pairs(mirrors)
-        Eωmirr = Fields.prop_mirror(Eω, grid, reflections, mirror) # one pair
-        Et = FT \ Eωmirr
-        gab = Maths.gabor(grid.t, Et, [-10e-15, 10e-15], 3e-15)
-        ω0 = Maths.moment(grid.ω, abs2.(gab))
-        @test ω0[1] > ω0[2] # negative chirp, so frequency should go down with time
-        ϕs, Eωcomp = Fields.optcomp_taylor(Eωmirr, grid, λ0; order=3)
-        @test isapprox(ϕs[3], -reflections*gdd, rtol=0.1)
+    # Strong chirped mirrors need the narrower spectrum of the longer pulse.
+    @testset "mirror $mirror" for (mirror, gdd, τ) in (
+            (:PC147, -60e-30, 15e-15), (:PC1611, -150e-30, 15e-15),
+            (:PC1821, -120e-30, 15e-15), (:HD120, -200e-30, 50e-15),
+            (:HD59, -500e-30, 50e-15))
+        λ = 1030e-9
+        g = Grid.RealGrid(1, λ, (400e-9, 1500e-9), 2e-12)
+        plan = pulse_plan(g)
+        field = Fields.GaussField(; λ0=λ, τfwhm=τ, energy=1e-6)(g, plan)
+        reflected = Fields.prop_mirror(field, g, 1, mirror)
+        gab = Maths.gabor(g.t, plan \ reflected, [-10e-15, 10e-15], 3e-15)
+        centres = Maths.moment(g.ω, abs2.(gab))
+        @test centres[1] - centres[2] > 1e-6 * centres[1]
+        phase, _ = Fields.optcomp_taylor(reflected, g, λ; order=3)
+        @test phase[3] ≈ -gdd rtol=0.1
     end
 
     # check (back-)propagation for all gases with a large grid
@@ -533,82 +245,44 @@ end
     x = Array{Float64}(undef, length(grid.t))
     FT = FFTW.plan_rfft(x, 1)
     Eω = input(grid, FT)
-    @testset "gas propgation: $g" for g in PhysData.gas
+    @testset "gas propagation $g" for g in PhysData.gas
         Eωgas = Fields.prop_material(Eω, grid, g, 10, λ0)
         Et = FT \ Eωgas
         gab = Maths.gabor(grid.t, Et, [-10e-15, 10e-15], 3e-15)
         ω0 = Maths.moment(grid.ω, abs2.(gab))
-        @test ω0[1] < ω0[2]
+        @test ω0[2] - ω0[1] > 1e-6 * ω0[1]
 
         Eωgas = Fields.prop_material(Eω, grid, g, -10, λ0)
         Et = FT \ Eωgas
         gab = Maths.gabor(grid.t, Et, [-10e-15, 10e-15], 3e-15)
         ω0 = Maths.moment(grid.ω, abs2.(gab))
-        @test ω0[1] > ω0[2]
+        @test ω0[1] - ω0[2] > 1e-6 * ω0[1]
     end
 
 end
 ##
-@testset "Compression" begin
-# Short pulse with 100 fs^2
-λ0 = 800e-9
-τfwhm = 10e-15
-grid = Grid.RealGrid(1, λ0, (400e-9, 1200e-9), 500e-15)
-x = Array{Float64}(undef, length(grid.t))
-FT = FFTW.plan_rfft(x, 1)
-input = Fields.GaussField(λ0=λ0, τfwhm=τfwhm, energy=1e-6)
-Eω = input(grid, FT)
-Et = FT \ Eω
-Eωβ2 = Fields.prop_taylor(Eω, grid, [0, 0, 100e-30], λ0)
-ϕs, Eωcomp = Fields.optcomp_taylor(Eωβ2, grid, λ0)
-Etcomp = FT \ Eωcomp
-@test ϕs[3] ≈ -100e-30
-@test isapprox(Maths.fwhm(grid.t, abs2.(Maths.hilbert(Etcomp))), τfwhm; rtol=1e-3)
-
-# Long pulse with 40000 fs^2 (stretches 220 fs to ~5 ps)
-λ0 = 1030e-9
-τfwhm = 220e-15
-grid = Grid.RealGrid(1, λ0, (980e-9, 1080e-9), 20e-12)
-x = Array{Float64}(undef, length(grid.t))
-FT = FFTW.plan_rfft(x, 1)
-input = Fields.GaussField(λ0=λ0, τfwhm=τfwhm, energy=1e-6)
-Eω = input(grid, FT)
-Et = FT \ Eω
-Eωβ2 = Fields.prop_taylor(Eω, grid, [0, 0, 4e-25], λ0)
-ϕs, Eωcomp = Fields.optcomp_taylor(Eωβ2, grid, λ0)
-Etcomp = FT \ Eωcomp
-@test ϕs[3] ≈ -4e-25
-@test isapprox(Maths.fwhm(grid.t, abs2.(Maths.hilbert(Etcomp))), τfwhm; rtol=1e-3)
-
-# Short pulse with GDD and TOD
-λ0 = 800e-9
-τfwhm = 10e-15
-grid = Grid.RealGrid(1, λ0, (400e-9, 1200e-9), 500e-15)
-x = Array{Float64}(undef, length(grid.t))
-FT = FFTW.plan_rfft(x, 1)
-input = Fields.GaussField(λ0=λ0, τfwhm=τfwhm, energy=1e-6)
-Eω = input(grid, FT)
-Et = FT \ Eω
-Eωβ2 = Fields.prop_taylor(Eω, grid, [0, 0, 100e-30, 800e-45], λ0)
-ϕs, Eωcomp = Fields.optcomp_taylor(Eωβ2, grid, λ0; order=3)
-Etcomp = FT \ Eωcomp
-@test all(ϕs .≈ [0, 0, -100e-30, -800e-45])
-@test isapprox(Maths.fwhm(grid.t, abs2.(Maths.hilbert(Etcomp))), τfwhm; rtol=1e-3)
-
-# Material insertion
-λ0 = 800e-9
-τfwhm = 10e-15
-grid = Grid.RealGrid(1, λ0, (400e-9, 1200e-9), 500e-15)
-x = Array{Float64}(undef, length(grid.t))
-FT = FFTW.plan_rfft(x, 1)
-input = Fields.GaussField(λ0=λ0, τfwhm=τfwhm, energy=1e-6)
-Eω = input(grid, FT)
-Et = FT \ Eω
-EωFS = Fields.prop_material(Eω, grid, :SiO2, 2e-3, λ0)
-d, Eωcomp = Fields.optcomp_material(EωFS, grid, :SiO2, λ0, -1e-2, 1e-2)
-Etcomp = FT \ Eωcomp
-@test d ≈ -2e-3
-@test isapprox(Maths.fwhm(grid.t, abs2.(Maths.hilbert(Etcomp))), τfwhm; rtol=1e-3)
+@testset "Compression $case" for case in (:short, :long, :third_order, :silica)
+    long = case === :long
+    λ0, τfwhm = long ? (1030e-9, 220e-15) : (800e-9, 10e-15)
+    grid = long ? Grid.RealGrid(1, λ0, (980e-9, 1080e-9), 20e-12) :
+                  Grid.RealGrid(1, λ0, (400e-9, 1200e-9), 500e-15)
+    FT = pulse_plan(grid)
+    Eω = Fields.GaussField(; λ0, τfwhm, energy=1e-6)(grid, FT)
+    if case === :silica
+        chirped = Fields.prop_material(Eω, grid, :SiO2, 2e-3, λ0)
+        d, compressed = Fields.optcomp_material(chirped, grid, :SiO2, λ0, -1e-2, 1e-2)
+        @test d ≈ -2e-3
+    else
+        phase = case === :third_order ? [0, 0, 100e-30, 800e-45] :
+                [0, 0, long ? 4e-25 : 100e-30]
+        chirped = Fields.prop_taylor(Eω, grid, phase, λ0)
+        kwargs = case === :third_order ? (; order=3) : (;)
+        correction, compressed = Fields.optcomp_taylor(chirped, grid, λ0; kwargs...)
+        @test all(correction .≈ -phase)
+    end
+    duration(spectrum) = Maths.fwhm(grid.t, abs2.(Maths.hilbert(FT \ spectrum)))
+    @test duration(chirped) > 1.1τfwhm
+    @test duration(compressed) ≈ τfwhm rtol=1e-3
 end
 
 @testset "Gaussian beam initialisation" begin
@@ -629,7 +303,7 @@ end
         Capillary.MarcatiliMode(a, gas, pres, n=0, m=1, kind=:TM, ϕ=0.0, loss=false)
     )
     inputs = Fields.gauss_beam_init(modes, 2π/λ0, a*0.64, Fields.GaussField, λ0=λ0, τfwhm=τfwhm, energy=energy)
-    inputs = (inputs..., ((mode=i, fields=(Fields.ShotNoise(),)) for i=1:length(modes))...)
+    @test [input.mode for input in inputs] == collect(eachindex(modes))
     @test inputs[1].fields[1].energy/energy ≈ 0.9807131210817726
     @test inputs[2].fields[1].energy/energy ≈ 0.006182621678046407
     @test inputs[3].fields[1].energy/energy ≈ 0.0013567813790567626
@@ -639,7 +313,7 @@ end
     @test inputs[7].fields[1].energy/energy < 1e-20
     @test inputs[8].fields[1].energy/energy < 1e-20
 
-    # Now test that overlap integrals also work for diverging beams and produce 
+    # Now test that overlap integrals also work for diverging beams and produce
     # sensible results
     a = 100e-6
     w0 = 0.64a
@@ -677,7 +351,7 @@ end
     grid = Grid.RealGrid(1, λ0, λlims, trange)
     FT = FFTW.plan_rfft(copy(grid.t), 1)
     field = mktempdir() do td
-        tf = joinpath(td, tempname())
+        tf = joinpath(td, "field.dat")
         writedlm(tf, dat, ' ')
 
         @test readdlm(tf, ' ') == dat
@@ -713,6 +387,7 @@ end
     ϕoptm, Eωopt = Fields.optfield_cep(Eωm, grid)
     @test size(Eωopt) == size(Eωm)
     @test ϕoptm == ϕopt
+    @test all(iszero, Eωopt[:, 2])
     nCEO = 4
     Eωmm = zeros(ComplexF64, (length(grid.ω), 2, nCEO))
     for ii in 1:nCEO
@@ -726,6 +401,8 @@ end
     for ii in 1:nCEO
         ϕCEO = δt*PhysData.wlfreq(λ0)*ii
         @test isapprox(ϕoptmm[ii], ϕCEO, rtol=1e-6)
+        @test Eωoptmm[:, 1, ii] ≈ Eωmm[:, 1, ii] .* cis(ϕoptmm[ii]) rtol=1e-13
+        @test all(iszero, Eωoptmm[:, 2, ii])
     end
 end
 
@@ -739,7 +416,7 @@ end
 
     zr = π*w0^2/λ0
     w1 = w0*sqrt(1 + (propz/zr)^2)
-    
+
     R = 4w1
     N = 1024
 
@@ -772,7 +449,7 @@ end
 
     zr = π*w0^2/λ0
     w1 = w0*sqrt(1 + (propz/zr)^2)
-    
+
     R = 2w1
     N = 256
     grid = Grid.EnvGrid(1, λ0, (400e-9, 6e-6), 100e-15)

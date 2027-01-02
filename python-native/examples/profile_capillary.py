@@ -19,13 +19,19 @@ def pressure(z):
 with TemporaryDirectory() as directory:
     for envelope in (True, False):
         baseline = prop_capillary(125e-6, length, 'N2', 2., **options, envelope=envelope)
+        taper = prop_capillary(radius, length, 'N2', 2., **options, envelope=envelope)
+        taper_effect = np.linalg.norm(taper.field - baseline.field) / np.linalg.norm(baseline.field)
+        assert taper_effect > 1e-5
         for name, fill in [('gradient', ([0., .00007, length], [2., 4., 1.])),
                            ('callable', pressure)]:
             result = prop_capillary(radius, length, 'N2', fill, **options, envelope=envelope)
             effect = np.linalg.norm(result.field-baseline.field)/np.linalg.norm(baseline.field)
+            fill_effect = np.linalg.norm(result.field - taper.field) / np.linalg.norm(taper.field)
+            assert fill_effect > 1e-5
             assert effect > 1e-5 and result.metadata['backend'] == 'python'
             output = Path(directory)/f'{envelope}-{name}.npz'
             result.save_npz(output)
             with np.load(output, allow_pickle=False) as saved:
                 np.testing.assert_array_equal(saved['Eomega'], result.field)
-            print(f'N2 {name} + taper, envelope={envelope}: {result.field.shape}; effect={effect:.6e}')
+            print(f'N2 {name}, envelope={envelope}, taper effect {taper_effect:.6e}, '
+                  f'pressure effect {fill_effect:.6e}, combined {effect:.6e}')

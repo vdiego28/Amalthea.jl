@@ -1,7 +1,7 @@
 schema_version = 1
 source_of_truth = "src/RK45.jl RustNativeStepper NativeIneligible guards at Amalthea 73e32dcf45d93f11136d419faeae3b3641c9577d"
 upstream_commit = "0a52ffbba6d5dd6820bb3dc3c300b8b38d724214"
-size_policy = "Small exposes fixed overhead, medium is representative, large stresses throughput. Requested construction parameters are frozen below; realized FFT/grid and field dimensions for all 147 cells are frozen in results/fixture-shapes.jsonl."
+size_policy = "Small exposes fixed overhead, medium is representative, large stresses throughput. Nt is the nominal size class. The wavelength bounds and time window determine the actual FFT length. Transverse dimensions follow field order. Realized grids for all 147 cells are frozen in results/fixture-shapes.jsonl."
 realized_shape_inventory = "results/fixture-shapes.jsonl"
 
 [measurement]
@@ -93,7 +93,8 @@ features = ["kerr", "shotnoise"]
 upstream = "required"
 threaded = false
 oracle_test = "test/test_native_shotnoise.jl"
-guard_basis = "native_set_mode_avg_noise RealGrid branch"
+guard_basis = "RealGrid seeded Fields.ShotNoise input on the modeavg Kerr branch"
+historical_guard_basis = "native_set_mode_avg_noise RealGrid branch"
 sizes = { small = "Nt=512", medium = "Nt=2048", large = "Nt=8192" }
 
 [[fixture]]
@@ -183,7 +184,8 @@ features = ["kerr", "shotnoise"]
 upstream = "required"
 threaded = false
 oracle_test = "test/test_native_envgrid_shotnoise.jl"
-guard_basis = "native_set_mode_avg_noise_cplx EnvGrid branch"
+guard_basis = "EnvGrid seeded Fields.ShotNoise input on the modeavg Kerr branch"
+historical_guard_basis = "native_set_mode_avg_noise_cplx EnvGrid branch"
 sizes = { small = "Nt=512", medium = "Nt=2048", large = "Nt=8192" }
 
 [[fixture]]
@@ -260,7 +262,8 @@ features = ["kerr", "shotnoise"]
 upstream = "required"
 threaded = true
 oracle_test = "test/test_native_radial_shotnoise.jl"
-guard_basis = "native_set_radial_noise RealGrid branch"
+guard_basis = "RealGrid seeded Fields.generate_noise_field input on the radial Kerr branch"
+historical_guard_basis = "native_set_radial_noise RealGrid branch"
 sizes = { small = "Nt=256,Nr=8", medium = "Nt=1024,Nr=24", large = "Nt=4096,Nr=48" }
 
 [[fixture]]
@@ -303,8 +306,9 @@ grid = "env"
 features = ["kerr", "shotnoise"]
 upstream = "required"
 threaded = true
-oracle_test = "test/test_native_radial_shotnoise.jl"
-guard_basis = "native_set_radial_noise_cplx EnvGrid branch"
+oracle_test = "test/test_native_envgrid_shotnoise.jl"
+guard_basis = "EnvGrid seeded Fields.generate_noise_field input on the radial Kerr branch"
+historical_guard_basis = "native_set_radial_noise_cplx EnvGrid branch"
 sizes = { small = "Nt=256,Nr=8", medium = "Nt=1024,Nr=24", large = "Nt=4096,Nr=48" }
 
 [[fixture]]
@@ -359,8 +363,8 @@ features = ["kerr", "npol_1", "full_false", "general_mode_orders"]
 upstream = "required"
 threaded = true
 oracle_test = "test/test_native_modal_general_order.jl"
-guard_basis = "Marcatili HE/TE/TM and general-order Bessel synthesis"
-sizes = { small = "Nt=256,Nm=3", medium = "Nt=1024,Nm=6", large = "Nt=4096,Nm=9" }
+guard_basis = "Marcatili HE order 2 and general-order Bessel synthesis"
+sizes = { small = "Nt=256,Nm=2", medium = "Nt=1024,Nm=4", large = "Nt=4096,Nm=8" }
 
 [[fixture]]
 id = "modal_real_raman_thg"
@@ -470,7 +474,7 @@ upstream = "required"
 threaded = true
 oracle_test = "test/test_native_free.jl"
 guard_basis = "TransFree RealGrid joint 3-D r2c/c2r branch"
-sizes = { small = "Nt=128,Ny=8,Nx=6", medium = "Nt=512,Ny=20,Nx=16", large = "Nt=2048,Ny=40,Nx=32" }
+sizes = { small = "Nt=128,Ny=6,Nx=8", medium = "Nt=512,Ny=16,Nx=20", large = "Nt=2048,Ny=32,Nx=40" }
 
 [[fixture]]
 id = "free_real_ppt"
@@ -481,7 +485,7 @@ upstream = "required"
 threaded = true
 oracle_test = "test/test_native_free_plasma.jl"
 guard_basis = "TransFree per-column PPT plasma branch"
-sizes = { small = "Nt=128,Ny=8,Nx=6", medium = "Nt=512,Ny=20,Nx=16", large = "Nt=2048,Ny=40,Nx=32" }
+sizes = { small = "Nt=128,Ny=6,Nx=8", medium = "Nt=512,Ny=16,Nx=20", large = "Nt=2048,Ny=32,Nx=40" }
 
 [[fixture]]
 id = "free_real_adk"
@@ -492,7 +496,7 @@ upstream = "required"
 threaded = true
 oracle_test = "test/test_native_cuda_free_adk.jl"
 guard_basis = "TransFree per-column ADK plasma branch"
-sizes = { small = "Nt=128,Ny=8,Nx=6", medium = "Nt=512,Ny=20,Nx=16", large = "Nt=2048,Ny=40,Nx=32" }
+sizes = { small = "Nt=128,Ny=6,Nx=8", medium = "Nt=512,Ny=16,Nx=20", large = "Nt=2048,Ny=32,Nx=40" }
 
 [[fixture]]
 id = "free_real_raman_thg"
@@ -503,7 +507,7 @@ upstream = "required"
 threaded = true
 oracle_test = "test/test_native_free_raman.jl"
 guard_basis = "TransFree per-column RamanPolarField branch, thg=true"
-sizes = { small = "Nt=128,Ny=8,Nx=6", medium = "Nt=512,Ny=20,Nx=16", large = "Nt=2048,Ny=40,Nx=32" }
+sizes = { small = "Nt=128,Ny=6,Nx=8", medium = "Nt=512,Ny=16,Nx=20", large = "Nt=2048,Ny=32,Nx=40" }
 
 [[fixture]]
 id = "free_real_raman_nothg_rotational"
@@ -514,7 +518,7 @@ upstream = "required"
 threaded = true
 oracle_test = "test/test_native_free_raman.jl"
 guard_basis = "TransFree per-column multi-SDO Hilbert branch"
-sizes = { small = "Nt=128,Ny=8,Nx=6", medium = "Nt=512,Ny=20,Nx=16", large = "Nt=2048,Ny=40,Nx=32" }
+sizes = { small = "Nt=128,Ny=6,Nx=8", medium = "Nt=512,Ny=16,Nx=20", large = "Nt=2048,Ny=32,Nx=40" }
 
 [[fixture]]
 id = "free_real_mixture"
@@ -525,7 +529,7 @@ upstream = "required"
 threaded = true
 oracle_test = "test/test_native_free_mixture.jl"
 guard_basis = "free-space per-species plain-Kerr collapse"
-sizes = { small = "Nt=128,Ny=8,Nx=6", medium = "Nt=512,Ny=20,Nx=16", large = "Nt=2048,Ny=40,Nx=32" }
+sizes = { small = "Nt=128,Ny=6,Nx=8", medium = "Nt=512,Ny=16,Nx=20", large = "Nt=2048,Ny=32,Nx=40" }
 
 [[fixture]]
 id = "free_real_zdependent"
@@ -537,7 +541,7 @@ audit_gate = "Pinned upstream Luna lacks LinearOps.make_linop_free_gradient; for
 threaded = true
 oracle_test = "test/test_native_free_zdep.jl"
 guard_basis = "ZDepNormFree plus ZDepLinopFree resident updates"
-sizes = { small = "Nt=128,Ny=8,Nx=6", medium = "Nt=512,Ny=20,Nx=16", large = "Nt=2048,Ny=40,Nx=32" }
+sizes = { small = "Nt=128,Ny=6,Nx=8", medium = "Nt=512,Ny=16,Nx=20", large = "Nt=2048,Ny=32,Nx=40" }
 
 [[fixture]]
 id = "free_env_kerr"
@@ -548,7 +552,7 @@ upstream = "required"
 threaded = true
 oracle_test = "test/test_native_free_env.jl"
 guard_basis = "TransFree EnvGrid joint 3-D c2c branch"
-sizes = { small = "Nt=128,Ny=8,Nx=6", medium = "Nt=512,Ny=20,Nx=16", large = "Nt=2048,Ny=40,Nx=32" }
+sizes = { small = "Nt=128,Ny=6,Nx=8", medium = "Nt=512,Ny=16,Nx=20", large = "Nt=2048,Ny=32,Nx=40" }
 
 [[fixture]]
 id = "free_env_mixture"
@@ -559,4 +563,4 @@ upstream = "required"
 threaded = true
 oracle_test = "test/test_native_free_mixture.jl"
 guard_basis = "free-space mixture branch explicitly handles either grid"
-sizes = { small = "Nt=128,Ny=8,Nx=6", medium = "Nt=512,Ny=20,Nx=16", large = "Nt=2048,Ny=40,Nx=32" }
+sizes = { small = "Nt=128,Ny=6,Nx=8", medium = "Nt=512,Ny=16,Nx=20", large = "Nt=2048,Ny=32,Nx=40" }

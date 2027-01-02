@@ -4,7 +4,6 @@ using TestItems
 import Test: @test, @testset, @test_throws
 import FunctionZeros: besselj_zero
 import SpecialFunctions: besselj
-import HCubature: hquadrature
 import LinearAlgebra: norm
 import FFTW
 using Amalthea
@@ -13,17 +12,14 @@ import Amalthea.PhysData: wlfreq
 
 
 @testset "delegation" begin
-    m = Modes.delegated(Capillary.MarcatiliMode(75e-6, :HeB, 5.9))
+    cm = Capillary.MarcatiliMode(75e-6, :HeB, 5.9)
+    m = Modes.delegated(cm)
     @test Modes.Aeff(m) ≈ 8.42157534886545e-09
     @test abs(1e9*Modes.zdw(m) - 562) < 1
     n(m, ω; z=0) = real(Modes.neff(m, ω; z=z))
     m2 = Modes.delegated(Capillary.MarcatiliMode(75e-6, :HeB, 1.0), neff=n)
     @test Modes.α(m2, 2e15) == 0
     @test Modes.α(m2, wlfreq(800e-9)) == 0
-
-    cm = Capillary.MarcatiliMode(75e-6, :HeB, 5.9)
-    dm = Modes.delegated(cm)
-    @test Modes.Aeff(dm) ≈ 8.42157534886545e-09
 
     dm = Modes.delegated(cm, Aeff=(m; z=0) -> 0.5)
     @test Modes.Aeff(dm) == 0.5
@@ -40,14 +36,23 @@ import Amalthea.PhysData: wlfreq
     @test Modes.β(m3, 1.5e15) == 1.5e15/PhysData.c
     @test Modes.Aeff(m3) == 1e-5
     @test Modes.N(m3) == 1
-    @test_throws ErrorException Modes.field(m3, (0.0, 0.0))
+    @test_throws "not defined for this mode" Modes.field(m3, (0.0, 0.0))
 
     m4 = Modes.arbitrary(neff=Modes.neff_from_αβ((ω; z=0) -> 6*ω/PhysData.c,
                                                  (ω; z=0) -> ω/PhysData.c))
     @test Modes.α(m4, 1.5e15) ≈ 2*3*1.5e15/PhysData.c
     @test Modes.β(m4, 1.5e15) ≈ 1.5e15/PhysData.c
     @test Modes.neff(m4, 1.5e15) ≈ 1.0 + 3.0im
-    @test Modes.neff(m4, 1.5e15) ≈ 1.0 + 3.0im
+end
+
+# Two distinct Bessel modes on an aperture twice the capillary radius.
+# Construct the temporal shape independently of Fields.GaussField.
+function incident(grid, a, q, index, λ, duration, delay, peak)
+    radial = besselj.(0, besselj_zero(0, index) .* q.r ./ a)
+    radial[q.r .> a] .= 0
+    power = @. peak * exp(-4log(2)*((grid.t-delay)/duration)^2)
+    field = @. sqrt(power)*cos(2π*PhysData.c/λ*grid.t)
+    return field .* radial', FFTW.rfft(field)
 end
 
 @testset "overlap" begin
@@ -73,6 +78,7 @@ for i in eachindex(fac)
     ηn[i] = abs2.(Modes.overlap(m, r, Er, dim=1)[1])
 end
 @test 0.63 < fac[argmax(ηn)] < 0.65
+@test 0.97 < maximum(ηn) < 1
 
 #= Testing that the sum of all modes is 1, i.e. the normalised overlap preserves the
     total energy =#
@@ -83,7 +89,7 @@ s = 0
 for mi = 1:10
     m = Capillary.MarcatiliMode(a, :HeB, 1.0, model=:reduced, m=mi)
     η = Modes.overlap(m, r, Er, dim=1)[1]
-    s += abs2(η[1])
+    s += abs2(η)
 end
 @test isapprox(s, 1, rtol=1e-4)
 
@@ -97,24 +103,8 @@ a = 100e-6 # capillary radius
 # spatial grid, with a bigger aperture than the capillary - as we would have in a simulation
 q = Hankel.QDHT(2a, 512)
 grid = Grid.RealGrid(1, 800e-9, (200e-9, 2000e-9), 0.5e-12)
-# First pulse
-It1 = Maths.gauss.(grid.t, fwhm=30e-15)
-Et1 = @. sqrt(It1)*cos(2π*PhysData.c/800e-9*grid.t)
-Eω1 = FFTW.rfft(Et1)
-# Spatial profile of the first pulse
-unm = besselj_zero(0, 1)
-Er1 = besselj.(0, unm*q.r/a)'
-Er1[q.r .> a] .= 0
-Etr1 = Et1 .* Er1 # create spatio-temporal pulse profile
-# Second pulse
-It2 = 4*Maths.gauss.(grid.t, fwhm=15e-15)
-Et2 = @. sqrt(It2)*cos(2π*PhysData.c/400e-9*grid.t)
-Eω2 = FFTW.rfft(Et2)
-# Spatial profile of the second pulse
-unm = besselj_zero(0, 2)
-Er2 = besselj.(0, unm*q.r/a)'
-Er2[q.r .> a] .= 0
-Etr2 = Et2 .* Er2 # create spatio-temporal pulse profile
+Etr1, Eω1 = incident(grid, a, q, 1, 800e-9, 30e-15, 0., 1.)
+Etr2, Eω2 = incident(grid, a, q, 2, 400e-9, 15e-15, 0., 4.)
 
 # The total spatio-temporal field is the sum of the two pulses
 Etr = Etr1 .+ Etr2
@@ -130,25 +120,17 @@ m2 = Capillary.MarcatiliMode(a, :HeB, 1.0, model=:reduced, m=2)
 Eωm1 = Modes.overlap(m1, q.r, Eωr; dim=2, norm=false)
 Eωm2 = Modes.overlap(m2, q.r, Eωr; dim=2, norm=false)
 
-Etm1 = FFTW.irfft(Eωm1[:, 1], length(grid.t))
-Etm2 = FFTW.irfft(Eωm2[:, 1], length(grid.t))
-
 et, _ = Fields.energyfuncs(grid)
-# check that the non-normalised overlap integral preserves the total energy
-@test isapprox(et(Etm1), energy1, rtol=1e-3)
-@test isapprox(et(Etm2), energy2, rtol=1e-3)
-
-# check that the non-normalised overlap integral preserves the spectral shape
-En1 = Eω1/norm(Eω1)
-Emn1 = Eωm1/norm(Eωm1)
-@test all(isapprox.(En1, Emn1, atol=1e-3*maximum(abs.(Emn1))))
-
-En2 = Eω2/norm(Eω2)
-Emn2 = Eωm2/norm(Eωm2)
-@test all(isapprox.(En2, Emn2, atol=1e-3*maximum(abs.(Emn2))))
+@testset "recovered pulse $idx" for (idx, spectrum, projected, energy) in
+        ((1, Eω1, Eωm1, energy1), (2, Eω2, Eωm2, energy2))
+    @test size(projected) == (length(spectrum), 1)
+    Et = FFTW.irfft(projected[:, 1], length(grid.t))
+    @test et(Et) ≈ energy rtol=1e-3
+    recovered = vec(projected)/norm(projected)
+    @test maximum(abs, recovered - spectrum/norm(spectrum)) < 1e-3maximum(abs, recovered)
+end
 end
 
-##
 @testset "overlap with interpolation" begin
 #= Here we test the complete decomposition of a field into two modes while also re-gridding
     onto a new time grid. We create two pulses in different spatial modes with different
@@ -164,24 +146,8 @@ fwhm1 = 30e-15
 fwhm2 = 15e-15
 τ2 = 10e-15
 
-# First pulse
-It1 = Maths.gauss.(grid.t, x0=τ1, fwhm=fwhm1)
-Et1 = @. sqrt(It1)*cos(2π*PhysData.c/800e-9*grid.t)
-Eω1 = FFTW.rfft(Et1)
-# Spatial profile of the first pulse
-unm = besselj_zero(0, 1)
-Er1 = besselj.(0, unm*q.r/a)'
-Er1[q.r .> a] .= 0
-Etr1 = Et1 .* Er1 # create spatio-temporal pulse profile
-# Second pulse
-It2 = 4*Maths.gauss.(grid.t, x0=τ2, fwhm=fwhm2)
-Et2 = @. sqrt(It2)*cos(2π*PhysData.c/800e-9*grid.t)
-Eω2 = FFTW.rfft(Et2)
-# Spatial profile of the second pulse
-unm = besselj_zero(0, 2)
-Er2 = besselj.(0, unm*q.r/a)'
-Er2[q.r .> a] .= 0
-Etr2 = Et2 .* Er2 # create spatio-temporal pulse profile
+Etr1, _ = incident(grid, a, q, 1, 800e-9, fwhm1, τ1, 1.)
+Etr2, _ = incident(grid, a, q, 2, 800e-9, fwhm2, τ2, 4.)
 
 # The total spatio-temporal field is the sum of the two pulses
 Etr = Etr1 .+ Etr2
@@ -199,34 +165,21 @@ newgrid = Grid.RealGrid(1, 800e-9, (160e-9, 3000e-9), 1e-12)
 Eωm = Modes.overlap(modes, newgrid, grid, q.r, Eωr)
 
 _, eω = Fields.energyfuncs(newgrid)
-# do we preserve the energy?
-@test isapprox(eω(Eωm[:, 1]), energy1, rtol=1e-3)
-@test isapprox(eω(Eωm[:, 2]), energy2, rtol=1e-3)
-
+@test size(Eωm) == (length(newgrid.ω), 2)
 Etm = FFTW.irfft(Eωm, length(newgrid.t), 1)
 Itm = abs2.(Maths.hilbert(Etm))
-# is fwhm the same?
-@test isapprox(Maths.fwhm(newgrid.t, Itm[:, 1]), fwhm1, rtol=1e-4)
-@test isapprox(Maths.fwhm(newgrid.t, Itm[:, 2]), fwhm2, rtol=1e-4)
-# do we preserve the temporal location?
-@test abs(newgrid.t[argmax(Itm[:, 1])] - τ1) < (newgrid.t[2]-newgrid.t[1])
-@test isapprox(Maths.moment(newgrid.t, Itm[:, 1]), τ1, rtol=1e-3)
-@test abs(newgrid.t[argmax(Itm[:, 2])] - τ2) < (newgrid.t[2]-newgrid.t[1])
-@test isapprox(Maths.moment(newgrid.t, Itm[:, 2]), τ2, rtol=1e-3)
-
-# are the temporal shapes reproduced?
-It1new = Maths.gauss.(newgrid.t, x0=τ1, fwhm=fwhm1)
-It1new /= norm(It1new)
-Itm1 = Itm[:, 1]/norm(Itm[:, 1])
-@test all(isapprox.(Itm1, It1new, atol=1e-3*maximum(abs.(It1new))))
-
-It2new = Maths.gauss.(newgrid.t, x0=τ2, fwhm=fwhm2)
-It2new /= norm(It2new)
-Itm2 = Itm[:, 2]/norm(Itm[:, 2])
-@test all(isapprox.(Itm2, It2new, atol=1e-3*maximum(abs.(It2new))))
+@testset "regridded pulse $idx" for (idx, energy, width, delay) in
+        ((1, energy1, fwhm1, τ1), (2, energy2, fwhm2, τ2))
+    @test eω(Eωm[:, idx]) ≈ energy rtol=1e-3
+    profile = Itm[:, idx]
+    @test Maths.fwhm(newgrid.t, profile) ≈ width rtol=1e-4
+    @test abs(newgrid.t[argmax(profile)] - delay) < newgrid.t[2]-newgrid.t[1]
+    @test Maths.moment(newgrid.t, profile) ≈ delay rtol=1e-3
+    expected = @. exp(-4log(2)*((newgrid.t-delay)/width)^2)
+    @test maximum(abs, profile/norm(profile) - expected/norm(expected)) < 1e-3maximum(expected)/norm(expected)
+end
 end
 
-##
 @testset "Orthogonality" begin
 a = 100e-6
 m1 = Capillary.MarcatiliMode(a; n=1, m=1)
@@ -234,8 +187,8 @@ m2 = Capillary.MarcatiliMode(a; n=1, m=2)
 @test Modes.overlap(m1, m1) ≈ 1
 @test isapprox(Modes.overlap(m1, m2), 0; atol=1e-10)
 @test Modes.orthonormal((m1, m2))
-# Capillary EH modes are all orthonormal
-mm = collect([Capillary.MarcatiliMode(a; n=1, m=mi) for mi=1:5])
+# Capillary HE modes are all orthonormal
+mm = [Capillary.MarcatiliMode(a; n=1, m=mi) for mi=1:5]
 @test Modes.orthonormal(mm)
 # Two identical modes in the list - not a valid basis set
 @test !Modes.orthonormal([mm..., m1])
@@ -245,134 +198,86 @@ m2 = Capillary.MarcatiliMode(a; ϕ=π/2)
 @test isapprox(Modes.overlap(m1, m2), 0; atol=1e-10)
 
 m2 = Capillary.MarcatiliMode(2a; ϕ=π/2)
-@test_throws ErrorException Modes.overlap(m1, m2)
+@test_throws "Integration limits for both modes must be the same" Modes.overlap(m1, m2)
 end
 
 @testset "makemodes" begin
-@testset "$Nmodes HE modes" for Nmodes in 1:8
-a = 100e-6
-gas = :Ar
-pressure = 1.5
-kwargs = (:λlims => (400e-9, 4e-6), :trange => 500e-15, :plasma => false, :kerr => false)
-output = prop_capillary(a, 1, gas, pressure;
-                        λ0=800e-9, τfwhm=10e-15, energy=1e-9, modes=Nmodes, kwargs...)
-
-modes_actual = [Capillary.MarcatiliMode(a, gas, pressure; m=m) for m in 1:Nmodes]
-
-modes = Processing.makemodes(output)
-
-grid = Processing.makegrid(output)
-
-for (m, ma) in zip(modes, modes_actual)
-    @test m.a == ma.a
-    @test m.n == ma.n
-    @test m.m == ma.m
-    @test m.coren.(grid.ω[grid.sidx]; z=0) == ma.coren.(grid.ω[grid.sidx]; z=0)
-    @test m.cladn.(grid.ω[grid.sidx]; z=0) == ma.cladn.(grid.ω[grid.sidx]; z=0)
-    @test Modes.neff.(m, grid.ω[grid.sidx]) == Modes.neff.(ma, grid.ω[grid.sidx])
-    @test Modes.Aeff(m) == Modes.Aeff(ma)
-    @test Modes.N(m) == Modes.N(ma)
-end
-end
-
-
-@testset "non-HE modes" begin
-a = 100e-6
-gas = :Ar
-pressure = 1.5
-kwargs = (:λlims => (400e-9, 4e-6), :trange => 500e-15, :plasma => false, :kerr => false)
-modes = (:TM01, :TM02, :TM03, :TM04)
-output = prop_capillary(a, 1, gas, pressure;
-                        λ0=800e-9, τfwhm=10e-15, energy=1e-9, modes=modes, kwargs...)
-
-modes_actual = [Capillary.MarcatiliMode(a, gas, pressure; kind=:TM, n=0, m=m) for m in 1:4]
-
-modes = Processing.makemodes(output)
-
-grid = Processing.makegrid(output)
-
-for (m, ma) in zip(modes, modes_actual)
-    @test m.a == ma.a
-    @test m.n == ma.n
-    @test m.m == ma.m
-    @test m.coren.(grid.ω[grid.sidx]; z=0) == ma.coren.(grid.ω[grid.sidx]; z=0)
-    @test m.cladn.(grid.ω[grid.sidx]; z=0) == ma.cladn.(grid.ω[grid.sidx]; z=0)
-    @test Modes.neff.(m, grid.ω[grid.sidx]) == Modes.neff.(ma, grid.ω[grid.sidx])
-    @test Modes.Aeff(m) == Modes.Aeff(ma)
-    @test Modes.N(m) == Modes.N(ma)
-end
-end
-
-@testset "circular polarisation" begin
-a = 100e-6
-gas = :Ar
-pressure = 1.5
-kwargs = (:λlims => (400e-9, 4e-6), :trange => 500e-15, :plasma => false, :kerr => false)
-Nmodes = 4
-output = prop_capillary(a, 1, gas, pressure;
-                        λ0=800e-9, τfwhm=10e-15, energy=1e-9, modes=Nmodes, polarisation=:circular,
-                        kwargs...)
-
-modes_y = [Capillary.MarcatiliMode(a, gas, pressure; m=m) for m in 1:Nmodes]
-modes_x = [Capillary.MarcatiliMode(a, gas, pressure; m=m, ϕ=π/2) for m in 1:Nmodes]
-modes_actual = []
-for ii in eachindex(modes_y)
-    push!(modes_actual, modes_y[ii])
-    push!(modes_actual, modes_x[ii])
-end
-
-modes = Processing.makemodes(output)
-for (m, ma) in zip(modes, modes_actual)
-    @test m.a == ma.a
-    @test m.n == ma.n
-    @test m.m == ma.m
-    @test Modes.Aeff(m) == Modes.Aeff(ma)
-    @test Modes.N(m) == Modes.N(ma)
-    @test ma.ϕ == m.ϕ
-    @test Modes.field(m, (0, 0)) == Modes.field(ma, (0, 0))
-end
+    a, gas, pressure = 100e-6, :Ar, 1.5
+    fixed = (Capillary.MarcatiliMode(a, gas, pressure),
+             Capillary.MarcatiliMode(a, :He, 2.0; m=2, loss=false))
+    taper = Capillary.MarcatiliMode(z -> a*(1-z), gas, pressure)
+    @test typeof(first(fixed)) != typeof(last(fixed))
+    @test fixed isa Modes.ModeCollection
+    @test fixed isa Capillary.FixedCoreCollection
+    @test (fixed..., taper) isa Modes.ModeCollection
+    @test !((fixed..., taper) isa Capillary.FixedCoreCollection)
+    function check_modes(output, expected; with_gas=true)
+        recovered = with_gas ? Processing.makemodes(output) :
+                    (@test_logs (:warn, r"Gas fill not available") Processing.makemodes(output))
+        grid = Processing.makegrid(output)
+        ω = grid.ω[grid.sidx]
+        @test length(recovered) == length(expected) == size(output["Eω"], 2)
+        for i in eachindex(expected)
+            m, ma = recovered[i], expected[i]
+            @test (m.a, m.kind, m.n, m.m, m.ϕ, m.loss, m.model) ==
+                  (ma.a, ma.kind, ma.n, ma.m, ma.ϕ, ma.loss, ma.model)
+            @test Modes.field(m, (0, 0)) == Modes.field(ma, (0, 0))
+            @test Modes.field(m, (0.37a, π/7)) == Modes.field(ma, (0.37a, π/7))
+            @test m.cladn.(ω; z=0) == ma.cladn.(ω; z=0)
+            @test Modes.Aeff(m) == Modes.Aeff(ma)
+            @test Modes.N(m) == Modes.N(ma)
+            if with_gas
+                @test m.coren.(ω; z=0) == ma.coren.(ω; z=0)
+                @test Modes.neff.(m, ω) == Modes.neff.(ma, ω)
+            else
+                @test all(==(1), m.coren.(ω; z=0))
+            end
+        end
+    end
+    simulate(modes; polarisation=:linear) = prop_capillary(a, 1, gas, pressure;
+        λ0=800e-9, τfwhm=10e-15, energy=1e-9, modes, polarisation,
+        λlims=(400e-9, 4e-6), trange=500e-15, plasma=false, kerr=false, shotnoise=false)
+    @testset "$n HE modes" for n in 1:8
+        expected = [Capillary.MarcatiliMode(a, gas, pressure; m) for m in 1:n]
+        check_modes(simulate(n), expected)
+    end
+    @testset "non-HE modes" begin
+        expected = [Capillary.MarcatiliMode(a, gas, pressure; kind=:TM, n=0, m) for m in 1:4]
+        check_modes(simulate((:TM01, :TM02, :TM03, :TM04)), expected)
+    end
+    @testset "circular polarisation" begin
+        expected = [Capillary.MarcatiliMode(a, gas, pressure; m, ϕ) for m in 1:4 for ϕ in (0., π/2)]
+        check_modes(simulate(4; polarisation=:circular), expected)
+    end
+    @testset "low-level interface" begin
+        λ0 = 800e-9
+        grid = Grid.RealGrid(5e-2, λ0, (160e-9, 3000e-9), 1e-12)
+        modes = ntuple(m -> Capillary.MarcatiliMode(a, gas, pressure; m, loss=false), 4)
+        @test Modes.orthonormal(modes)
+        density = PhysData.density(gas, pressure)
+        responses = (Nonlinear.Kerr_field(PhysData.γ3_gas(gas)),)
+        inputs = Fields.GaussField(; λ0, τfwhm=30e-15, energy=1e-6)
+        Eω, transform, FT = Amalthea.setup(grid, z -> density, responses, inputs, modes, :y; full=false)
+        linop = LinearOps.make_const_linop(grid, modes, λ0)
+        stats = Stats.default(grid, Eω, modes, linop, transform)
+        output = Output.MemoryOutput(0, grid.zmax, 201, stats)
+        Amalthea.run(Eω, grid, linop, transform, FT, output; status_period=10)
+        check_modes(output, modes; with_gas=false)
+        filled = Processing.makemodes(output, gas, pressure)
+        gradient = Processing.makemodes(output, gas, (pressure, 2pressure), grid.zmax)
+        @test_throws "fibre length" Processing.makemodes(output, gas, (pressure, 2pressure))
+        @test length(filled) == length(gradient) == length(modes)
+        ω = wlfreq(λ0)
+        for i in eachindex(modes)
+            final = Capillary.MarcatiliMode(a, gas, 2pressure; m=i, loss=false)
+            @test Modes.neff(filled[i], ω) == Modes.neff(modes[i], ω)
+            @test Modes.neff(gradient[i], ω; z=0.0) ≈ Modes.neff(modes[i], ω) rtol=1e-12
+            @test Modes.neff(gradient[i], ω; z=grid.zmax) ≈ Modes.neff(final, ω) rtol=1e-12
+            @test !isapprox(Modes.neff(final, ω), Modes.neff(filled[i], ω); rtol=1e-5)
+        end
+    end
 end
 
-@testset "low-level interface" begin
-a = 100e-6
-gas = :Ar
-pressure = 1.5
-τ = 30e-15
-λ0 = 800e-9
-grid = Grid.RealGrid(5e-2, 800e-9, (160e-9, 3000e-9), 1e-12)
-modes = (
-         Capillary.MarcatiliMode(a, gas, pressure, n=1, m=1, kind=:HE, ϕ=0.0, loss=false),
-         Capillary.MarcatiliMode(a, gas, pressure, n=1, m=4, kind=:HE, ϕ=0.0, loss=false),
-         Capillary.MarcatiliMode(a, gas, pressure, n=1, m=4, kind=:HE, ϕ=0.0, loss=false),
-         Capillary.MarcatiliMode(a, gas, pressure, n=1, m=4, kind=:HE, ϕ=0.0, loss=false),
-    )
-dens0 = PhysData.density(gas, pressure)
-densityfun(z) = dens0
-responses = (Nonlinear.Kerr_field(PhysData.γ3_gas(gas)),)
-inputs = Fields.GaussField(λ0=λ0, τfwhm=τ, energy=1e-6)
-Eω, transform, FT = Amalthea.setup(grid, densityfun, responses, inputs,
-                            modes, :y; full=false)
-linop = LinearOps.make_const_linop(grid, modes, λ0)
-statsfun = Stats.default(grid, Eω, modes, linop, transform)
-output = Output.MemoryOutput(0, grid.zmax, 201, statsfun)
-Amalthea.run(Eω, grid, linop, transform, FT, output, status_period=10)
-
-modesr = Processing.makemodes(output)
-
-for (m, mr) in zip(modes, modesr)
-    @test m.a == mr.a
-    @test m.n == mr.n
-    @test m.m == mr.m
-    @test m.cladn.(grid.ω[grid.sidx]; z=0) == mr.cladn.(grid.ω[grid.sidx]; z=0)
-    @test Modes.Aeff(m) == Modes.Aeff(mr)
-    @test Modes.N(m) == Modes.N(mr)
-end
-
-end
-
-end # testset "makemodes"
-
-##
 @testset "spatial field and fluence" begin
     a = 100e-6
     flength = 0.1
@@ -388,7 +293,7 @@ end # testset "makemodes"
     @testset "fluence HE1$m" for m = 1:6
         pulse = Pulses.GaussPulse(;λ0, τfwhm, energy, mode=Symbol("HE1$m"))
         out = prop_capillary(a, flength, gas, pressure;
-                             λ0, pulses=pulse, λlims, trange, plasma=false, kerr=false, loss=false, modes=6)
+                             λ0, pulses=pulse, λlims, trange, plasma=false, kerr=false, loss=false, shotnoise=false, modes=6)
         x = collect(range(-a, a, 513))
         y = [0.0]
         fluence = Processing.beam(out, x, y, flength)
@@ -396,15 +301,14 @@ end # testset "makemodes"
         # Calculate fluence by normalising Bessel mode to the correct energy
         unm = besselj_zero(0, m)
         mode(r) = besselj(0, unm/a*r)^2
-        N, _ = hquadrature(r -> r*mode(r), 0, a)
-        N *= 2π # azimuthal integral
+        N = π * a^2 * besselj(1, unm)^2
         # mode(0) = 1.0, so peak fluence is just energy/N
         @test isapprox(fluence[1, length(x)÷2+1], energy/N, rtol=1e-6)
         @test isapprox(energy/N .* mode.(x), fluence[1, :], rtol=1e-6)
     end
 
     out = prop_capillary(a, flength, gas, pressure;
-                         λ0, τfwhm, energy, λlims, trange, plasma=false, kerr=false, loss=false, modes=4)
+                         λ0, τfwhm, energy, λlims, trange, plasma=false, kerr=false, loss=false, shotnoise=false, modes=4)
 
     x = [0.0] # calculate fluence at x = y = 0
     y = copy(x)
@@ -412,9 +316,7 @@ end # testset "makemodes"
 
     # Calculate fluence by normalising Bessel mode to the correct energy
     u11 = besselj_zero(0, 1)
-    mode(r) = besselj(0, u11/a*r)^2
-    N, _ = hquadrature(r -> r*mode(r), 0, a)
-    N *= 2π # azimuthal integral
+    N = π * a^2 * besselj(1, u11)^2
     # mode(0) = 1.0, so peak fluence is just energy/N
     @test isapprox(beam[1], energy/N, rtol=1e-6)
 
@@ -426,11 +328,14 @@ end # testset "makemodes"
 
     _, Eto = Processing.getEtxy(out, (0, 0), flength; oversampling=8)
     intensity = PhysData.ε_0*PhysData.c/2 * abs2.(Eto[:, 1])
-    @test isapprox(maximum(intensity), energy/N/Maths.gaussnorm(;fwhm=τfwhm); rtol=1e-5) # check peak intensity
+    @test isapprox(maximum(intensity), energy/N/(τfwhm*sqrt(π/(4log(2)))); rtol=1e-5) # check peak intensity
 
     # check that Etxy gives the same results when called with vectors and single points
     xs = (collect(range(0, a, 16)), collect(range(0, 2π, 8)))
     _, Etxy_grid = Processing.getEtxy(out, xs, flength; oversampling=1)
+    @test size(Etxy_grid) == (length(t), 16, 8, 1)
+    @test all(iszero, Etxy_grid[:, end, :, :])
+    @test maximum(abs, Etxy_grid) > 0
     @testset "comparing at $x1, $x2" for (x1idx, x1) in enumerate(xs[1]), (x2idx, x2) in enumerate(xs[2])
         _, Etthis = Processing.getEtxy(out, (x1, x2), flength; oversampling=1)
         @test Etthis ≈ Etxy_grid[:, x1idx, x2idx, :]

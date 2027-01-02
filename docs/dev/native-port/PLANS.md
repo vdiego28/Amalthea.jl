@@ -83,7 +83,7 @@ involved — deterministic by grid size alone. Now that import runs *before*
 planning, plan selection can vary with accumulated wisdom (both the on-disk file
 shared across all machine runs, AND FFTW's in-process wisdom pool that grows as
 plans are created). Via the RK45 adaptive controller's documented near-cancellation
-sensitivity (`b5-b4≈0`; CLAUDE.md "Phase 2" gotcha, TESTING.md §3), a different
+sensitivity (`b5-b4≈0`; TESTING.md §3), a different
 plan's ~1e-15 summation-order difference can nudge the controller onto a different
 `dt` sequence and change the step count. Empirically: running the `rust` Julia test
 group's 43 files as **one** process gives 42098/42098 assertions; **splitting** into
@@ -295,7 +295,7 @@ Justification against the tradeoffs:
 
 5. **Docs.** Update `BACKLOG.md` S1 item 1 (mark the open risk resolved with the
    chosen default + the benchmark number that justified it). Add one line to
-   `CLAUDE.md`'s env-toggle list and to `docs/dev/native-port/ARCHITECTURE.md` §6
+   `docs/dev/native-port/ARCHITECTURE.md` §6
    (fallback/opt-in catalog) documenting `AMALTHEA_NATIVE_FFTW_WISDOM`. Note the
    determinism boundary ("one process per sim") in `VANILLA_LUNA_ISSUES.md`.
 
@@ -405,7 +405,7 @@ Run standalone, uncontended: `julia --project test/benchmark_native_default.jl`
   "speed-over-strict-reproducibility." If C4 is adopted instead of C3 as default,
   the flag becomes a **kill-switch** (`=0`) with the opposite polarity — pick the
   polarity to match whichever default the §6 benchmark selects, and state it
-  explicitly in `CLAUDE.md`.
+  explicitly in `ARCHITECTURE.md` §6.
 - **Determinism boundary to communicate:** even with persistence on, exact
   step-path reproducibility is only guaranteed **one fresh process per simulation**
   (shared global FFTW pool). Scans that need bit-identical step paths should run
@@ -431,7 +431,7 @@ Run standalone, uncontended: `julia --project test/benchmark_native_default.jl`
 4. Extend the benchmark (§6); run it standalone; record numbers.
 5. Run verification §5 steps 1 & 3 (must pass); run step 2 and document the
    residual.
-6. Update `BACKLOG.md` S1 item 1 (resolve the open risk), `CLAUDE.md` toggle list,
+6. Update `BACKLOG.md` S1 item 1 (resolve the open risk),
    `docs/dev/native-port/ARCHITECTURE.md` §6, `VANILLA_LUNA_ISSUES.md`.
 7. Full 7-group gate as the final correctness check (expect `rust` green; the exact
    count may legitimately shift from 42098 now that default import is off — that is
@@ -885,8 +885,7 @@ first pass to be extended, not a closed investigation.
 
 Note: BACKLOG.md's own text still says `amalthea/src/bin/luna-cli.rs`
 (the crate directory is `amalthea/` — confirmed via `amalthea/Cargo.toml`'s
-`[package] name = "amalthea"`). Stale path, same pattern CLAUDE.md already
-flags elsewhere in this file's prose.
+`[package] name = "amalthea"`).
 
 ### Why this is not just "add a `[[bin]]`"
 
@@ -928,7 +927,7 @@ each piece the CLI would need to reproduce in Rust with no Julia present:
 | Piece | Source | Classification | Evidence |
 |---|---|---|---|
 | Grid ω/t axes, windows | `Grid.jl` `RealGrid(...)` | **(b) small port** | `Grid.jl:38` builds axes via `FFTW.fftfreq`/`fftshift` (`Grid.jl:150,219,224`) — standard closed-form DFT-frequency arithmetic, no adaptive logic. Windows (`ωwin`/`twin`) are separately-defined closed-form tapers. |
-| `MarcatiliMode` neff/β(ω) | `Modes.β` → `Capillary.jl` | **(a) already in Rust** | `amalthea/src/dispersion.rs` has `MarcatiliNeff`/`ChebyshevDispersion` (CLAUDE.md-confirmed, matches Julia bit-for-bit per existing kernel wiring). |
+| `MarcatiliMode` neff/β(ω) | `Modes.β` → `Capillary.jl` | **(a) already in Rust** | `amalthea/src/dispersion.rs` has `MarcatiliNeff`/`ChebyshevDispersion` (matches Julia bit-for-bit per existing kernel wiring). |
 | `β1const` (linop group-velocity term) | `Modes.dispersion(mode,1,ω0)` = `Maths.derivative(...)` | **(b) small port** | `Modes.jl:188-199` — a genuine one-time scalar finite difference (not the Phase-7 analytic closed form, which is only for the two-point z-dependent case). Cheap to replicate once at setup. |
 | `pre` (nonlinear prefactor) | `NonlinearRHS.jl:602-614` | **(b) small port** | Closed-form arithmetic on `grid.ω` + `PhysData.c`/`ε_0` constants. |
 | `kerr_fac` (`density·ε_0·γ3`) | `RK45.jl:1244`, `PhysData.density`/`PhysData.γ3_gas` | **(c) large / hard dependency — worse than first assessed** | `γ3_gas` (`PhysData.jl:668-699`) is closed-form arithmetic, but it scales off `dens_1atm_0degC[material]` (`PhysData.jl:798`), a module-load-time constant computed via `density()`. **`PhysData.density(material,P,T)` (`PhysData.jl:784-795`) calls `CoolProp.PropsSI("DMOLAR",...)`** — a real-gas equation of state from the external C++ `CoolProp` library (`PhysData.jl:3` imports it), not the ideal-gas law. Reproducing Julia's actual number needs either dlopening CoolProp itself (same pattern as HDF5/FFTW, but a new native dependency with its own portability story) or accepting an unquantified systematic offset from an ideal-gas approximation at real operating pressures. This is a genuine hard dependency, not a "big but mechanical" table-transcription job as first assessed. |
@@ -1065,12 +1064,12 @@ setup path (Sellmeier table transcription errors, `β1const`'s finite
 difference implemented with a possibly-different step size or scheme than
 Julia's `Maths.derivative`, `Aeff`'s quadrature/root-finder using
 different convergence tolerances than `HCubature.jl`). This is
-structurally the same situation CLAUDE.md documents for Phase 7's β1
+structurally the same situation as Phase 7's β1
 analytic-vs-Julia-FD divergence (`docs/dev/native-port/BETA1_ANALYTIC.md`):
 a real, small, systematic difference that can accumulate coherently over
 a propagation. Expect a tolerance tier in the ~1e-4 to ~1e-6 range at best
-(not the ~1e-8/~1e-12 tiers the per-kernel wiring table in CLAUDE.md
-reports for kernels that consume identical, Julia-computed inputs) —
+(not the ~1e-8/~1e-12 tiers documented in TESTING.md
+for kernels that consume identical, Julia-computed inputs) —
 and only after every setup-path piece above is actually built and its own
 divergence from Julia is characterized individually, the same way Phase 7
 did (a `kerr=false` control run to isolate one variable at a time). No
@@ -1626,8 +1625,8 @@ computations bit-for-bit):
 relative to the coefficient's own magnitude — the same order as the
 FFTW/BLAS summation-order noise already documented as unavoidable, TESTING.md
 §3). This is a genuine, tiny, **one-time** (not per-step) discrepancy
-between the two backends' constants — but it is not the mechanism CLAUDE.md's
-"Phase 2 gotcha" and TESTING.md §3 describe. That mechanism is: the DP5(4)
+between the two backends' constants — but it is not the mechanism
+described in TESTING.md §3. That mechanism is: the DP5(4)
 embedded pair is constructed so its error estimate is, by design,
 mathematically small whenever the true local truncation error is small —
 which is exactly the regime a weakly-nonlinear early propagation step is
@@ -1838,8 +1837,7 @@ block-based overlap-save.**
 
 #### Scope: which Raman kernel this touches
 
-There are two distinct native Raman kernels (`CLAUDE.md`'s kernel-wiring
-table, `MATH.md` §5.3, §8.4):
+There are two distinct native Raman kernels (`MATH.md` §5.3, §8.4):
 
 1. The **default carrier-field path** (`raman.rs`'s
    `TimeDomainRamanSolver`, an explicit exponential-integrator ADE
@@ -4507,3 +4505,2590 @@ produced identical fields. Five diagnostic samples after warmup gave
 Implement both using the existing first-derivative batching eligibility
 check. Store only the unscaled material spectra and keep cached arrays
 read-only. Confirm the gain with the independent paired comparison.
+
+## 59. Output provenance during Julia setup (2026-12-25)
+
+Collect the current commit once per output. Stream the same sorted, filtered
+source bytes and header into one buffer. Keep branch, timestamp, hostname
+and file reads fresh on every call. Check both output formats and compare
+warm setup time and allocations with the same local worker.
+
+## 60. Sampled GNLSE oscillator on CPU (2026-12-25)
+
+Mark the combined response created for GNLSE SDO explicitly. For resident
+CPU mode-averaged envelopes, sample the Julia response once at the constant
+density, including its taper. Pass the unscaled causal half to a checked
+native setter that zero pads and reuses the existing FFT convolution with
+its dt and inverse normalization. Keep the gas ADE, CUDA and silica routes.
+Check coarse-step and trajectory agreement with Julia and require all three
+Raman grids to qualify without a method exclusion.
+
+## 61. Fuse radial modal integrands (2026-12-25)
+
+For constant built-in HE1 modes already eligible for Rust point evaluation
+and reduced radial integration, cache a bounded set of normalized matrices
+by exact radial node batch. Evaluate synthesis, nonlinear response and
+projection with the polar Jacobian in Rust. Reuse matching node prefixes
+only within the same RHS call, so no field data survives a step. SciPy
+continues to choose all nodes and weights, count requested evaluations and
+enforce the existing global L2 tolerance. Keep full angular, custom,
+variable and forced Python paths unchanged. Test parity across grids,
+polarizations, changed fields and evaluation limits. Compare both modal
+workloads against the baseline wheel and independent Julia references.
+
+## 62. Diagnose setup variance and streamline radial quadrature (2026-12-25)
+
+Use the two isolated §59 copies, alternating paired workers on the same
+core. Record elapsed, allocation and GC data from the same setup invocation.
+Compare elapsed with GC time removed as a diagnostic only. Separate file
+assembly from Git work before assigning a cause. Preserve the original
+stability gate and the frozen audit.
+
+For the §61 fixed radial projection, profile the cost outside the Rust
+integrand. Specialize only the 1D GK21 pilot. Cache the whole interval and
+two halves, with the standard Kronrod weights and SciPy's 10-point Gauss
+rule. Evaluate each region in one Rust projection batch, reusing the
+Kronrod values for the signed error sum. Keep the original 52 logical
+node requests per region for maxevals and reporting. Split once on
+componentwise failure. Share global real/imaginary L2 acceptance and all
+adaptive retries with the existing integrator. Preserve other rules,
+geometries and Python callbacks. Verify values, errors, budgets and fallback
+against SciPy, then compare installed wheels on both modal workloads.
+
+## 63. Constant HE1 modal setup (2026-12-25)
+
+The §62 installed-wheel profile attributes most setup time to validation of
+the power overlap. For internally built, constant HE1m modes the Cartesian
+field is proportional to J₀(u₁ₘ r/a) times (sin φ, cos φ). Both components
+are independent of azimuth. Use the existing radial projection with its
+2πr Jacobian for this identity check, retaining both x and y, the original
+error criterion and duplicate rejection. Keep the propagation space and
+its explicit full/reduced choice independent. Use the existing batched
+first derivative for the same internally owned reference mode, since the
+constant profile and fixed radius cannot invoke user callbacks. Retain
+scalar behavior and full validation for supplied modes, variable inputs
+and all other families. Compare radial and full overlaps, check linear
+operators against scalar evaluation, and validate installed trajectories
+and setup timing against the preceding wheel and Julia fixtures.
+
+## 64. Profile Rust radial batches (2026-12-25)
+
+Instrument a separate copy of the §63 source wheel inputs. Time spectral
+synthesis, temporal evaluation and reverse projection independently in
+release mode. Exclude warmup and instrumentation from accepted benchmarks.
+Keep the field layout, real/complex conventions, finite checks, node
+budget, synthesis and projection summation order, and Julia comparisons.
+Validate the chosen optimization against the uninstrumented §63 wheel
+using the same paired modal fixtures.
+
+The §64 trace measured 2.61/17.86/8.20 ms per vector solve and
+1.04/9.64/3.73 ms per envelope solve in synthesis, temporal evaluation
+and reverse projection. In the default fixture the 31-point signed rule
+has 22 or 23 distinct radii after rounding. In the Rust binding compare
+each node's Jacobian and entire geometry row by exact bits. Compact only
+exact duplicates before synthesis and temporal evaluation, then copy the
+first projected row back into each repeated position. Keep all original
+output positions and weights for the Python reductions. Use contiguous
+component slices to avoid per-frequency component indexing overhead.
+Check repeated and nearly equal geometries against independent point
+evaluation, including strided arrays and changed input fields.
+
+## 65. Accumulate the radial GK21 rule in Rust (2026-12-25)
+
+For the §64 projection, accept the existing 31 signed weights as an
+optional argument. Accumulate projected complex spectra in node order,
+including each occurrence of repeated nodes. Save the first 21 terms as
+the Kronrod estimate and take separate absolute real and imaginary parts
+of the final signed sum as the error. Return these two arrays to Python
+in place of 31 field arrays. Reject invalid lengths, nonfinite weights
+and nonfinite sums. Preserve the unweighted call for SciPy refinement,
+other rules and small batch limits. Keep the 52 logical evaluations per
+region, component split, global tolerance and adaptive controller in
+Python. Check estimates and errors against the previous NumPy reduction,
+including cancellation, changed fields and forced retries. Compare the
+installed wheel against §64 and Julia on both modal workloads.
+
+## 66. Repository test audit (2026-12-26 UTC)
+
+Follow the [audit criteria](../TEST_AUDIT_LOG.md#review-criteria). Review
+the harness first, then each scientific, interface and tooling case against
+the behavior it should protect. Preserve the working tree at the start of
+the audit as the comparison point. Keep the frozen performance baselines,
+published release evidence and independent references unchanged. Record
+case decisions and the coverage preserved by each consolidation in the
+audit log. Validate the installed interfaces and both CPU and required
+hardware paths locally. Treat platform-specific execution as separate
+from review of platform-specific code.
+
+### Discovery and trustworthy results
+
+The full gate currently returns success for a group with no items.
+The scheduler accepts the first summary-like row in a worker log and
+collapses duplicates in manifest comparisons. A valid item can also mask
+an unmatched selection in its bucket. Fail incomplete selections, keep
+file-wide selection working, and require consistent Package counts even
+on timing refresh. Preserve explicit Julia skips in the totals. Use the
+real TestItemRunner detector as the independent source for manifest tests.
+Check group coverage and unique identities, including secondary roots.
+Use deterministic synchronization for progress tests and temporary
+fixtures for scheduler examples. Validate with missing and mixed selections,
+malformed summaries and the actual local gate.
+
+### Validation tooling and artifact checks
+
+Use local synthetic artifacts for independent negative controls. Mutate one
+requirement at a time so a stale digest, an incomplete fixture or an earlier
+failure cannot mask a broken check. Reject inconsistent pytest counts and
+duplicate qualified case identities. Keep the minimum numerical test gates
+for historical artifacts. Validate the actual archive payload, installed
+bytes, measured metric and raw receipt tree. Ensure the synthetic transport
+tests never write to real workflow outputs. Require finite nonempty data and
+real numeric timing/error values for diagnostic acceptance. Include omitted
+tooling tests in the existing Linux workflow jobs with their dependencies.
+Keep release staging, network activity and external publishing outside the
+audit. Do not change benchmark thresholds or recorded results.
+
+### Julia-backed Python tests
+
+Mock only the Julia boundary in fast wrapper tests. Give each case its own
+symbol sentinel and call history. Compare the arguments actually sent to
+Julia, including the translated keyword names, and check the real output
+wrapper. Consolidate the separate ASCII/Unicode fake-shape checks with
+the matching forwarding tests. Test lazy initialization separately. Keep
+the integration availability policy and use the checkout path, local library
+and fresh stepper hook as independent setup checks. Supply complete physical
+inputs, compare the HDF5 and memory trajectories without shot noise and
+match the actual invalid-gas error. Exercise HDF5 cleanup on exceptions.
+
+### I/O, queues and shared fixtures
+
+Keep all scratch writes within the test's lifetime and preserve global
+arguments, logger, worker topology and user files even on failure. For
+memory and HDF5 use deterministic, distinguishable values for each saved
+time, component and statistic. Compare compressed and raw storage via
+metadata and round trips. Require read-only rejection and the specific
+intentional interruption before accepting a restart. Retain cache identity,
+scan and byte-preservation controls. For queue tests verify exact attempts
+and successful completions separately, including an observed failure,
+per-worker thread settings and cleanup. Keep sequential repeats where
+worker lifecycle is the regression, but share their fixture.
+
+For mixture and polarisation symmetries check response magnitude and
+propagated fields. The scalar/vector ADK regression currently compares
+only the initial plane. Compare both planes for 0 and 45 degrees and show
+that removing plasma measurably changes the final scalar result. Use an
+independent mode normalization with a quadrature error bound for stats.
+
+For the vector plasma case preserve the original 50 mm run, check finiteness
+of the full trajectory and use a saved 15 mm plane for rotational symmetry.
+This gives measurable plasma action before strong self-compression and
+sensitivity to the adaptive step sequence. Verify the exact starting plane
+and use a Kerr-only control at the same positions. Isolate native FFTW
+wisdom with Scratch's temporary directory override and exercise the
+resulting steppers. Use deterministic calendar offsets, nested values,
+duplicate refusal and a fresh named tuple for the utility tests.
+Investigate ambiguous overwrite behavior in a separate temporary directory
+and preserve a reproducer in the audit log. Keep changes to user data
+semantics out of the test audit.
+
+The convergence probe also established a configuration for comparing
+**all** saved planes through 50 mm. Use transverse tolerance 1e-6 and
+solver tolerance 1e-8 in this test only. Both angles then follow the same
+accepted steps and have a maximum relative discrepancy below 5e-13 on
+this host. Keep the 15 mm physics control and the 1e-6 trajectory limit.
+
+### Field generation, gradients and diagnostics
+
+Parameterize real and envelope cases without sharing mutable fields or RNGs.
+Keep the physical input, tolerances and propagation length of each case.
+Check pulse centres to sample precision for both signs, and distinguish
+signed spectral phase from a phase magnitude. Check chirp direction with
+a measurable separation. Retain mirror-specific GDD and compression
+oracles. For noise verify photon energy per bin via Parseval, both DFT
+conventions, signal masks and the actual default. Keep independent phase
+and time-bandwidth references distinct from public dispatch tests.
+
+Use one gradient fixture per grid and fill, with constant, two-point and
+array pressure controls. Keep the analytic β₁ tolerance and historical
+precision regression. For processing, compare arrival times at both bands,
+analytic power and resolution across both grids. Use deterministic scans,
+verify every pressure and energy, and check contents of collected outputs.
+Do not depend on wall-clock timing, accidental FFT roundoff or shared files.
+
+### Nested Julia evidence
+
+Allow the existing Julia bucket runner to write an optional TOML record
+per successful worker under `AMALTHEA_TEST_REPORT_DIR`. Collect the actual
+test-set path and direct pass, skip and expected-failure counts after the
+runner completes. Count child results separately to avoid inflated totals.
+Use unique paths and no shared writer. With the variable unset, leave
+normal command output and the default file set unchanged. Reconcile the
+records against the scheduler and Package summaries, including repeated
+test-set labels and additional hardware or threading runs.
+
+### Propagation and multimode controls
+
+Use a physical third-harmonic band and an independent cubic response
+to distinguish Kerr conventions. Require a causal and nonzero Raman
+response, bounded integral error and actual gain and polarisation in
+every retained gas/grid combination. Check intermediate soliton evolution
+as well as recurrence. Keep the independently validated Raman shift.
+Use deterministic, noise-free linear inputs and show measurable dispersion
+and loss. Compare both sides of a focusing radial beam and an asymmetric
+intermediate plane because comparing only symmetric endpoints can accept
+an unchanged field. Retain separate Cartesian cuts and convergence bounds.
+
+For modal propagation share a single reference where the input mathematics
+is identical. Keep both quadrature geometries, the LP11 area factor and
+no-coupling controls, and require nonzero nonlinear action. Use the
+envelope Kerr response for complex envelope fields. Check both the
+intended polarisation split and the mode-summed field. Test task-local
+scratch storage for aliasing and run stateful callbacks at interior and
+boundary points. Scope logging and backend selections to each test.
+
+### Interface fixtures and defaults
+
+Exercise the requested modes in each polarisation variant. Measure at
+the actual input plane, check whole energy distributions and compare
+distinctly populated modes after regridding. Guard propagator forwarding
+with observable effects and an independent overlap normalization. Check
+real and envelope defaults for every gas including explicit rejection
+of unsupported air Kerr data. Confirm shapes, finite evolving fields and
+native dispatch where claimed, specific invalid-input errors, measurable
+temperature changes, and every documented ASCII alias. Scope logger
+changes and preserve all supported entry points.
+
+#### Radial grid convergence
+
+The waist spans only 1.28 nominal intervals on the old 128-point,
+4 mm grid. Compare 128 and 192 points at fixed radius, then extend the
+radius with fixed spacing. Use 240 points at 5 mm to resolve the beam
+and reduce edge reflection. Keep the original endpoint limit, add
+both quarter planes and the input, and transform only the measured
+frequency slice. Avoid a paraxial comparison at the under-resolved
+waist itself. Check a change relative to the input.
+
+### Physics tests
+
+Use analytic identities and direct measurements wherever available.
+Separate mathematical error paths from unrelated test sets. Compare
+absolute spline errors on both sides of zero. Retain the maximum-crossing
+noise stress, with a local RNG. For Gaussian draws compare small seeded
+samples against the distribution's defining affine transform for every
+shape, then check a bounded population with a sampling-error allowance.
+Keep the default RNG path as well. Use actual signed FFT bins and a
+nonuniform counterexample, independent DC/Nyquist reconstructions,
+all temporal grid fields and two geometries. Probe the THG operator
+flag as well as the grid, clear outputs with sentinels on each call and
+compare both components, including attenuation and a nonconstant
+pressure gradient. Report implementation discrepancies separately.
+
+For physical parameters retain cited reference values, explicit
+units, ordering, realistic domains and boundary limits. Use reproducible
+interior and boundary samples, quadrature error estimates and
+independent symmetries, loss, scaling and normalization controls.
+Require actual changes across a taper, exact initial conditions and
+finite nonempty results. For ODEs check signed time, analytical solutions,
+accepted and rejected trials, callback state, stepper selection,
+dense interpolation, convergence and endpoint behavior. Scope any
+environment, material registration and cache files to each test.
+
+#### Independent mode integrals and reconstruction
+
+Replace the duplicate circular and rectangular normalization code with
+a single helper integrating the raw field intensity and its square.
+Retain the two existing cubature libraries. Reject non-finite values
+and large integration errors before comparing N and effective area.
+Check the correct Jacobian, taper scaling, real and imaginary loss,
+component order and clipping. Reconstruct injected HE and TM modes
+from the saved metadata and require the full ordered list, including
+polarisation. Use four distinct low-level modes instead of three repeats
+of the same mode. Keep the explicit nonorthogonal rejection separately.
+For off-axis measurements use polar coordinates and require the full
+spatial grid, component, time and amplitude information. Verify taper
+sensitivity against a straight fibre of equal length and energy.
+
+### Executable examples and auxiliary checks
+
+Keep the ten shortened physics scripts in the low-level smoke test,
+including the two historical regressions. Evaluate parsed syntax in
+fresh modules without importing package names that the script itself
+forgot. Strip only display imports, stop after the actual solver call
+and test the saved trajectory. Require all 201 physical planes, a finite
+nonzero input and evolution. Isolate files and random state. Verify the
+HDF5 example on disk too. Exercise misleading text and removed runs as
+negative controls. Preserve the documented distinction between a physics
+smoke, full demonstrations and plotting. Treat examples, doctests,
+release smokes, fixture exporters and benchmark correctness assertions
+as separate consumers, including their selectors and failure behavior.
+Preserve frozen measurements, external publishing boundaries and the
+existing performance thresholds.
+
+### Native tests and shared controls
+
+Separate ABI availability, installer policy, dispatch and numerical
+results. Validate each actual kernel against a Julia implementation
+with the relevant native option disabled, a closed form or a separate
+calculation. Distinguish a forced constructor from a public API choice.
+Reset backend observation before the call being tested. Check eligibility,
+dimensions, data type, actual nonzero action, sign and boundary behavior.
+Test one step, accepted trajectories and physical controls separately.
+Use fixed steps where required for cancellation, retaining adaptive
+coverage. Keep diagnostics tied to the identity of each combination.
+
+Guard a missing optional backend once, with the entire dependent body in
+the other branch. Require the local library in the validation gates.
+Use fresh RNGs or explicit data, avoid shared writable files and close
+handles safely. Prefer a common fixture when two tests differ only in
+model or grid. Retain distinct geometry-specific conditions, sign and
+normalisation conventions, exact comparisons where promised, callback
+counts, teardown, data layout, fallback diagnostics and negative controls.
+Check CUDA selection and actual device execution on the host. Exercise
+skip policies independently on CPU-only builds.
+
+#### Native stepper controls
+
+The solver takes a step beyond the requested distance to bracket it.
+Compare both the original accepted state at matching times and the
+interpolated field at the requested distance. Count accepted trials,
+check clock advancement and reject comparisons of two unchanged inputs.
+Separate the embedded fourth-order path, fixed-step physics comparisons,
+adaptive controller decisions and public dispatch. Observe actual selection
+instead of inferring it from rounding differences. Require the specific
+ineligibility reason in each rejection test. Use nonconstant density with
+matching endpoints to exercise the midpoint. For PPT, a Julia stepper
+can still evaluate the Rust lookup table via an enabled rate handle.
+Construct the reference with both handle switches off or compare with
+a separately constructed pure Julia response. Keep the physical control
+at the same distance, field, grid and linear operator.
+
+#### Per-kernel interfaces
+
+Use the package's own local release library path and visible optional
+skips. Test the enabled handle, no fallback warning, and a fresh disabled
+reference. Compare all active bins and both parts of the index against
+scalar calculations and the production Julia batch. Check the beta
+relation, loss magnitude, zero loss, z-cache replacement and reuse.
+Track disagreement of the reduced Marcatili scalar and batch loss signs
+separately. Preserve the signed Julia/Rust batch comparison. Use signed
+PPT knots, both adjacent floats and subarray fallback. Compare Raman
+against FFT convolution with both a whole-field bound and strong-point
+relative bounds. Exercise additive output, sign, density scaling, state
+reset, ineligibility and teardown. For QDHT use a seeded complex matrix,
+independent normalization and both policy settings. Observe the actual
+legacy callback stepper and compare with a fully isolated Julia solve.
+
+#### Spatial, modal and threading tests
+
+Use the same non-negligible input for a parity check and its physical
+control. An off/on comparison at a different energy cannot demonstrate
+sensitivity of the comparison with Rust. Sample the beam waist with
+multiple transverse points. Use rectangular grids for axis order and
+larger grids for the parallel FFT seam. Preserve each geometry's original
+step and trajectory bounds, with an explicit fixed-step check for large
+cancellation. When comparing threads, require identical bits from
+independently constructed one- and four-worker runs at the last accepted
+state and requested distance. Collect between calls and while native
+objects are alive, verifying every cycle. Use separate Julia responses
+with both PPT switches off. Prove that the native handle roots the same
+rate object until teardown.
+
+Keep both configured BLAS and row-parallel QDHT tests and their automatic
+policy boundary. Prime legacy and resident handles in both orders, check
+the deterministic override after legacy initialization and restore the
+default. Distinguish kernel availability, policy and numerical agreement.
+For multi-mode inputs verify the spatial projection, component mixing
+and quadrature shape on a non-symmetric signal. Differentiate controls
+for density, mixture composition, Raman, plasma and noise from plain Kerr.
+
+#### Cold package loads
+
+The legacy Rust callback stepper needs Julia function pointers set by
+`RK45.__init__`. Package precompile examples run before those pointers
+exist. Scope its opt-in off around the package import for both Julia
+test entry points and both Python preflights, then restore it before
+selection. Check the exact loader from an empty package cache and a
+conflicting parent environment. Keep direct package loading as a
+separate product finding. This concerns test process startup only.
+
+#### Shot noise
+
+Use the actual transform's data when checking the withdrawn nonlinear
+noise option for mode average, modal, radial and Cartesian propagation.
+Keep both grids, the public seeded capillary path and explicit radial
+input addition. Compare independently seeded setups to a noise-free
+field plus the expected sample. At a common accepted step require both
+backends to resolve the noise signal above the agreement bound. Test
+persistence at a requested distance with fixed-step interpolation.
+
+#### Modal projection controls
+
+At θ = 0 the TM projection is x-only. Retain y as an exact inactive
+control and require an active x solve. Keep the full angular TM integral
+on y. For the vector Kerr fixture compare its two-component response
+with the y-only projected cubic at a known rotation. At fixed orientation
+the scalar projected amplitude scales as cos⁴(ϕ) including the final
+projection. Use both equal and unequal x/y amplitudes, and measure HE12
+power originating from a pure HE11 input. Exercise the physically matched
+envelope Raman rejection in addition to the field-response grid guard.
+Reuse the HE11 full trajectory for its radial comparison. Consolidate
+shared worker setup while retaining the separate default-budget GC run.
+
+#### Longitudinal and wrapped modes
+
+For both antiresonant wrappers require an observed public native solve,
+distinct wrapped dispersion, an accepted step and HE12 transfer at
+a common distance from identical spectra. Use the original nominal
+step as an explicit accept/reject comparison if the tighter core rejects it.
+For tapers, compare the radius profile with both analytic endpoints
+and a constant-core trajectory. Separate the TM inactive y projection
+from x and directly check both HE modes.
+
+For pressure profiles use the actual kernel return status, fresh
+sentinels, a 1024-bit derivative, density at and between knots, and
+a constant-fill control. Resolve interior bends against a two-point
+fill with identical endpoints. Keep the generic gradient operator for
+each complex-valued coefficient with zero imaginary part. Diagnose
+trajectory bounds using matched linear solves. For free space separate
+the gradient, varying normalisation and nonlinearity on a resolved beam.
+
+An additional zmax probe found that a dense query on a tapered guide
+uses a stale propagator even for a zero projected field. Keep accepted
+states at exactly matched positions as the profile test for this branch.
+Preserve the dense failure separately, comparing linear-only probes at
+the extra stage's node and a different query position. Check the same
+selection in Cartesian free space. Leave the implementation for the
+linked product investigation. Use ordinary dense checks for graded
+capillaries, whose final propagator explicitly handles a variable fill.
+
+#### Gas mixtures
+
+The original equal-density Ar + Ar controls can hide swapped factors.
+Keep them to cover the single-species limit and controller comparison.
+Add unequal Ar + Kr with both densities and susceptibilities distinct.
+Compare net polarization with the independent sum of density-weighted
+Kerr terms. Drop one response while keeping the input, dispersion,
+normalisation and projection identical. Preserve the native half-density
+physical comparison for modal and free space, but do not use it alone
+to infer that both species contributed. Check each geometry's rejection
+of a missing response entry and a duplicated Kerr response.
+
+#### Raman propagation
+
+Preserve GNLSE's enabled noise and shock defaults with fresh generators
+using one seed on both sides. Isolate the delayed response from launch,
+instantaneous coefficient and dispersion. Distinguish silica broadening
+from a sampled single oscillator, check the three actual temporal
+resolutions and keep first-step, continuation and final-distance checks.
+
+Use Julia FFT convolution with no legacy handle for each molecular gas.
+Require rejection and a common accepted retry wherever the former
+single-step comparison used unchanged input. Check all 49 rotational
+lines, physical H₂ dephasing and a no-Raman control at fixed density.
+Separate harmonic selection from Raman presence. Use a time grid with a
+resolved third harmonic where necessary. Keep the tighter single-step
+and full-solve criteria for method agreement, and require the isolated
+signal to clear them. Share spatial projection, use sampled beam waists,
+retain exact radial worker parity and remove repeated active solves.
+
+#### Dense output and explicit device checks
+
+Use a single fine Julia integration per step size, sharing the reference
+between Julia, CPU, an independently reconstructed seven-stage quartic
+and CUDA. Keep the five interior fractions and all halving ratios,
+checking that the coarse discrepancy clears round-off and decreases.
+Exercise the three constant spatial geometries with a measurable nonlinear
+signal and a quartic comparison. Confirm dense output does not modify
+the accepted state or next step. Preserve the existing GPU propagator
+gate with a direct exponential and the original CPU comparison.
+
+Gate optional device tests on an isolated small resident allocation
+with no geometry setup. Treat a missing library or null probe as fatal
+when CUDA is required. Allow every setup error, failed assertion or
+wrong backend after this probe to surface. Never catch arbitrary
+exceptions as device absence. Restore selectors and release native
+handles after every trial. Compare actual backend tags on both sides.
+
+#### GPU dispatch policy
+
+Make each automatic threshold explicit and exercise the neighboring
+sizes on the matching response in addition to naturally sized inputs.
+Check both absent and disabled master flags, all three override modes
+and default selection. Build real transforms with public constructors.
+Consolidate repeated unthresholded ADK and disabled-mode checks. Cover
+the Raman oscillator capacity with 63, 64 and 65 and verify all four
+manual-only Raman policies. Require actual CPU steps below thresholds
+and for forced-on fallbacks. The low-level envelope plasma construction
+only demonstrates dispatch, since the Julia reference cannot propagate it.
+
+#### CUDA mode-averaged trajectories
+
+Keep the three independent case IDs. Compare actual stage buffers with
+the CPU native and Julia derivatives, including all seven after a fixed
+step. Check both the accepted state and output at the requested distance,
+the controller history after a rejection, and the first accepted automatic
+retry. For the fourth-order embedded solution compare copied interpolation
+results at two fractions and on a repeated query, a restarted solve and
+all 21 output slices. Observe both public solver choices at all 11 saves.
+Use a Julia-only rate function for plasma. Separate the plasma contribution
+from Kerr with equal launch, grid, density and dispersion. Retain weak
+argon for the original rejection and add a strong case if its plasma
+signal is too small. Keep the CPU feature controls available when the
+device probe skips. Use scoped handle cleanup even on setup failures.
+
+The unthresholded ADK fallback is a construction-only check. Its
+documented CPU formula at zero field can give a nonfinite rate. Confirm
+the live CPU handle without stepping it. Scale the synthetic 64-line
+Raman bank by the per-particle Kerr coefficient so the finite-field
+fallback can take a real step.
+
+#### CUDA spatial stage and setup checks
+
+Use resolved QDHT and rectangular free-space beams for both real and
+complex scalar fields. Retain asymmetric probes, the envelope high
+frequency half, joint 3D transforms, a nonsymmetric QDHT with unequal
+scales and independent constant-operator controls. Compare Julia, CPU
+and CUDA at launch, after a real step and at the target and final accepted
+positions. Require the same input and strength for the feature control
+and device trajectory. Merge reciprocal grid eligibility checks into
+each grid's own case. Keep headless policy coverage.
+
+After each valid and invalid FFI update force a fresh derivative on
+the same field. Distinguish an unchanged buffer from a correct update
+and verify the restored response against the original derivative.
+Exercise null and zero size independently. Use an oversize finite
+adaptive trial followed by automatic recovery. Preserve the separate
+nonfinite rejection path with deterministic input and explicit checks
+of its state, proposed time and recovery where supported.
+
+Check the actual response handles again after constructing the control.
+Compare the device adaptive interpolant at zmax with the CPU's reconstructed
+fourth-order interpolant on the same adaptive run. The fifth-order CPU
+extension may legitimately differ for a large interior step. Preserve
+the independent accepted-state check and every public Julia save.
+
+#### CUDA spatial plasma
+
+Exercise He ADK and Ar PPT with separate Julia and native rate handles,
+retaining reference and strong launches, fixed trajectories, free-space
+adaptive solves, rejection, column isolation and the radial ADK-to-PPT
+switch. Sample the physical waist, distinguish the plasma effect from
+Kerr and compare both native paths to the pure Julia derivative and
+output. Require the effect to exceed the applied tolerance. Share the
+scalar ADK threshold check. Use zero Kerr for segmentation and failed
+setter tests. Re-evaluate a nonzero field after a null handle or a NaN
+time interval. Compare to the unchanged CPU reference and switch models
+with a measurable change. For a joint real FFT invert the two complex
+spatial axes first. Require the exact locations of active columns,
+including an off-axis site without a reflected copy.
+
+#### CUDA modal quadrature
+
+Reuse the modal CPU fixtures for both grid kinds and one/two
+polarizations, preserving the phase-asymmetric complex spectrum. Test
+the node interface with supplied radii and angles, a short output
+buffer, both radial boundaries, independent Julia point evaluation and
+distinct interior contributions. Require increasing device transfer
+counters over propagation. Confirm transfer from empty HE12 on the
+device as well as the reference. Retain the upper-half-only spectrum,
+automatic dispatch exclusions, harmonic choices, one vibration and
+49 rotational lines. Compare the independent Raman signal with the
+actual error using the same launch. Test automatic retry on the same
+rejected stepper and the additional adaptive trajectory separately.
+
+#### CUDA molecular spatial propagation
+
+Use the same resolved molecular fixtures as CPU tests. Keep the two
+carrier harmonic modes, envelope, radial and free layouts, separate
+rotational and vibrational lines and the free 50-line combination.
+Measure the contribution of the response separately from instantaneous
+Kerr in Julia, CPU and CUDA. Preserve the physical trajectory checks
+and direct asymmetric stages and add an automatic recovery on the
+rejected resident steppers. Use identity projection and zero Kerr to
+isolate one real and two complex QDHT columns. Keep the mismatched
+grid/response rejection and plasma plus Raman exclusion in free space.
+
+In the sampled radial He case, 3 mJ gives a 3.74e-7 plasma
+effect. Keep it against a 1e-10 field bound, insist on a margin of
+at least two orders of magnitude, and exercise 5 mJ above the 1e-6
+trajectory floor. For modal Raman, enforce the independent Julia FFT
+node result at 1e-4 for vibration and 2e-5 for rotation including
+nonzero separation from Kerr. Keep the stricter same-method node
+and trajectory limits.
+
+#### CUDA mode-averaged Raman
+
+Combine policy, solver and control runs per molecular family, retaining
+both carrier harmonic choices, 49 and 50 lines, envelope vibration and
+envelope silica. Verify automatic and disabled CPU dispatch even without
+a device. Keep the automatic envelope Kerr threshold on hardware.
+Check seven stages and six accepted states against the CPU reference
+and compare the terminal state and target against independent Julia.
+Allow the documented method difference for molecular FFT versus ADE.
+Isolate silica with equal amplitude and no delayed polarization. Verify
+recovery at the original large trial sizes and require active propagation
+after recovery even if the first successful step overshoots the output.
+
+### Rust fixture lifetime and build policy
+
+Keep Rust test code behind `cfg(test)` and preserve production behavior.
+Use a private, atomically created temporary directory with cleanup at
+scope exit for build-policy, file-lock and HDF5 tests. Require positive
+evidence of compiler invocation in the active case before using absence
+of a marker for the disabled policy. Exercise the strict and automatic
+paths with missing, stale and valid PTX and one absent marker at a time.
+Check synchronization of generated C and Rust Raman limits. Test file
+creation, preservation on reopening, lock and unlock, and an absent
+parent under the owned directory.
+
+Keep queue concurrency separate from in-process HDF5 tests. Require
+proof that the two special subprocess invocations executed their bodies
+and that each worker reports its own initial claim. Keep the parent
+watchdog, independent processes, atomic marker publication and progress
+checks before and after reopening, on fresh and resumed queues.
+Distinguish optional CPU-only Cargo results from required HDF5 and CUDA
+runs. A printed skip alone cannot establish real library coverage.
+
+#### Rust HDF5 transfer and error checks
+
+Exercise the same exported call without and with the injected close error.
+Require each injection to be consumed and the next operation to work.
+Bound raw reference reads by the size of their destination in memory.
+Distinguish length and rank mismatches, empty transfers, field length,
+coordinate length and dimension-product overflow. Require no output or
+lock creation and preservation of prior contents on preflight failure.
+Use explicit closes to surface failures. Preserve parallel independent
+files, exact progress after reopening and fresh versus resumed queues.
+Check documented null FFI sentinels without assuming successful
+completion implies an index was valid or the queue still existed.
+
+#### Combined CUDA Raman line checks
+
+For the 50-line trajectory keep the independent FFT control. Compare
+its initial response with the sum of the isolated one-line and 49-line
+responses minus the common instantaneous term. Require both terms
+separately to exceed the tolerance. Apply this relation only at the
+shared launch, before nonlinear evolution couples the two effects.
+
+### Rust numerical and dispatch tests
+
+Consolidate equivalent scalar boundary probes in the owning modules.
+Use analytic values for log-linear PPT, exact zero and adjacent-float
+cutoffs, both field signs, clamp and strict behavior, and the reduced
+ADK formula including cycle averaging. Keep nonuniform interpolation
+and strict no-panic sweeps. Compare the two Sellmeier derivatives
+against centered differences of the index on a well-resolved grid
+and differentiate the slope at physical scale. Retain the independent
+hand calculation. Check Chebyshev away from the midpoint and at both
+ends, and four-node Gauss quadrature through degree seven in both
+directions. Bound the QDHT round trip at the observed accuracy of the
+approximate Bessel functions. Check complex projection independently
+of the round trip. Check Bessel values against Julia at series,
+asymptotic and Miller branch inputs.
+
+Give simple ODE tests distinct roles. Verify decay of distinct complex
+components over two steps including the number of derivative evaluations
+and reuse of the last stage. Require reset and causal onset for a delayed
+Raman pulse. Compare active amplitudes with well-scaled analytic or
+scalar controls. Preserve the separate coefficient and manufactured
+solution tests.
+
+Isolate environment selection in fresh child processes with exact test
+selection and proof of execution. Check the complete hardware preference
+mapping and fallback and validate device identity. Restrict optional
+skips to missing context. Require direct device results or test-only
+observation of actual GPU branch success in the presence of automatic
+fallback. Exercise nontrivial complex real and imaginary data and proper
+buffer sizes. Keep device evidence separate from portable coverage.
+
+#### Spatial rotational cost and independence
+
+The CPU resident stepper calls `TimeDomainRamanSolver::solve`. After
+process-wide CUDA initialization it can use the same device for a
+single series, one call per column. Its agreement with the CUDA resident
+stepper verifies different field layouts and dispatch paths. It cannot
+by itself establish an independent molecular result. Keep the pure
+Julia FFT as the independent reference, plus the CPU-only gate. Keep
+the original direct stage comparisons for every combination. Use a
+single accepted CUDA versus Julia step and a Kerr-only step for rotation
+and the 50-line case. The unchanged full vibrational trajectories cover
+multi-step integration. Avoid an additional step solely to interpolate
+back to a known accepted endpoint.
+
+For natural splines check nonuniform knots against an independent
+piecewise polynomial and explicit continuation outside the domain.
+Check the Hermite interpolation of the Julia data on both a uniform
+grid and a stretched grid at matching fractions. Test SIMD scalar
+activity even on a host lacking the optional instructions. Include
+the exact small-step boundary in the forcing-integral check and
+all available times in the undamped analytic trajectory.
+
+#### Rust device setup, ownership and failures
+
+Share one device probe that activates the current test thread. Run PPT
+and Raman kernels directly in their owning modules in addition to
+checking their public dispatch. Read both QDHT output buffers back
+from the device. Check automatic dispatch and the FFI path codes
+against the supported hardware preference order. For CPU builds require
+the early diagnostic before GPU initialization. For CUDA builds require
+real PTX and make strict initialization failures fatal.
+
+Use thread-local, one-shot setup failures so unrelated parallel tests
+cannot observe a fault. Exercise allocation, copy and second-plan
+failures with a replacement response different from the original.
+Require nonzero derivatives, a recomputation after every failure and
+a successful, observable change afterwards. Bound invalid transfer
+tests by real allocations and check sentinels and original state.
+Require finite individual scan outputs and correct block carries.
+Activate cuFFT and check a control plan before testing teardown.
+
+Observe the free-space plan identifier and cuFFT destroy result with
+a test-only, per-thread hook. A second destroy on a stale integer can
+race with handle reuse elsewhere in the test process. Require the actual
+destroy call and a successful return without issuing that second call.
+
+Keep the 1e-10 rejected-trial error and step-size limits for radial
+envelope Raman. On acceptance the embedded error amplifies subtraction
+noise. The observed relative difference in the small estimate was
+2.58e-9 for fields 2.85e-11 apart. Bound this one retry estimate at
+1e-8 and its field at 1e-9. Require a new CPU replay at exactly the
+accepted device distance to agree with the GPU field to 1e-12.
+
+#### Rust batch FFI checks
+
+Use one Zeisberger table over the four mode codes and three loss
+settings. Retain the synthetic EH case. Exercise the first J1 root
+for TE and TM and use a common root to separate the HE/EH signs.
+Check nonuniform complex material arrays, exact suppression of loss,
+known ratios for purely real inputs and Julia scalar reference values.
+For Marcatili, distinguish the full square-root branch via its squared
+index and compare the reduced model to the documented expression for
+the supplied waveguide term. This does not decide how that term should
+be generated. Remove duplicate loss-off evaluation. For QDHT use a
+nonsymmetric matrix, unequal gains, real and complex arrays, scratch
+growth and invalid argument sentinels for all four calls. Check the
+result under each requested mode. A requested BLAS mode alone cannot
+prove library resolution. Keep the independent Julia dispatch tests.
+
+#### FFTW and portable transform tests
+
+Retain the exact split/interleaved comparisons and large 2048 × 64 × 64
+single and four-thread real/complex tests. Replace timing as a proxy
+for configuration with a test-only thread-local observation of the FFTW
+planner setting while the plan is constructed under the planner lock.
+Check restoration afterwards. Exercise both an explicitly supplied
+thread-capable library and the available system fallback. An explicit
+path must load successfully. Configuration does not measure worker
+utilization. Keep benchmarks separate.
+
+Check one-dimensional spectra directly against the portable tests'
+quadratic DFT reference before checking inverse normalization. Exercise
+odd and even sizes. Compare all real and complex three-dimensional bins
+with Julia's column-major reference. Poison destination buffers on reuse
+so partial writes and stale results fail. In the portable parallel test
+use an explicit worker pool, assign distinct scratch to concurrent calls,
+compare with serial transforms and exercise repeated use on different
+inputs. Preserve the input, endpoint, normalization and scratch checks.
+
+#### Portable nonlinear and owned resident tests
+
+Keep the four portable simulation cases. Supply direct Fourier references
+for Kerr harmonics and causal Raman, drive a nonzero history then zero,
+and compare Hilbert intensity at several phases including the highest
+positive bin strictly below Nyquist. Follow [§9.3](#93-correct-analytic-signal-and-real-oversampling-edge-bins)
+for the even Nyquist and odd top bin. The older CPU implementation
+drops both, so keep the isolated failing edge probes in the audit log
+pending a product fix. Check the correct convention directly in the
+standalone Python and Julia tests. For real modal
+workers, separate Raman from Kerr with the same points and confirm the
+pool actually has four threads. Check both real and envelope output on
+changing point order. Poison reusable work arrays where a stale entry
+could pass.
+
+For the owned resident facade compare ADK and PPT with a matched
+plasma-off control before and after moving the simulation. Check that the
+borrowed pointer targets the owned object and that an accepted step
+updates the field. Verify the two filter windows independently with a
+direct DFT, including a complex envelope, and reject invalid controls
+without changing the field or caller storage. Use cubic Hermite basis
+functions on each nonuniform PPT interval, test both field signs and
+the clamping boundaries. Require distinct validation errors and positive
+controls for malformed rate data and plasma configuration.
+
+#### Native CPU ABI guard tests
+
+Remove the test-only shortcut around the mode-average FFT plan checks.
+Use the portable plans with four complex bins and real lengths 6/8 or
+envelope lengths 4/8, or the actual unconfigured CPU constructor when
+checking missing plans. Give invalid calls valid unrelated arguments.
+In particular use real rate objects for wrong-order plasma checks,
+envelope setup for sample validation and both signs of length mismatch
+within allocated storage. Use a test owner that frees every raw simulation
+on assertion failure. Require unchanged caller sentinels and resident
+data, valid boundary indices and a successful retry after one injected
+panic. Merge the isolated overlength setter and null-free tests into the
+lifecycle tests. Combine the two plasma tests while preserving null checks
+before and after setup and both rate families. Cover the omitted null
+handles for dense stages, QDHT policy, sampled Raman and modal diagnostics.
+Use tables for independent pointer omissions and common mode-average
+parameters, radial and scalar noise, gradients and modal geometry. Keep
+actual transform and cubature success checks in the Julia groups.
+
+#### Standalone installed fixtures and numerical comparisons
+
+Use a shared test helper to require identical, nonempty shapes and
+finite operands before a relative comparison. Scale by reference
+magnitude before the L2 reduction. Reject mismatched zeros and
+nonfinite errors explicitly, including inside maxima and feature
+controls. Keep fixture paths outside the installed package. Skip only
+when the corresponding reference variable is absent in a developer
+run. A configured missing or empty family must fail, and the required
+release check continues to reject every skip. Retain a consumer-local
+session cache for expensive PPT data and per-test scratch for cache
+mutation, exception and ownership checks.
+
+For FFT validation keep all existing parity lengths. Check mixed
+frequencies, Nyquist handling, padded convolution and actual objects
+passed to the binding. Test imports in an isolated interpreter.
+Validate all five exported grids against their explicit identities.
+For preconditioned solvers preserve analytic and independent Julia
+trajectories, assert saved positions, dispatch and rejected-step
+semantics, distinguish dense orders by refinement and exercise both
+callback and filter ownership, errors and cleanup without requiring
+unrelated Julia fixtures. Use one intentional repetition error
+fixture for the corresponding filtered adaptive variable-linear run.
+
+#### Standalone molecular responses, pulse inputs and saved results
+
+Pin the exported gas, branch, density and exception combinations.
+Treat an intentionally empty oscillator table as a separate contract
+with zero rows and a zero response. For active oscillators keep
+componentwise checks as well as the aggregate error. Verify the
+analytic-signal endpoints, ordering and gain with independent inputs,
+including a phase winding through multiple periods. For complex inputs,
+follow the [source-order refinement](PYTHON_NATIVE_PLAN.md#rich-pulse-inputs-and-custom-input-propagators-2026-09-09)
+and Julia DataField. Check distinct explicit phase references for
+ascending and shuffled complex inputs. A supplied phase column instead
+moves with its frequency and intensity under permutations. Compare the requested
+RHS and solver backend for each launch. Use a relative energy tolerance
+with no absolute floor at picojoule scales.
+
+Read each file format independently against the complete in-memory
+payload and reconstruct the entire field with NumPy. Always exercise
+NPZ even if the optional HDF5 package is missing. Distinguish a missing
+extra from its own missing dependency. Change metadata between writes
+to prove replacement and check byte preservation after each specific
+serialization error.
+
+#### Standalone scalar propagation and resident lifecycle
+
+Share the split real/imaginary column reader with an explicit even
+column requirement, the GNLSE input and the constant-mode backend
+checks. Distinguish requested, actual and automatic dispatch with
+field dimensions, accepted positions and evaluator metadata. Retain
+the Julia fixed and adaptive references. Derive power loss in dB/m
+independently of the computed operator. Require nonzero signals in
+the silica normalization and Kerr controls, causal convolution and
+reconstruction across both grid resolutions.
+
+Use one private-binding driver for the two resident families. Keep
+their independent physical inputs, callbacks and analytic solutions
+separate. Exercise both dense orders throughout, including restart
+and limit errors. Check each accepted-position sequence and local
+refinement against a small absolute error bound as well as decreasing
+error. Validate configuration and caller ownership with fresh positive
+runs after deliberate errors and with a full-length Raman response for
+time-step checks. Keep the step-size bounds different from the initial
+step when testing first-step behavior.
+
+#### Standalone material and mode references
+
+Keep the Julia and Python CoolProp versions pinned. Check grid identities,
+individual thermodynamic states and optical samples alongside norm
+agreement, including aliases, zeros, pressure inversion and returned
+buffer isolation. Verify shape and coordinates of exported mode data.
+Check radius, normalization and area at all three longitudinal points.
+Keep independent spatial quadrature, scalar mode loss and cutoff, and
+the high-order derivative comparison on common sample coordinates.
+Require a relative comparison with zero absolute floor for the analytic
+vacuum group delay. Separate radius, gas and cladding sensitivity and
+verify actual values when a callback mutates its private frequency grid.
+
+#### Standalone constant capillaries and plasma
+
+Use one driver for envelope, carrier, plasma and molecular Raman
+capillary references. Keep the case lists and control assertions in
+their respective test modules. Require each expected file by case
+identity, including public save axes and active responses. Compare
+the real (loss) operator separately. For the two material families,
+recover the frame slope from β plus the imaginary operator at the
+extreme selected frequencies. Normalize the imaginary operator
+residual to the raw β scale, since frame removal causes cancellation.
+Keep identical input spectra and operators for the 1e-13 short interval
+and independently constructed complete fields at 1e-6. Both evaluators
+must use the short model including its window. Preserve each backend,
+model, grid and extrapolation variant.
+
+Keep plasma rate, fraction, current and conditioned polarization
+checks once per physical setup where these are Python-only. Retain
+both RHS and trajectory checks. Test callable isolation, analytic
+depletion for constant rates, physical zeros, ADK option sensitivity
+and the nonuniform PPT clamps separately. Verify the automatic model
+when the keyword is omitted and each supported explicit selection.
+Require valid persisted metadata and arrays plus a changed signal for
+active plasma. Verify actual fallback evaluation and deterministic
+recovery after invalid private calls. Adaptive counts are descriptive
+between Julia and Python where rejection histories diverge.
+
+#### Standalone ADK and PPT tables
+
+Pin the material, option, field and explicit-zero identities for all
+sweeps. Test adjacent field values around the ADK threshold and require
+subnormal as well as resolved controls. Share constant checks and move
+the invalid unit check out of unrelated bad setups. Preserve the
+100-digit hydrogen reference. For PPT, check atomic-unit conversion,
+barrier field, convergence tolerance sensitivity, the exact origin and
+both sides of the special function switch. Keep direct rates, table
+construction, independent refinement and seeded interpolation distinct.
+
+Separate mutable cache tests and occupancy callbacks. Prove that the
+corrupted sample actually changed, check repaired arrays and a subsequent
+hit, preserve both writers and a bounded synchronization point. Scope
+injected failures to the package module. Require the specified eight
+publication attempts, exact delay sequence, last exception and unchanged
+original bytes. Keep unrelated errors immediate and use isolated scratch
+for all cache and table validation.
+
+#### Standalone gradients and scalar mixtures
+
+Retain both Julia profile exporters, the mixture exporter and distinct
+case lists. Check all four physical positions with their scalar or
+multi-species layouts and expected Raman terms. When substituting
+identical optical inputs, check the actual frequency, order and position
+passed by the operator. Require the sequence of operator samples for
+the single-interval solve, including repeated positions. Verify fixed
+accepted positions and use adaptive counts for diagnostics. Run the
+fine mixed-plasma gradient trajectory once in the dedicated refinement
+case, with coarse and intermediate controls and the default path. Keep
+the [existing acceptance rule](PYTHON_NATIVE_PLAN.md#scalar-gas-and-response-mixtures-2026-09-11).
+
+Confirm that material batching is enabled only on data-defined variable
+modes. Exercise multiple pressure positions in the physical interval,
+force the scalar reference to bypass both conveniences, and check
+callback ordering, failure propagation and cache ownership independently.
+Keep profile probes separate from the callback trace of each solve.
+Enforce the two loss clamps, active gradients, exact vacuum signal
+boundaries and exception lifetimes.
+
+#### Modal geometry, reference fixtures and transport review
+
+Use the [spatial gate](TESTING.md#modal-geometry-and-global-quadrature-gate),
+[modal gate](TESTING.md#modal-propagation-gate),
+[callback gate](TESTING.md#general-nonlinear-response-callback-gate) and
+[point gate](TESTING.md#safe-native-modal-point-gate) together. Keep
+the three Julia exporters independent. Require expected fixture names,
+components and dimensions, finite two-column complex vectors in Julia
+order, physical controls that change the target and zero controls
+where expected. Compare global quadrature errors, tolerances and
+evaluation limits, from pilot through refinement. Separate normalization
+by direct integration from generic and analytical mode delegation.
+Include analytic complex integrals and actual collection of short-lived
+objects. Check exact domain boundaries, invalid inputs and serial
+ownership of point and field arrays.
+
+Move shared fixture code out of collected modules. Replay every recorded
+linear sample, including repeated positions, and check solve endpoints
+and backend metadata. Supply the actual position and coordinate system
+to the common fixed-node rule. Preserve independent references for
+pointwise kernels, plasma cancellation, quadrature, fixed-step dense
+output and full transport. Use true public defaults in default cases.
+Share mathematically identical setup and fixed controls only where the
+separate case still checks its distinguishing settings. Exercise scalar
+average native kernels directly, keeping both public solver backends.
+Require retained arrays to survive subsequent calls, errors and teardown,
+and verify reuse, bounds and original callback exception identity.
+
+In the expensive full-plasma case the public automatic point fallback
+and explicit Python engine run identical fixed controls at the default
+spatial tolerance. Compare the default Python solve already required by
+the main case with the refined automatic solve. Keep a direct check of
+automatic fallback, the two GK21 budgets and the independent GK15 result.
+Use separate automatic pairs for the full-envelope and real-Raman cases,
+where Rust node evaluation differs. For radial overflow, assert rejection
+through the consuming integrator and the weighted binding and verify
+same-handle recovery, without enshrining the raw private discrepancy.
+
+#### Installed examples, tooling and documentation checks
+
+Identify the fixture families from literal `oracle_root` calls in the
+tests. Compare with the actual exporters and example inventory, including
+duplicates. Separate installation, runtime isolation and numerical
+evidence. On an ordinary example failure retain the output, execute the
+remaining examples and fail the full run with the original cause and a
+list of failing files. Reject optimized Python that would discard example
+assertions. Verify the launcher with independent files that fail before
+and after a passing example. Preserve isolation mechanisms and avoid any
+host firewall changes.
+
+Keep the 17 runnable examples focused on their advertised behavior.
+Verify public defaults and path selection, isolate material and nonlinear
+changes, and use reference inputs that distinguish a missing effect.
+Check the central field, axis and file contents before interpreting a
+plot, norm or timing. Run documentation examples as executable checks
+including module docstrings excluded by the default page selection.
+Use explicit documented names, stable numeric expectations and scoped
+setup. Keep all local checks independent from publishing.
+
+#### Example outputs and benchmark safeguards
+
+Treat the two Julia-backed Python demos as executable examples. Use
+deterministic pulses and verify actual complex fields, longitudinal
+samples and changes before saving. Check both archives in an isolated
+working directory. Keep these workloads separate from the small wrapper
+integrations. Run locally with the checkout and require native dispatch.
+
+For correctness checks embedded in timing scripts, validate the real
+workload, selected backend, interval, signal and finite results outside
+the timed region. Reject incomplete trials and stale stepper metadata.
+For the paired public solve, compare every pair and report the largest
+field error. For fixed-step timing check progress and the final field
+independently of the duration. Leave the timing definition and thresholds
+unchanged. The historical matrix, frozen baseline and optimization
+recommendations remain intact. Review fixture admission, reporting,
+release checks and standalone diagnostics separately from live unit
+tests. Use focused numerical calls, existing records and negative
+controls for those checks. Timing-only loops do not count as new
+regression tests.
+
+#### Auxiliary numerical admission and reference generation
+
+Keep the three Marcatili symbolic cases as the independent generator
+for `test_capillary.jl`. Use the standard library value of π and check
+the generated numbers at the Julia limits. Preserve the extra reduced
+orders as diagnostics.
+
+The historical performance reports describe a frozen checkout. Keep
+their files and historical exclusions. For new fixture checks require
+one accepted fixed step with elapsed distance, matching nonzero fields
+and equal terminal intervals. Respect existing single-step limits.
+Use 1e-6 as the upper bound on the solve tolerance, tightening below
+the measured feature-off difference for smaller signals. Distinguish
+selection of the full representation and vector coupling from genuinely
+different physics. Keep pressure, noise, mixture, plasma, taper and
+Raman controls. Report failures and unavailable baselines per workload
+and size. A runner exit without these measurements is insufficient.
+
+Consolidate the five raw field readers and norm calculations. Require
+finite complete complex samples, matching length, a nonzero oracle
+and scale-safe relative error. Check fixture identity, size, CPU,
+limits, effect, timing and retained sample identity before accepting or
+resuming a result. Reject malformed and duplicate evidence. Exercise
+rejected samples, a zero reference, extreme scales, missing diagnostics,
+timeouts, stale fields and successful reports with portable tooling tests.
+Keep discovery under the existing test tooling and include the new cases
+in the CI policy check. Do not replace any frozen result during local
+verification.
+
+#### Auxiliary worker and reporting checks
+
+The Apple diagnostic must count invocations independently of scan
+indices. Write a unique marker containing index, value and thread
+count for every callback and verify the multiset plus cleanup.
+Check the one, two and four thread cases separately, including the
+actual choice of serial or threaded scratch, every output and callback
+count. Exercise the portable parts locally. Keep platform attribution
+specific to the executing host.
+
+Validate the recorded inventory against the measured shape identities.
+Require a one-to-one mapping of timing cells to Julia and Rust, plus
+upstream when selected, and a complete set of successful numerical
+comparisons. Check finite positive durations, sample count and stability
+before admitting an aggregate. Keep failed and unconverged reports
+available as diagnostics. Preserve the existing reporting threshold.
+
+#### Current noise controls in the performance fixtures
+
+Record the frozen noise provenance separately. Current timing and
+correctness runs use identical, seeded input noise in both projects.
+Request `:input` explicitly for mode averages because the older upstream
+checkout assigns a different model to `true`. For radial grids add
+`generate_noise_field` to the launch spectrum once, in exactly the
+shape returned by setup. Preserve the clean initial spectrum in the
+feature-off run and require the effect to survive the solve. Keep the
+withdrawn nonlinear-source rejection in the dedicated Julia tests.
+Preserve the existing seed, grid dimensions and historical reports.
+
+#### Envelope resolution and current benchmark evidence
+
+Keep the observed coarse nitrogen envelope vibration check. The
+Julia convolution and resident damped oscillator use different time
+discretizations. Resolve the same physical window with eight times as
+many temporal samples for the response, preserving the input spectrum,
+field size, propagation step, gas and Kerr control. Require the
+discrepancy to decrease and to pass the general 1e-6 trajectory limit.
+Do not change the coarse workload or promote it into timing results.
+
+Reserve historical admission records for analysis. A fresh timing run
+must use a size-matched current gate, including the formula for its
+feature-dependent limit. Keep working results outside the frozen
+directory by default. Compare the reported field length to the approved
+workload, check native, Julia and reference process identity, require
+step progress, and distinguish accepted and rejected trials. Use a pure
+Julia baseline for the atmospheric and capillary fixtures, including
+rate construction. Keep the public calls identical in both projects.
+Validate all saved positions, shapes, signal and dispatch after timing.
+The public and upstream probes must preserve numerical disagreements
+as diagnostics. A one-sample check establishes no speed result.
+
+The first exact-centre resolution probe reached the EnvGrid crop
+boundary at a power of two. This can introduce a second block of coarse
+spectral bins. Require the original frequencies and spectrum on both
+sides of the FFT wrap, allow zero padding only, and account for the
+unscaled forward FFT with the number of samples. Compare the full
+norm too, so energy outside the matched bins cannot go unnoticed.
+Retain the original coarse case unchanged.
+
+#### Standalone performance validation
+
+Exercise all 11 declared smoke workloads without publishing timings.
+Preserve the [snapshot protocol](PYTHON_NATIVE_PLAN.md#post-repair-python-performance-snapshot--implementation-design)
+and the original records. Require positive accepted steps and the
+expected public and matched path on each iteration. Reset stale Julia
+stepper state. Verify scalar, gradient, modal and callback metadata
+against their respective execution rules, including actual modal
+projection and a nonzero callback count. Restore file handles on exit.
+Read back the central HDF5 arrays after the timed region in both workers.
+
+Treat corrupted hashes, shapes, dtypes, payload length, nonfinite
+values, a zero denominator and incomplete numerical evidence as
+invalid. Scale the relative norm before accumulation. Reuse numerical
+acceptance rules when rendering a report. Stable times alone cannot
+admit comparisons without the feature control, trajectory errors,
+complete axis and operator checks, same-input RHS evidence and
+callback equivalence where applicable. Require explicit non-smoke
+status and at least one comparison. Keep failed and excluded paths
+visible. Verify synthetic guard failures independently of the actual
+smoke operations.
+
+#### Criterion correctness probes
+
+Retain the six microbenchmarks and their sizes as diagnostics. In
+Criterion test mode, check a representative result for every size.
+For diffraction require a nontrivial transform and the inverse round
+trip. Check the polynomial and both derivatives, the constant-drive
+damped-oscillator response and an accepted exponential-decay step.
+Exercise the Dormand–Prince reuse path with a consistent starting
+state for each timed sample. Preserve both memory layouts and both
+convolution paths, comparing their results before timing. Reuse the
+same zero-padded physical input on every transform and use separate
+inverse output storage to prevent recursive unnormalized convolution.
+Keep reference calculations and preparation outside timing, make the
+measured work observable, and do not treat the checks as timing data.
+
+The QDHT bench creates the standalone Rust matrix. A trial universal
+round-trip bound of 1e-3 on the complex test signal is too small for
+the 63-point, two-term asymptotic Bessel construction. Compare each
+row at 1e-12 and retain the recovered signal check with measured
+limits of 1.2e-3 at 63 and 1e-3 at 255 and 1023. A separate SciPy
+calculation with converged zeros and functions distinguishes the
+matrix approximation from the transform. The production Julia route
+supplies its own matrix and keeps its existing numerical gate.
+
+#### Local checkpoints and upstream comparison outcomes
+
+Keep the frozen host, shape and timing records intact. Default new
+baseline and Apple diagnostic output to the same ignored working
+directory as the current correctness gates. A capture on a different
+or dirty revision must preserve its reasons and fail. Cover Julia and
+Rust runtime sources, package lockfiles, the upstream project inputs
+and build configuration. A missing working-tree query cannot certify
+a clean source tree.
+
+For the upstream probe, require each requested and eligible fixture
+to produce an equivalent raw terminal state. A timeout, missing tool,
+incorrect field or unavailable equivalent must leave a diagnostic
+record and a nonzero exit. On resume, recompute comparisons from the
+paired fields in the same project and size before reusing successful
+entries. Repeat missing or failed pairs. Refuse duplicate selection,
+duplicate checkpoint records and a changed project. Keep expected
+historical differences visible in the audit log.
+
+Exercise corrupt type tags as well as numerical boundaries. JSON true
+must not count as a thread, dimension, or schema version. Validate the
+shape inventory independently, keep the historical analysis readable,
+and run the strengthened checks against both fresh and archived data.
+
+#### Apple diagnostic evidence
+
+Keep the architecture check separate from the numerical contract.
+Retain the scan record so acceptance can require each index exactly
+once, one thread per worker and cleanup independently of the summary.
+For all three modal runs verify the thread count, actual threading state,
+65 points, exact result and finite positive duration. Compare per-thread
+and cross-build summaries with the underlying rows. Exercise real
+workers and both build modes in a temporary Linux copy to test the
+protocol without replacing the active release library. Only a native
+Apple Silicon run supplies platform evidence.
+
+#### Manual example runner
+
+Keep the optional full demonstrations separate from the ten shortened
+physics checks. The manual walker under `examples/low_level_interface`
+starts at the examples root and includes its own file. Exclude the
+runner by identity, order both trees deterministically and reject an
+empty selection. Run each complete script in a new Julia process with
+the active project and estimate planning. Stage its source and adjacent
+data under a temporary directory to isolate relative HDF5 paths and
+scan output based on `@__DIR__`. Preserve filenames and report every
+failure after the batch. Propagate interrupts. Keep the demos' own
+imports, plotting and simulation settings intact.
+
+Exercise discovery, parsing, success, late failure, recovery, original
+inputs and cleanup in the existing examples item. Include a real
+subprocess boundary in local validation. PyPlot and the optional
+example packages remain requirements of the demonstrations that use
+them. The scheduled physics checks stay headless.
+
+#### Direct PPT example and the two visual comparisons
+
+For the oxygen comparison specify zero polarisability difference as
+`Δα=0.0`, the intended zero Stark shift. Preserve the raw API default
+failure as a separate library issue. Verify the explicit constructor,
+positive rates, zero correction and analytic cycle-average factor.
+
+Turn the PPT demonstration's convergence and auxiliary-function plots
+into quantitative checks under the existing physics item. Integrate
+the defining expression with QuadGK after substituting s = x − y and
+v = s(2x − s). Integrating v^|m| exp(−v) avoids subtracting large,
+nearly equal squares or constructing an exponentially large intermediate.
+Include zero, both sides of x = 26 and the far end of the plot. Check
+both signs and the m = 0 Dawson branch. The sum tolerance limits the
+last increment. Verify reduction in actual error over all six settings
+against a separate tighter calculation at five sampled intensities.
+Retain the high-intensity endpoint where the relative tail at 1e-6
+is still about 0.0042.
+
+#### Recorded backend status and sample pairing
+
+A report may publish paired ratios only for complete verified workloads.
+Recheck per-sample backend identity and progress with the same rules
+as the live comparison. Verify equal sample counts, trajectory
+evidence and actual stepper selection. Reject an unexpected failed
+or unavailable backend even when all other paths are stable.
+
+Keep two documented exceptions explicit. The current Julia-native
+request is ineligible for `capillary-gradient`. Verify the measured
+Julia fallback and absence of timed Rust samples. The ten archived
+Phase B snapshots use one identifiable harness version. Preserve its
+SciPy modal metadata and two declared ADE exclusions only for that
+version, with the recorded exclusion list, applicable grid and failed
+field check. Current unexcluded comparisons require all paths. Re-render
+all ten archives with no changes to the stored evidence.
+
+#### Parallel build policy fixtures
+
+The release gate exposed `ETXTBSY` in the positive control for the
+disabled-compiler policy. A fresh script in a distinct directory can
+still be busy when another thread spawns a process while the script is
+open for writing. Unix can retain the inherited descriptor until exec.
+Keep the different data directories and the real subprocess checks.
+Serialize just the three build-policy tests that can spawn a process
+in this test binary. Hold the same lock from before script creation
+through the last invocation, including the missing-executable check.
+Require a new invocation marker for the fallback after strict mode.
+Do not retry failed launches, change the build policy or reduce
+parallelism elsewhere. Stress the original and corrected test binary
+with multiple harness threads and repeat the normal package gates.
+
+#### Measurement identities in comparison reports
+
+Both standalone workers set complete time to setup plus solve time.
+Require those three raw values to agree after serialization and check
+the four component durations as finite positive numbers before
+accepting a sample. Test true mixed with numeric times before NumPy
+can turn it into one second. Validate workload names against
+`cases.toml`. Treat an invalid time as a diagnostic, include any
+valid observations, and withhold speed comparisons. A deliberately
+unstable fixture must still satisfy the time sum so its variance is
+the reason for rejection. Keep both historical exception cases and
+verify that the 470 archived samples retain their previous outcomes.
+
+#### Rust fixture cleanup and final source checks
+
+Keep the production code and all numerical tolerances unchanged when
+checking the Rust targets. Use the launched worker's string directly
+and pass parity to the queue independently of the expected HDF5 status
+array. Construct the Gaussian from the actual QDHT grid and require the
+correct number of input samples before a zipped row check. Enumerate
+every analytic-signal sample for the pointwise comparison. Shorten only
+trailing zeros in quadrature literals with identical Float64 values.
+Verify both formatting targets and identify any remaining Clippy
+diagnostics in tests separately from existing library diagnostics.
+Since Rust tests live in hashed source files, regenerate the wheel
+and Julia reference manifests after corrections.
+
+#### Aggregating CPU timing files
+
+The frozen analysis contains a single row per measurement, size,
+thread count and fixture. A duplicate input or partially overlapping
+matrix can otherwise increase a workload's weight in the reported
+geometric mean. Check these four dimensions before accepting a
+row, independent of the input path. Exercise the real aggregation
+with distinct and overlapping files. A rejected analysis must leave
+the previous report intact.
+
+If a comparison names the last timed field as its source, require
+the reported error to match the retained batch error. Keep the
+separate fresh-step gate for repeated RHS microbenchmarks. Allow
+older reports lacking both source and batch fields. Preserve the
+frozen input files, original limits and all 748 qualified rows.
+
+#### Verifying installation test setup
+
+Continue to check the supported host triples and CPU prebuilt policy
+independently. Exercise the consumer as well. Load the real build
+script in a temporary package with no crate, so loading it cannot
+compile or fetch a library. Supply a local release directory via
+`base_url`. Use distinct known byte strings, independently computed
+checksums and a previously installed sentinel. Verify canonical
+precedence, the v1.0.0 legacy boundary, failure without replacement
+when the advertised checksum is wrong, and rejection in a checkout
+or linked worktree even when the binary would have been valid.
+Keep the tests offline, isolate the build settings and remove all
+temporary files. Retain direct policy tests on unsupported hosts.
+
+Correct the compiler advice for running these tests from source.
+The locked test graph includes Criterion 0.8.2 (Rust 1.86). Current
+source uses `is_multiple_of` and Rust 2024 let chains, which require
+at least 1.87 and 1.88 respectively. Recommend the current stable
+toolchain and distinguish the known language requirement from the
+toolchain actually tested. Change only the diagnostic text in
+`deps/build.jl`. Preserve installer behavior, dependency versions,
+build flags and the library in the checkout.
+
+#### Match CPU tests to the measured fixture dimensions
+
+Use the recorded `results/fixture-shapes.jsonl` as an independent
+reference for new correctness checkpoints and timed fields. Two reports
+can agree on an incorrect field length or on exchanged free-space
+axes. Check each input and output against its own fixture and size,
+including time samples and spectral lengths. Keep separate handling
+for the public benchmark and the old version 1 reports. Validate the
+reference rows against the real and envelope Fourier conventions and
+the transverse axes of each workload. Rebuild the shape inventory to
+a scratch file and compare all 147 keys and dimensions to the original.
+Never overwrite the frozen rows, executable fixtures or results.
+
+Correct the free-space Ny/Nx descriptions and general-order mode
+counts to describe what the constructors and measurements already
+use. Preserve the old nominal labels in the audit log. The nominal
+Nt entry describes a size class. Time windows and wavelength bounds
+determine the actual FFT length. Test a plausible wrong length, an
+axis swap with unchanged product, inconsistent time and spectral
+metadata and a damaged reused checkpoint. Give the unit controls
+real fixture dimensions, including the retained upstream pair. Apply
+the new checks to the retained successful evidence before accepting it.
+
+Use `describe_fixtures.jl` as the independent producer. Prevent an
+output path aliased to the frozen file from truncating it. Reject
+unknown sizes and repeated requests before opening the stream. A
+resume marker is only a progress hint. Add an optional `--observed`
+input to `validate_inventory.py` to check a complete fresh stream against
+the reference by identity, independent of row order. Test a physically
+consistent but different time grid so structural validation alone
+cannot pass as reproduction.
+
+#### Mixture example density diagnostic
+
+The low-level mixture splits 5 bar of argon into two independent
+2.5 bar contributions. Keep each contribution in the solver output.
+For the example's overview plot, give `Plotting.stats` one total
+number density per accepted step and the original transform metadata.
+Perform the reduction on a copy. Check the values against the partial
+pressure equation of state, verify the raw rows survive plotting and
+exercise unequal contributions to discriminate the axis and the sum.
+Run the full script including all figures with an offscreen backend.
+The general handling of species axes by the plotting extension is
+a separate product issue.
+
+#### Independent modal launch check
+
+For the scalar and general-order carrier fixtures in
+`test/performance_audit/diagnose_modal_cubature.py`, test whether
+differences at the first nonlinear evaluation are consistent with
+spatial projection. Both inputs excite only the first mode. At launch
+the instantaneous cubic response separates into one temporal vector
+and spatial coefficients. For an HE family of angular order n, the
+radial factor of mode j on the unit interval is
+`f_j(r) = J_(n-1)(u_j r) / abs(J_n(u_j))`, with `u_j` the jth positive
+zero of `J_(n-1)`. The required ratio to mode 1 is the integral of
+`r f_1^3 f_j` divided by the integral of `r f_1^4`. Common constants
+and the angular average cancel. Check this against the retained complex
+columns using independently converged quadrature. Compare both backends
+at all four budgets. Also inspect the temporal vector separately.
+The ratio check cannot determine an overall gain and does not change
+the existing step or solve limits.
+
+Record the normalized coefficients for two, four and eight modes in
+the diagnostic. Generate them independently with Bessel zeros, adaptive
+integration and two Gauss–Legendre orders, then verify every coefficient
+with Julia's QuadGK. This preserves a standard-library-only comparison
+of saved fields. Test a shared missing projection, a single-sided gain,
+the two mode families, the complex column order and a missing first
+mode. Keep the observed metric separate from the correctness gate.
+Use a local Clenshaw–Curtis replay with accurate and two-term Bessel
+values to distinguish spatial approximation from stopping policy.
+
+#### Tooling imports and offline dependency selection
+
+The system Python 3.12 installation provides `packaging` but no pip.
+Use its public interfaces when present. Keep compatibility with the
+pip-only build interpreters by falling back to their vendored copy
+only when the top-level package is missing. The real download command
+still requires pip. A broken installed package must fail visibly.
+
+Exercise `glibc228_release.dependencies` past the mocked download.
+Use small local wheel archives and independent published digests and
+lengths. Control the target interpreter and dependency markers even
+when the running Python version differs. Check top-level, optional
+and transitive dependencies, tags, `Requires-Python` and the ELF version
+limit. Negative cases must leave no verified provenance. Keep the
+interpreter-selection and download-command assertions.
+
+Several test modules prepend sibling tool directories to `sys.path`,
+sometimes indirectly through a CLI module. Limit those changes to
+import time. Verify fresh imports, mixed order and isolated script
+execution before counting results from the combined suite. Keep
+the production commands usable from the repository root.
+
+In the dependency test distinguish the normalized filename, installed
+metadata and selected requirement. Reject two candidate wheels for
+one distribution, conflicting or missing name/version headers and a
+mismatch between those headers and the candidate filename. Compare
+normalized distribution names and PEP 440 versions. The test fixtures
+use in-memory example archives and mocked transport and ELF inspection.
+They never contact a package index or run an installer.
+
+#### Rendered manual links
+
+Run the document build through rendering only, in a local destination.
+The raw Markdown link check cannot establish how Documenter resolves
+a heading. Follow local links and asset references from the generated
+HTML and check fragments against the actual destination IDs.
+`siteinfo.js` and the parent `versions.js` are generated on deployment.
+Account for those two script references separately on every page and
+leave all other targets subject to the check. Use relative source pages
+for cross-page destinations and named Documenter references for section
+links that must keep working across changes in generated capitalization.
+Keep the external network and deployment out of the test.
+
+#### Full radial example and figure rendering
+
+The optional headless run of `freespace/radial_hcf.jl` reaches the
+colormap only after a complete solve and five plots. Verify the
+PyPlot extension's actual keyword arguments and defaults. Correct the
+documentation and keep the requested 512 entries and ten control
+points. Check the sample used for zero time in each radial example
+against its actual grid. Match the displayed radius to the domain
+and order the log intensity limits from low to high.
+
+Exercise the full plotting path in a fresh process. A deferred error
+raised by the canvas must be reflected in the batch result. Keep PyPlot
+optional. When the extension is present, draw each remaining figure
+after the script finishes, without a GUI requirement for headless tests.
+Keep nonplotting examples and tests independent of PyPlot. Include a
+failing draw control, a working draw and a plain script. Use a real
+headless canvas to check the center-time panels, colormap and limits.
+Preserve the original propagation parameters and working-directory
+isolation. Repeat source-dependent validation after the docstring change.
+
+#### Reconciling the review register
+
+Keep detailed reasoning in the dated audit log and publish the runner
+identities as small, separate tab-delimited tables. A case is a Julia
+test item, Rust test binary entry or collected Python node including its
+parameter ID. Keep Julia sets and Python subtests attached to the parent.
+Use the same case key through discovery, multiple validation modes and
+the final comparison. Preserve repeated nested names by occurrence.
+Retain both directions of coverage transfer through a table of earlier
+and current identifiers. A split or consolidation can have several rows.
+
+Reconcile the tables against the pre-audit listings, current declarations,
+actual runner reports and all result files. Check for missing, duplicate
+and unrecognized identities. Attach a review reference to each case.
+Require evidence for every skipped branch in the hardware or threaded
+configuration it needs. Count the HDF5 worker as a discovered helper and
+verify its parent actually launches children. Show unsupported numerical
+comparisons, failed limits and manual examples separately. Never infer a
+speed result or a hosted platform result from a local diagnostic.
+Keep temporary logs and working copies outside the published tables.
+
+#### Queue worker participation and thread budgets
+
+The queue lifecycle tests need to prove that the requested processes
+participate. Counting completed points alone cannot distinguish a
+single fast worker from the requested topology. Run the two concurrent
+scans with different per-worker thread counts, including a nondefault
+count. Record the Julia, FFTW and package settings inside the callback.
+Keep the separate unsuccessful task and the attempt, completion,
+failure state, queue cleanup and worker teardown assertions.
+
+Before making the first callback on each process finish, record its PID
+in a directory private to the scan and wait for all requested processes
+to enter. Bound this wait and check participation in the parent because
+`runscan` catches exceptions. Keep the two manual workers and the two
+repeated four-worker runs. Exercise both branches of the local versus
+hosted selection. A single-worker substitution and an ignored thread
+setting must be caught. Use shorter waits only in isolated fault probes.
+Keep scheduling policy and all production code unchanged.
+
+For the default scan queue, check that the predicted cache path is
+live inside the workers. Otherwise a teardown assertion on the wrong
+path could pass without ever seeing the file. Share the path calculation,
+process count and cleanup checks across the manual and automatic
+fixtures. Verify removal of the queue and its pidlock after the
+workers return. Keep worker markers separate from output files.
+
+#### Radial example dependencies and axis units
+
+In a fresh process compare loading PyPlot before and after the native
+QDHT BLAS initialization. Use an independently invertible matrix with
+known entries in Julia and NumPy and require a real canvas draw.
+Also run with the QDHT BLAS binding disabled as a diagnostic. For the
+three radial demonstrations load their existing PyPlot dependency
+before setup. Leave the native BLAS policy and propagation unchanged.
+Preserve a separate product finding about dynamic library visibility.
+
+Check both mesh coordinates and labels against the physical arrays.
+The plots convert m to cm for distance, m to mm for radius and s to
+fs for time. Mark those units on the axes, including the three mirrored
+fields. Check the plotted values, the documented units and a full draw
+using both the local diagnostic data and the original propagation.
+
+#### CPU library absent in a developer checkout
+
+The recorded native gate always requires a fresh local library.
+Separately run the direct Julia tests in an isolated checkout with
+the release library omitted. A requested resident solve must still
+show the actual Julia stepper, shapes, progress and finite results
+when the library cannot be found. Preserve a strict dispatch check
+when it is present. Restore the inherited observation and warning
+state on exit. Keep the native-only part of the distributed queue
+check visible as a skip when necessary. Still execute the worker,
+thread, failure, point and cleanup assertions.
+
+Check the isolated path before and after testing. Exercise normal
+CPU validation with the library and confirm the preflight rejects
+the same absent path when strict validation is requested. A fallback
+run never substitutes for a required native or device test.
+
+#### Rectangular modal example
+
+Complete the 18-mode example without changing its propagation or
+removing any plot. Preserve both sets of two-dimensional plots for
+every mode and the sum. For one-dimensional time and spectral plots,
+group the three transverse orders with a common first index.
+Labels must distinguish every mode at each distance. Use two
+interior positions relative to the actual 15 mm simulation. The
+previous absolute values all selected the last saved plane. Use the
+same positions for the band-limited and summed comparisons.
+
+Verify the former indexing error separately for time and spectrum.
+Exercise the plotting code with distinct amplitudes per mode and
+plane. Check labels, modal coverage, summed power and plotted data,
+then draw all figures after the full run. Keep the extension's
+general limit on the number of simultaneous line styles as a separate
+product issue.
+
+#### Step-index comparison planes
+
+The two-metre envelope example requests spectra at 0, 2.5 and 5 m.
+The last two select the same output. Compare the entrance, midpoint
+and exit using the simulated length. Update the matching optional
+time plot and the three inactive examples of the same out-of-range
+call. Require unchanged propagation statements. Verify the three
+curves against the saved field at their own planes and prove the
+old plot repeated its endpoint. Check the remaining examples' distance
+arguments before recording the comparison as fixed.
+
+#### Distinguishing native rejection from a return value
+
+A constructor that returns a `NativeIneligible` object has not raised
+the exception the caller needs to select a fallback. Require the
+expected exception to cross the call boundary. Preserve the check of its
+message and rethrow a different exception. Check ordinary success,
+a returned exception object, a thrown object with the right and wrong
+messages, and an unrelated exception. Keep existing guard cases and
+their real constructor calls. Check the shared dispatch observer with
+stale, missing and mismatched observations, inherited overrides and an
+interrupted solve. It must restore both diagnostic references and
+the environment on every exit.
+
+#### Named imports in Julia test items
+
+Check named imports per parsed item, following included helper files
+before deciding that a name is unused. Preserve both sources of
+`hcubature` for capillary and rectangular mode normalization.
+Discard obsolete names from the first interface item, ionisation,
+the Rust stepper checks and the two eligibility tests where the
+exception type moved into the shared helper. Check that the imports
+are the only edited expressions in these items. Validate their
+execution with the normal native gate.
+
+#### Distinguishing report status from a short test inventory
+
+When checking rejection of a pytest result, keep valid suite counts
+and distinct case names. Change one case outcome or one suite summary
+attribute at a time. A skipped case must fail even if the producer
+omitted the suite skip count. A nonzero suite count must fail even
+when every child looks successful. Check the individual diagnostics
+for incomplete, unnamed and repeated cases separately.
+
+For release verification, start with the full passing synthetic report
+and leave the recorded count intact when testing raw failures, errors,
+skips and collection errors. A short all-pass report with a matching
+summary still has to exercise the minimum inventory rule. Use temporary
+faults that ignore just one of these outcomes to check that the unit
+and release cases fail for the right reason. Preserve the actual parser,
+historical minimums and release inputs.
+
+Check that every rejected release fixture identifies its failure
+even when the exact wording depends on the Python exception or
+platform. Require a nonblank global or per-interpreter message.
+Keep the more specific checks for known rejection reasons.
+
+#### Zero dispersion in a guide ending in vacuum
+
+Keep propagation, the plotted quantities and the pressure gradient
+of the VUV example unchanged. Use the single-mode and multimode
+statistics with the previous wavelength as the seed. Compare with
+a bounded search and with the sign of the second derivative on both
+sides of a reported zero. Include a constant-pressure control and
+a case after a missing value. Separate a failure to find a zero
+from a nonphysical wavelength and from a process crash. Compare
+the beam width independently on the saved fields, distinguishing
+the accepted-step statistics from the interpolation grid.
+
+Retain evidence of a numerical defect as a separate product finding.
+A root near a resonance may be one of several. A regression test
+for a future fix needs a rule for selecting between them. A successful
+headless draw cannot establish that every auxiliary statistic has a
+physical value. Use a stable project, precompile cache and native
+library during each full demonstration.
+
+#### Coverage after consolidation
+
+Use case transitions, actual assertions and failure controls to decide
+whether a requirement survives. Cross-check that review by running
+the previous and current cases against the same implementation.
+For Julia, compare executable lines in the local Linux coverage
+reports. For Python, use the installed package and record executed
+lines and conditional branches. Confirm that the original identities
+and the new identities really ran. Use a private home, temporary
+directories and cache for older fixtures that write to fixed paths.
+Separate fixture, scheduler and library changes from changes in
+production behavior. Investigate lost lines or branches individually.
+A line hit alone cannot show that a result was correct.
+
+Reverse Python case order in a separate process with fresh temporary
+state. Check both the collection list and the actual invocation order. Inspect environment, import paths, working directory and NumPy
+settings after fixture teardown. Check the reference files before
+and after the run.
+
+#### Isolating revision metadata in tooling tests
+
+The wheel manifest refusal and the real non-Apple failure process
+must reach the intended guard even when the test sources come from
+an archive. Supply a fixed revision only inside these two fixtures.
+Keep the normal release commands dependent on actual provenance.
+For an unfinished build and an unrecognized format, require the
+completed-manifest error before oracle validation or any environment
+creation. Verify that the output directory still contains just the
+input manifest.
+
+Keep the non-Apple diagnostic a real child process. Run the script
+as the main module with its own command line, startup isolation and
+only the revision command stubbed. Require the real host rejection,
+retained failure report, revision, source digest and lack of runner
+artifacts. Recheck the unmodified command in a Git checkout and
+verify the fixture behavior in isolated copies without Git metadata.
+
+#### Callable transverse fields
+
+The shared normalization check uses the unscaled vector field to
+integrate the second and fourth powers. Keep that independent
+reference. The former checks also constructed fields at a specified
+longitudinal position and then supplied the transverse coordinates.
+Exercise those public calls directly on the same geometries.
+Compare the callable raw vector to direct evaluation at an
+asymmetric off-axis point. Compare the normalized vector and its
+magnitude to the raw vector scaled using the independently integrated
+second moment. Include the tapers so that dropping the longitudinal
+coordinate changes the answer. Do not recompute the normalization
+from a normalized field.
+
+#### Independent build rejection cases
+
+Exercise an unfinished build and an unknown manifest version in
+separate output directories. A regression that writes before the
+status check must produce an assertion for each invalid manifest.
+An artifact left by one failure must never cause a filesystem error
+in the next case.
+
+#### Transported test counts
+
+The original source-wheel XML with one passing case also disagreed
+with the recorded summary. The first repair kept the count in sync
+to prove enforcement of the minimum. A comparison of executed
+branches in `inspect_cell` exposed the missing independent check
+of agreement. Cover checkout and source wheels separately. An
+otherwise valid minimum-sized report must be rejected if its
+summary claims one extra pass. A report one below the minimum with
+a matching summary must also fail. Keep the complete passing
+reports at the threshold and the one-outcome parser checks. Remove
+each guard independently in a local control and require the
+corresponding assertions to fail.
+
+#### Vincetti interface fixture
+
+For a bare prebuilt mode the high-level interface passes the supplied
+mode through unchanged. The gas and pressure arguments also configure
+the nonlinear response. Supply the same argon fill to the Vincetti
+constructor and to the propagation. Retain the original 15 μm core
+radius, six tubes, 700 nm walls, loss setting and pump. A 10 μm tube
+radius gives a 5 μm gap. Equal 15 μm radii gave a nominal contact and
+a negative gap at floating point precision.
+
+Check the spacing on the constructed mode and distinguish the filled
+mode from the same waveguide in vacuum at the pump. The scalar gas
+index sets the scale of the index change. The HE11 waveguide correction
+increases the change by less than one part per thousand for these
+dimensions. Probe for a stable observable of the actual mode used
+during propagation. Keep the existing dispatch, vector rejection, shape,
+finite-field and field evolution checks. Repeat with the library present
+and absent. Use temporary controls for the original gap, an omitted
+fill and substitution of the default mode. Do not suppress the
+constructor warning or alter production geometry handling.
+
+#### Damped Raman oscillator samples
+
+The normalized single oscillator has a unit time integral. That
+integral cannot distinguish equal-area responses at two frequencies
+or damping rates. Keep the integral and quadrature error checks.
+Evaluate the scalar callable directly at the negative and positive
+quarter-period and at the negative extremum in the eleventh cycle.
+Causality requires an exact zero before onset. For unit area the
+undamped amplitude is Ω + 1/(Ωτ²). The two signed samples must agree
+with that amplitude times the exponential envelope, using the known
+phase instead of recomputing the sine. A wrong period and a wrong
+coherence time should each break the shape check even after
+renormalization. Retain the separate molecular and FFT gain cases.
+
+The original and revised line reports both showed executions of
+the scalar response body. Julia can omit the method declaration
+from the coverage file. Use the actual checks and independent
+controls to establish coverage.
+
+#### Checking prebuilt modes during propagation
+
+Use the accepted-step energies to detect replacement of the two
+lossless modes with the default lossy HE11 guide. Keep the requested
+pulse, grid and windows. Require the Vincetti history within 1e-6 of
+the launched energy. Require Zeisberger to retain the pulse within
+one percent throughout the solve, allowing for the wider spread
+observed in this finite window. These are guards on routing and
+energy retention. Use the separate dispersion and matched-field
+tests for precision. The no-mode control lost more than half of
+the pulse. A lossless vacuum core still conserved energy, so also
+require the real refractive index shift. A zero-dispersion root
+can be absent for both the correct mode and its replacement.
+
+#### Explicit tube overlap warning
+
+Move the incidental negative-gap execution from the interface
+propagation to the existing Vincetti constructor test. A six-tube
+ring has a gap equal to core radius minus tube radius. Use the
+3 μm core with a 1.5 μm external tube radius for the existing
+argon loss check. The valid constructor must emit no warning.
+Changing the tube radius to 4 μm gives a 1 μm overlap. Match the
+negative-gap warning there and never propagate that geometry.
+Keep the eight-tube positive-spacing identity. These two logging
+expectations should reject both a silent invalid constructor and
+an unconditional warning, independently of the sign of roundoff
+at exact contact.
+
+#### Stable worker results across TestItemRunner versions
+
+A package with tests in two roots gave eight passes on both
+TestItemRunner 1.1.5 and 1.3.2. The latter changed the output label
+from `Package` to the project name, and grouped multiple files in
+a directory. This made the ordinary scheduler reject success while
+the optional audit report counted directory names as files. The
+1.1.5 parser also fails to precompile on Julia 1.14.0-rc2. Release
+1.3.2 loads there and satisfies the project's existing bounds.
+
+Use one enclosing Julia testset named `Package` in the bucket runner
+for both reporting modes. Keep the scheduler's strict outer-summary
+validation. Ensure a failed test or an unmatched selection still exits
+unsuccessfully. Leave serial reporting to TestItemRunner.
+
+For the optional TOML report retain the relative paths and names
+selected by the filter. Traverse through intermediate directory sets,
+including collapsed directories and either path separator, until the
+complete file name matches a selected source. Preserve all subsequent
+item and child descriptions verbatim, including slashes and repeated
+labels. Only omit directory containers with no direct results. Check
+that each selected file and item pair occurs exactly once before
+creating a report. Count each surviving set's own assertions once.
+
+Cover both tree shapes and rejected inventories in the scheduler
+manifest item. Exercise the real bucket on a tiny package with two
+roots and multiple items, with and without the optional report. Check
+the same expected identities and counts against both installed
+runners. Validate the current runner in separate environments using
+the project's existing compatibility bounds and the local CPU library.
+Retain the earlier resolution to exercise the supported older layout.
+
+Use recorded Julia pass, skip and broken results in the two synthetic
+trees. Compare paths, order and direct counts including repeated child
+labels. Also reject an unknown directory and a directory holding a
+direct result. These checks guard against silently dropping a result
+during normalization. Independently probe selection failures, failed
+assertions and explicit skips in the actual worker process.
+
+#### Discover Julia tests only inside the maintained roots
+
+Two independent failures occurred before a test could run. The older
+runner parsed a separate checkout of another package's tests inside
+the ignored evidence directory. In a second run a concurrent example
+test created and removed a temporary Julia file between enumeration
+and reading. Both failures preceded the name and tag filter. Applying
+that filter later cannot protect discovery from either failure.
+
+Use `TestItemRunner.run_tests` on each directory in `test/test_roots.txt`
+for serial and bucket execution. This is already the discovery API in
+the independent manifest check. Run under one outer Julia testset for
+a single exit status and summary. Preserve per-item source locations,
+working directories and environment, exact selections and the serial
+empty-group error. The runner supplies `Test`. Each test or shared helper
+must import its own package bindings because the two test directories
+have no package manifest of their own. Check all 139 existing items
+under serial, bucket and library-absent configurations. No shared test
+setup spans the two roots.
+
+Keep the inventory design above. Use the known root order to prepend
+the repository-relative path to each file, even for a bucket that
+selects items from only one of the two roots. Verify both root sets
+are accounted for and check any intermediate directory before
+omitting it from the inventory. A malformed declaration outside both
+directories must be harmless. The same malformed input inside a root
+must still fail discovery. A same-named item elsewhere must never
+satisfy a requested item. Check both runners and both reporting modes
+with a package containing these controls. Leave dependencies unchanged.
+
+For the root-count control, supply one additional root name with no
+selected items. A truncated zip then sees every expected item and would
+otherwise succeed. A shorter root list would also leave pending items
+and could mask a missing root-count check. Exercise the inventory checks
+with isolated faulty copies of the reporting helper.
+
+#### Separate worker exit status and assertion summaries
+
+A worker selected a real test, printed a passing summary and then
+reported an unmatched selection with exit code 1. Existing timing
+fixtures combined an empty summary and a failed process. A check
+that ignored the exit code could still pass those fixtures.
+
+Exercise the scheduler's UTF-8 failure output through a single-worker
+run. Cover a passing summary with a nonzero exit and a failed summary
+with exit zero. Require a failed group in both cases, the correct
+counts and the complete diagnostic between the log delimiters. Keep
+the direct code-page test. For the timing refresh give the failing
+process a valid summary and the successful process an empty one.
+Require the expected diagnostic and the unchanged prior manifest.
+Capture successful mock output in the preflight test and check the
+assigned items, worker count and CI setting. Check that the updated
+tests reject either missing signal independently.
+
+Give each timing subtest its own temporary directory and initial
+manifest. Removing the process-status check allowed the first subtest
+to overwrite the shared file and falsely implicated the second
+subtest. Require each isolated fault to fail only its corresponding
+status or summary check.
+
+The failure-only timing tests accepted an updater that rejected
+every measurement. Add a successful end-to-end timing refresh with
+two item keys from the same file in reverse alphabetical order.
+Use one worker, a private clock advanced by exactly representable
+durations, temporary logs and a temporary manifest. Check the raw
+durations, retained UTF-8 header, removal of stale entries, sorted
+one-decimal serialization and reloaded timings. Real timing files
+and historical measurements stay untouched.
+
+#### Release job fixture and reproducible omissions
+
+The CI refusal test built the successful job list by calling the same
+`required_jobs()` it then passed to the verifier. Losing a job from
+the policy could also erase every example for it. Iterating the returned
+set changed the order of 140 subtests across fresh processes. The 35
+job omissions had no individual subtest boundaries, so one missed
+rejection would prevent review of the remaining jobs.
+
+Use a sorted, literal snapshot of the required successful job names
+in `test/test_release.py`. Expand the checked-in
+[workflow](../../../.github/workflows/run_tests.yml) independently in
+the audit environment. Check the five single jobs, fourteen Julia
+matrix entries and sixteen standalone wheel entries. The benchmark
+publication on pushes to main is optional for release acceptance.
+Keep parsing and YAML dependencies out of the portable test module.
+Check the full snapshot against the policy before testing refusals.
+
+Keep each of the existing four outcomes per job. Label each missing
+job separately and require its name in the rejection. Check one
+duplicate success in a complete report, with the optional publication
+present as a control. Exercise removed and renamed policy entries,
+accepted missing jobs, accepted duplicates and an incorrect diagnostic
+in isolated copies. Verify the same identities in multiple fresh
+interpreters with different hash seeds.
+
+#### Independent propagation setups for equal-density mixtures
+
+The workflow-like I/O logs report two definitions of `aeff(Any)` in
+[`test_mixtures.jl`](../../../test/test_mixtures.jl). The two solves
+finish in order, so equality at the end does not prove isolation.
+The named methods share a scope and both close over a reassigned mode.
+
+Build each solve in one local function. Construct a fresh input,
+mode, linear operator, area closure, transform, statistics collector and
+memory output per invocation. Pass species, pressures, number density
+callbacks and Kerr responses explicitly. Keep one real grid, all
+refractivity inputs and the pressure obtained by inverting the density
+at half the original number density. Verify a scalar history for one
+gas and two equal species rows for the split gas at all accepted
+steps. Compare every in-band save independently against the original
+relative bound of 1e-8. This implies the combined norm bound and
+prevents dilution of a bad interior save. Keep nonzero launch and
+evolution checks. Set the single-gas Kerr coefficient to zero at the
+same pressure to verify that the reference actually detects a missing
+nonlinear response.
+
+Use isolated controls to delete the response, corrupt one interior
+save and misreport density. Verify the original warning on the prior
+snapshot and a quiet method table under workflow flags with both
+runner versions. Check the final fixture with and without the native
+library, compare original and revised coverage, then repeat serial
+and parallel validation. Keep the earlier snapshots and record
+changes in direct assertion counts.
+
+#### Classify warnings from the final Julia runs
+
+Compare diagnostics from the serial, grouped and local workflow
+runs with the inputs and the configuration of the worker that
+produced them. Distinguish the intentional scan failures, forced
+overwrites, compatibility calls and optional device probes from
+warnings on ordinary public inputs. Do not filter the test runners.
+
+For the tabulated mirror, compare the documented public argument
+order with a transfer function built from the same arrays. Check
+the input copy, a nontrivial effect, the expected GDD phase curvature
+and the actual caller of any warning. Exercise both supported runner
+environments. Track an internal call to a deprecated method separately
+from a test that deliberately exercises an older public name.
+
+#### Check execution when a Julia test file has no LCOV entries
+
+Join the worker selections, exit codes, summaries and item reports by
+group, relative source path and test name. For an item that is absent
+from LCOV, verify its own results or the alternate configuration that
+ran a conditional branch. Distinguish the file containing a test item
+from the implementation and shared helpers it executes.
+
+Use the scan argument ownership case to check this on both runner
+versions. Run the actual worker with and without optional reports and
+nonempty process arguments. Check restoration at exit. In separate
+disposable copies, return the process argument vector itself from
+`_scan_default_args` in place of the defensive copy. Verify that the
+ownership check fails, the process exits unsuccessfully and no success
+report survives. Keep the test, production files and release artifacts
+in the checkout unchanged.
+
+#### Isolate repeated workflow runs from diagnostic precompilation
+
+A Julia 1.12.6 physics worker received SIGSEGV while another local
+diagnostic was precompiling the package in the same writable depot.
+Keep the failed logs and the host core. Compare the stack and time
+of the signal with the cache and library records. Record what was
+observed without inferring a numerical discrepancy from a process
+failure.
+
+Repeat the entire Linux workflow selection in a fresh copy of all
+398 inputs. Use a private first depot, unchanged dependency caches
+and no outside precompilation in the first depot for the life of the
+run. Preserve per-group preflight logs and check the loaded package,
+release library and compiled package images before and after each
+group. Run the failing assignment independently with the original
+flags and a second private depot. Compare the successful executions
+to the previous selection and the separate CPU gate. An interrupted
+group contributes no successful count. Keep the runner's failure
+status and the original tolerances.
+
+#### Distinguish a handled index error from the signal
+
+Use a private process to observe calls of `Base.to_index` on
+`nothing` in the one- and two-mode fixture from `test_modes.jl`.
+Delegate to the original method and inspect the successful field
+and width statistics. This observation cannot supply frames missing
+from the core.
+
+Check compiled package reuse in a third isolated checkout, with
+processes started one at a time. Compare two identical loads with
+the diagnostic's argument hook, load path and depot search order.
+Record the selected package, cache identity and invalidation reason.
+Do not overwrite any object mapped by a running test. Use the result
+to improve the instructions for concurrent local validation.
+
+#### Recheck ownership with independent package caches
+
+Use four new copies and separate first depots for the two scan
+fixtures on each runtime. Start one process at a time for each
+copy. Check the source tree, initial depot, loaded package and
+argument restoration on both outcomes. Compare all eight results
+with the earlier controls. Keep the earlier signal and incomplete
+physics group in the log even if the ownership results agree.
+
+#### Compare incremental worker coverage on the second runtime
+
+Use the complete Julia 1.13.6 worker assignments before and after
+changing the runner, restricting discovery to the maintained test
+roots and separating the mixture fixtures. Hold the implementation
+and native library fixed. Compare positive LCOV records within that
+runtime both by group and across the eight-group union. Inspect any
+lost records and separate movement between groups from missing
+coverage. Use the 1.12.6 original-suite comparison for the audit
+baseline. Do not infer a regression from raw hit counts between
+different Julia versions.
+
+#### Compare numerical observations across execution modes
+
+The Julia CPU gate assigns four Julia, BLAS and OpenMP threads per
+native worker. The independent serial run uses one. Both passed
+the same checks, but some printed numerical values differ. Compare
+the same `rust` group in isolated Julia processes at those settings.
+Hold the source hashes, release library, dependency search, group
+selection and FFTW planning mode fixed. Record the FFTW thread
+count selected by the package.
+
+Preserve every per-case acceptance threshold. Compare the multiset
+of labelled records, including each pair of field errors and each
+effect and separation pair. Preserve multiplicity. Within a metric,
+compare sorted values as an additional diagnostic. Sorted values are
+not case identities. Do not assign an individual change to FFTW,
+BLAS or a particular test from this comparison alone.
+
+#### Keep failure status across sibling workers
+
+The interrupted physics group printed the count from the successful
+worker even though the scheduler returned failure. Verify that
+`run_groups` retains a failure when another bucket in the same group
+passes. Verify the status of an independent successful group in
+the same pool. Keep log emission, explicit assertion failure and
+failed process with a passing summary as separate requirements.
+
+First replace the accumulated status in memory with the last bucket's
+status. Check the existing scheduler tests. Also test a status shared
+across groups. If current cases allow these errors, extend the failed
+worker fixture to include a successful sibling, a separate group and
+the no-summary outcome seen on a process signal. Use temporary logs
+and deterministic assignments. Do not require actual signals or depend
+on thread completion order. Compare before and after against the
+faults and the original runner. Recheck tooling, the XML and subtest
+inventory and the command that runs these cases alongside the wrapper.
+Keep the existing process and summary policy.
+
+#### Verify the actual default group batches
+
+The worker-budget test summed three configured limits per group.
+With two empty test roots it passed without scheduling any work.
+Exercise `run_full_gate.main` with its real group reader, discovery,
+timings and bin packing. Intercept only the worker launch. Check that
+each maintained group runs once, every scheduled bucket has work,
+and every discovered item is assigned with its multiplicity.
+Keep the configured per-group limits and enforce the reference
+budget on the actual simultaneous workers. Preserve evidence that
+the default configuration uses batching. Check failure sensitivity
+by ignoring limits, dropping or duplicating a bucket or group and
+using empty roots. Keep the scheduler policy and timings unchanged.
+
+#### Repeat the single-thread control
+
+The four-thread native run reproduced the CPU gate's printed values.
+Two single-thread executions with different group selections passed
+but differed in small numerical diagnostics. Repeat the isolated
+native command with the same project, first depot, thread settings
+and loaded package files. Check exact repeatability separately from
+the per-case numerical limits. Keep the evidence for all earlier
+settings and do not tune a tolerance from a printed diagnostic.
+
+#### Check repeated bodies and parameter values
+
+Compare the registered tests a second way. Ignore their names and
+source locations and compare their parsed bodies. For pytest,
+collect the actual parameter sets in each installed environment.
+Compare values and types within each method, preserving array shapes,
+dictionary order, signed zeros and callable implementations. Review
+any matches against the inputs, fixtures, backend and requirements.
+For unittest subtests, check occurrences within the same method.
+Identical code can exercise different behavior through its arguments
+or setup. Keep independent controls when the failure they detect
+would be lost. Cross-check the selections against the register.
+Use these checks to supplement the individual decisions.
+
+## 67. Numerical corrections after the test audit
+
+### Spatial operators at the requested position
+
+Use one CPU dispatcher for all position-dependent updates. The active
+geometry owns the last position, operator version and any normalization
+or density used in its RHS. At each stage, reframe, acceptance, retry,
+interpolation and operator inspection, refresh that geometry at the
+later argument of the propagator. Constant operators do no work.
+Retain the [endpoint exponential](MATH.md#2-interaction-picture-dormand-prince-54)
+and its cache. Reading an interpolant may move the cache but must leave
+the accepted field, seven stages and pending FSAL transfer intact.
+The density and β₁ diagnostic requires mode-averaged gradient data and
+must return its documented error for other handles.
+
+Exercise both dense orders, repeated and nonmonotone interior queries,
+neighbors of both endpoints, the next step and direct operator reads.
+Keep the analytic zero-response taper, nonlinear tapers and graded
+free-space control. Compare both accepted states and the requested
+distance against Julia. Use the [original one-step probe](../TEST_AUDIT_LOG.md#2026-12-27--variable-spatial-dense-output)
+to distinguish the stale operator from the β₁ error.
+
+### Reduced capillary attenuation
+
+Write `g = c/(ωa)` and `u = unm`. In the reduced model the quantity
+**subtracted** from the core index is `u²g²(1/2 - i vn g)` with loss
+and `u²g²/2` without it. The scalar Julia and standalone Python index
+already add the positive imaginary term. Correct the Julia waveguide
+term supplied to both batch paths and to the pressure gradient. The
+resident taper builds its own term. Use the reduced expression and
+its product derivative there too, retaining the full-model square.
+The taper ABI carries a single model and loss switch. Use Julia for a
+collection that would require different switches across modes.
+
+Compare signed loss across the active band and linear attenuation
+against the constant operator. Cover both batch implementations, fixed
+and variable radii, gradients, full and lossless controls. A comparison
+between two consumers of the same waveguide term cannot establish its
+sign.
+
+### Higher radial modes
+
+Replace the short J₀ and J₁ expansions with the portable Rust
+`libm` functions, using one implementation across the former boundary
+at 8. Use CUDA's double-precision J₀ and J₁ in the device evaluator.
+Keep Miller recurrence for larger orders, Julia's supplied QDHT matrix
+and the existing root search. Verify absolute error at roots, even
+and odd parity, signed zeros, the transition, and higher oscillations.
+Compare the normalized projected columns against the independent
+[overlap calculation](../TEST_AUDIT_LOG.md#2026-12-30--modal-launch-projection)
+as well as checking the full field. Exercise CPU and CUDA independently.
+
+### Spectral boundaries
+
+For the real Raman intensity without third harmonics, retain DC and
+even Nyquist, double the strictly positive bins through `(n-1)÷2`,
+then clear all negative frequencies. Test the half squared modulus
+on the original even and odd signals, including the highest positive
+odd bin, and repeat with reused scratch. Check each calling geometry
+and compare CUDA and Python with the same analytic controls.
+
+Use integer offsets around `n÷2` for the centered angular-frequency
+axis, including exactly one DC bin. In the Wigner transform, match
+the padded transform length to the field, use inverse shifts to recover
+FFT order, center the delay and crop the actual unpadded samples. Check
+odd and even sampling, peak location and the time marginal. Preserve
+the unshifted FFTW convention in simulation grids.
+
+### Zero-dispersion tracking
+
+Seed each mode independently from a bounded search. Continue the
+previous branch by a local solve from the last valid wavelength.
+Accept only finite positive roots inside the requested closed interval
+with a local sign change. If continuation fails, look for a crossing
+near the last root before retrying the interval search. Keep the last
+valid seed on a miss, returning NaN only for that sample. A tracker
+with no initial root must also be able to acquire one later. In a
+multi-root spectrum favor continuity over changing to a different
+crossing solely because a broad bracket finds it first. Compare the
+single-mode and collection statistics, a known two-root spectrum,
+the near-vacuum helium profile, a constant fill and a genuine miss.
+The statistic must not alter propagation or accepted-step boundaries.
+
+The sign probes themselves may reach outside a mode's fitted band.
+Retry a domain-limited or nonfinite probe one decade closer to the
+candidate, still outside the seeded solver's tolerance. If the sign
+cannot be verified, treat it as a miss and preserve the last seed.
+Propagate unrelated errors from custom mode code. Check a known
+crossing close to a moving fit boundary, its loss and recovery.
+
+#### Curvature in a graded capillary
+
+Near vacuum the vacuum part of β dominates the second difference.
+A wide adaptive stencil can span several extrema of the tabulated
+cladding dispersion. A sign change of that approximation alone is
+insufficient. For a fixed bore with a graded gas core evaluate β₂
+from the residual β − ω/c. Write χ = γρ and W for the waveguide
+term. In the full model evaluate the excess index as
+`real((χ − W)/(sqrt(1 + χ − W) + 1))`, preserving the index floor.
+The reduced model uses `real(χ/2 − W)`. Use a five-point second
+difference with step 10⁻⁴ω, resolving nearby spline features without
+subtracting the vacuum term numerically. Leave β, β₁, higher orders
+and other mode implementations unchanged. Check convergence on
+halving the spacing using the original full β at high precision.
+
+On a large displacement or failed continuation, check for nearer
+crossings on both sides of the last valid wavelength. Search successive
+intervals of 0.1% of that wavelength up to a 10% displacement or the
+distance to the seeded candidate, whichever is smaller. Prefer the
+closest verified crossing in the first occupied interval, then the
+seeded candidate and finally the full bracket. This defines a local
+branch at the search resolution. It does not enumerate every zero.
+A scalar and a collection must select the same branch. Compare the
+last accepted samples of the VUV simulation and a uniform sweep with
+a separate fixed-pressure control. Recheck the field with a matched
+launch, integration settings and binary while changing only statistics.
+Match the initial Julia FFTW cache as well. With adaptive integration
+the last step inside the guide can land at different pressures.
+At two such positions check that the collection tracker can lose the
+fourth crossing and then the third while retaining both lower modes.
+Probe the curvature independently on the remaining branches and check
+that all modes recover when returning to the entrance.
+
+### Preserve the spline interval after missing dispersion
+
+The original tracker could reuse NaN as the next initial wavelength.
+The resulting nonfinite query could alter the cladding used in
+propagation after statistics returned. Keep invalid seeds out of the
+root search. Independently make the [interval cache](#21-spline-finder-initialization-repair-discovered-by-the-python-mode-oracle)
+safe after a failed material probe. A NaN query on a nonuniform
+spline should produce NaN without changing the next valid query.
+Select the last interval for the missing argument, consistent with
+its previous warm lookup and the sorted position of NaN, without
+updating either cached coordinate. For a different argument type
+use an uncached binary search. Rounding an extended-precision
+point just below a knot to the knot itself would otherwise associate
+the next Float64 query with the wrong interval.
+
+Verify the search against clamped binary search for fresh and warm
+queries. Check the cladding against a fresh silica fit, and compare
+the four-mode linear operator before and after replaying the old
+failed wavelength search. Compare full trajectories with statistics
+enabled and disabled on identical inputs. Preserve the comparison
+with the historical field even where the original propagation used
+the wrong interval.
+
+## 68. Data integrity and startup after the audit
+
+### HDF5 writes and restarts
+
+Resolve paths relative to the selected group, including `meta`.
+An existing group can receive additional children. A leaf can never
+replace a group, even with force. Preflight each dictionary before
+writing so a duplicate cannot leave a partially applied request.
+`HDF5Output` warns and leaves the call unapplied on a duplicate.
+This keeps a resumed solve's original metadata and allows the verified
+cache and solution append paths to continue. `Utils.save_dict_h5`
+preserves its duplicate error. Explicit force replaces only the named
+leaves, permitting changes of type and shape. Write a temporary dataset
+before unlinking the original. Keep explicit whole-file replacement
+with `rmold=true` distinct. Verify byte-for-byte refusal, sibling
+preservation, nested groups, metadata and a successful restart.
+
+### Queue completion
+
+The Rust handle has no proof of completion once a file disappears.
+Reject missing files, including a retired queue, with the I/O status
+`-2`. Return `-1` for null handles or out-of-range indices before I/O.
+Keep an existing queue readable and unchanged on rejection. Julia's
+`QueueExec` uses its own pidlock protocol. After observing completion
+under the lock it may remove the queue. A missing file on a subsequent
+claim is normal retirement. A worker that still owns a claim must
+report loss of the file when trying to record its result.
+
+### Device rates and solver callbacks
+
+In the shared CUDA PPT kernel, handle nonfinite fields exactly like
+above-limit fields. Clamp to the last knot by default and report a
+strict error before consuming rates. Check both direct launches and
+public calls, and read the strict error in all resident call sites.
+Keep nonfinite trials subject to the controller's rejection rules.
+The default `AMALTHEA_USE_RUST_STEPPER` setting is unchanged. Select
+the callback stepper only when both runtime callback pointers have
+been installed. Guard explicit stepping too. Check cold precompilation,
+warm imports and first solve with the flag enabled before removing
+the temporary loader workaround.
+
+### Local process stability
+
+Keep separate copies of project sources, writable Julia depots and
+release libraries for concurrent runs. Retain the checksums and inodes
+of mapped code throughout the full VUV replay. Verify the accepted
+statistics separately from the saved grid and from the accepted point
+beyond the requested distance. A successful repeat establishes the
+observed behavior with stable images. It cannot identify the cause of
+a historical signal.
+
+## 69. Numerical admission of CPU workloads
+
+Use identical grids, controls, fixed steps, accepted states, requested
+positions and thresholds in all three sizes. Preserve the original
+reports. Changing a Julia calculation needs an independent reference
+for the revised value as well as agreement with Rust.
+
+### Frame velocity in a pressure gradient
+
+Isolate pure linear propagation with Kerr disabled and use a 1024-bit
+derivative of the full scalar propagation constant as an independent
+reference. Test the first endpoint and both constant-radius pressure
+profiles. In the graded Marcatili specialisation use the
+[chain rule for β₁](BETA1_ANALYTIC.md) with the already available
+material and waveguide derivatives. This avoids subtracting nearly equal
+values of the full propagation constant in Float64. Leave general modes
+and arbitrary profile closures on the existing dispersion calculation.
+Retain the density, cold setup, zero-loss and nonlinear controls.
+
+### Independent Python pressure frame
+
+The scalar profile exporter must record both the public mode derivative
+and the frame used to construct the operator. A graded RealGrid
+capillary with a fixed bore uses `Capillary._gradient_beta1`. Injecting
+`Modes.dispersion` as the frame in this case changes one operand in
+the same-input cancellation check. Keep the original mode comparison
+and separately compare the frame. Use the actual frame with Julia's
+neff when checking assembly. Retain the 1e-13 setup and interval
+limits and the 1e-6 independent trajectory limit. Export the standard
+frame as well for scalar cases that use the generic derivative.
+The mixture fixture format stays unchanged.
+
+In the standalone Python scalar solver use the [chain rule](BETA1_ANALYTIC.md)
+only for the same fixed-radius, single-gas, two-point or multipoint
+carrier-resolved profiles. Compute the coefficients once at the
+carrier. Evaluate the gas susceptibility and its logarithmic frequency
+derivative by a complex step in the existing real analytic gas fits.
+For the silica index use the derivative of each real cubic spline,
+then differentiate the wall parameter and full or reduced waveguide
+term. With a dot denoting ω times the derivative, the full model
+uses `n = sqrt(1 + γρ − W)` and `ṅ = (γ̇ρ − Ẇ)/(2n)`. The reduced
+model uses `n = 1 + γρ/2 − W` and `ṅ = γ̇ρ/2 − Ẇ`. Evaluate
+`real(n + ṅ)/c` at the requested density, including the ends and
+extrapolated positions. Preserve loss handling for HE, TE and TM.
+Keep scalar callbacks, mixtures, modal propagation, envelopes and
+the public dispersion API on their existing paths. Check the
+derivatives independently on all supported gas fits, both models,
+the three families, both loss flags and a vacuum endpoint.
+
+### Precision of the cladding derivative
+
+The silica spline was fitted at Float64 precision. Reusing its
+Float64 recurrence buffers during a BigFloat query rounds away
+the displacement used for high-precision differences. Both the
+separated waveguide derivative and a direct β difference then
+lose the wall slope. Use BigFloat scratch for BigFloat queries,
+keeping the fitted knots, coefficients, interval lookup and normal
+Float64 buffer reuse. This preserves sensitivity to small shifts
+of the argument within the fitted spline. It cannot improve the
+precision of the original glass table.
+
+Check sub-ULP displacements on the real and imaginary splines
+against the differentiated Dierckx fit. Compare the full β reference
+against the separately differentiated gas and cladding in Python.
+Repeat the graded and taper tests and workload admission with
+the corrected derivative. Leave the Float64 VUV trajectory alone
+and repeat its independent high-precision verification.
+
+### Envelope vibration
+
+Compare the delayed oscillator recurrence with a sampled, tapered
+impulse at identical temporal oversampling, increasing resolution
+separately from the longitudinal step. A single damped oscillator on
+the CPU mode-averaged envelope path can use the existing sampled FFT
+interface. Generate the time samples once at the verified constant
+density, including the pressure-dependent decay. Compare to Julia's
+independent FFT convolution at coarse and refined spacings with a
+Kerr-only control. Preserve the existing multi-oscillator, carrier,
+spatial and legacy routes and their own acceptance tests. Do not
+infer an upstream timing result from these local comparisons.
+
+#### Sampled vibration on CUDA
+
+The first strict GPU run showed a 5.40e-4 stage discrepancy when
+the CPU switched to samples and CUDA still ran the recurrence. Reuse
+the existing mode-averaged convolution plans for the same Julia
+samples on both backends. Keep the existing eligibility policy,
+oscillator limit and exported signature. Require one finite sample
+per oversampled time point, positive finite spacing, nonnegative
+finite density and a configured envelope handle without an installed
+Raman response. Copy and zero-pad once during setup. Form the spectrum
+on the device and scale by dt/(2N) for cuFFT's unnormalised inverse.
+Share the allocation, upload, plan creation and commit sequence with
+the intermediate-broadening model. Preserve the previous state on
+any failure and release every staged resource. Test failed setup,
+invalid samples, repeated installation and reuse of the original
+state. Compare stages, accepted steps and interpolated fields with
+the CPU and Julia FFT routes. Keep the original CPU/GPU tolerances,
+tighten the Julia comparison and retain the Kerr-only control.
+
+## 70. API, plotting and compatibility after the audit
+
+### Radial BLAS binding and projection
+
+Use a handle-local symbol lookup for Julia's configured
+libblastrampoline. Never promote its symbols into the process-wide
+search path. Verify Julia's ILP64 configuration and native QDHT
+dispatch, the separate NumPy LP64 consumer, both load orders and
+actual canvas rendering. Leave the automatic and forced acceleration
+policies available. At the separate Python point binding, check both
+components of every unweighted projection before returning to NumPy.
+Keep the checked weighted reduction and the public quadrature checks.
+Repeated rows must neither conceal overflow nor poison later calls.
+
+### Inputs and metadata
+
+Use the existing recursive field scaling for all time pulse shapes.
+Split energy or peak power by the squared axis factors, add signed
+quarter-cycle phase to the second axis and preserve the propagator
+on each output. Exercise public setup, including field data and
+unchanged linear inputs. Use the declared TOML standard library for
+material files. Delegate named tuples to keyword registration and
+verify gas and glass units. Reconstruct explicitly filled modes from
+the supplied output's mode metadata, respecting caller pressure even
+if the output carries a different fill. For direct PPT construction,
+convert real correction inputs to the constructor's Float64 storage.
+A missing correction means zero. Keep material-specific defaults and
+the ion's conversion to atomic units.
+
+### Statistics and modal plots
+
+Separate species from mode axes. Preserve individual gas densities,
+label components by their input order where names are unavailable,
+and show a fraction only when the numerator can be paired with the
+corresponding denominator. A total electron density uses total gas
+density. Retain the equal-gas example's separate total view. Do not
+alter the result dictionary. Summarize mixture response types without
+formatting their arrays. Keep geometry, eligibility condition and
+fallback guidance. Give each plotted mode a consistent colour and
+vary line style by distance, with explicit labels for both. Check the
+five-mode boundary, six and eighteen modes, subsets and sums.
+
+### Julia compatibility
+
+Forward tabulated mirrors using count-first argument order. Verify
+the same transfer function and signed recovery under deprecation
+checks. Move type bounds inside the element type of heterogeneous
+varargs. Require mixed fields, named inputs and different concrete
+subtypes of supported modes to retain dispatch, including cold
+package loading on Julia 1.11 and 1.12.
+
+#### Continuous-wave power fluctuations
+
+The field test measures diversity across five independently seeded
+realisations at each time sample. Average their sample standard
+deviations over the flat part of the time window. Compute this
+directly on each row of the same matrix used for average power.
+The equivalent dimensional reduction in Statistics 1.11.1 calls
+a two-argument Base helper absent from Julia 1.14.0-rc2.
+Keep the seeds, sample correction, window, average-power tolerance
+and 10 W lower bound. Compare the two calculations where both work
+and require that repeating a single realisation fails the diversity
+criterion. Verify the original test with the bundled Statistics and
+the revised test with the earlier manifest. No application or
+dependency change is needed.
+
+## 71. Envelope plasma and the performance boundary
+
+### Complex envelope fields
+
+Defer a new plasma model. `PlasmaScalar!` stores real-valued state
+and takes a resolved electric field as input. Taking the modulus or
+dropping the imaginary part of an analytic signal would define a new
+ionisation model. No such choice has an independent validated reference
+here. Explicit `true`, `:PPT` and `:ADK` must explain the same
+full-field requirement at the public API. Keep default envelope runs
+and `plasma=false` free of plasma. Leave low-level comparison inputs
+intact, including the failing cases at each size. Preserve the
+[support limit](NATIVE_SUPPORT_MATRIX.md#mode-averaged-transmodeavg).
+
+Reconsider only after specifying the carrier and intensity convention,
+ionisation, losses and current for complex fields, and validating that
+model against carrier-resolved controls in Julia. Require native
+agreement, nonzero feature effects and admission at all three sizes
+before any timing.
+
+### Local modal profile
+
+Recover a new uninstrumented control from the preserved §65 checkout
+including the audit edits. Keep its sources, wheel and installed files
+distinct from the corrected candidate. Generate the Julia comparison
+planes and same-input responses anew. Use matched, single-threaded,
+pinned workers and the [paired protocol](TESTING.md#local-modal-comparisons).
+Do not reuse a timing as the baseline for a different wheel.
+
+For diagnosis only, in a private copy of the corrected build, count
+radial batches and points and time synthesis, evaluation, projection
+and reduction. Within each envelope point separate padding, inverse
+transform, scaling, Kerr, temporal window, forward transform, cropping
+and final scaling. Reset counters after setup and read them after
+solving. Record timing overhead against the matching uninstrumented
+build. Keep diagnostic hooks out of the shipped libraries. Select an
+optimization only after inspecting the breakdown. Preserve the adaptive
+integration and the numerical and stability conditions of §65.
+
+### Envelope work per temporal sample
+
+The [measured breakdown](PORT_LOG.md#2027-01-02--local-modal-temporal-breakdown--codex)
+puts vector Kerr ahead of both transforms combined. Scalar Kerr
+and normalization each cost about one millisecond. The measured
+grids also pack and crop two equal lengths. Evaluate the following
+in isolated, uninstrumented builds, with the same solver settings.
+
+1. Use a real ¾ Kerr coefficient. The envelope polarization starts
+   with the instantaneous response. Assign it directly for every
+   sample, retaining both vector cross terms, their conjugates and
+   the scalar intensity. Avoid clearing an array before assigning
+   every element. For the Kerr-only modal envelope apply the real
+   temporal window to the completed response in the same loop.
+   In the mode average, keep windowing **after** any Raman additions.
+   Preserve the two multiplications in scalar spectral normalization
+   in order when checking a single pass over the arrays.
+2. Measure the gain from removing redundant packing and cropping
+   separately. At equal, even envelope lengths the two halves
+   occupy the whole spectrum, the scale is exactly one, and there
+   is no padding. Permit a direct output into the final buffer.
+   Keep the existing half-bin convention for different or odd
+   lengths. Preserve caller-owned spectral inputs, including FFTW
+   plans whose interface requires a mutable input. Compare the
+   portable immutable-input RustFFT interface if it avoids another
+   pass. Reserve the actual plan's required workspace in advance.
+3. Retain only clear, repeatable solve and complete-time gains
+   compared with both the corrected build and the restored §65
+   implementation. Check per-point and end-to-end results, including
+   signed reductions and field digests. Do not use an instrumented
+   timing to claim a speedup. Keep the integration order, point
+   ordering, adaptive retry and evaluation accounting unchanged.
+   Check zero and nonzero responses in reused buffers, both
+   polarizations, oversampling, nonuniform windows, FFT plan
+   selection, noise and sampled Raman. Validate any shared change
+   with the local Julia and hardware gates as well as installed wheels.
+
+Use the isotropic form of envelope Kerr as the independent test
+oracle. For polarization component u and field E it is
+`κ (2 |E|² u + (E ⋅ E) conj(u)) / 4`, with no conjugation in
+the second dot product. Synthesize time samples from signed
+frequency indices and compare the projection of their windowed
+response by a direct DFT. Include the negative Nyquist frequency,
+both components with different phases, a nonuniform complex
+prefactor, equal and longer time grids and a zero input between
+two nonzero points. Keep the shared-scratch concurrency tests,
+which check a different property.

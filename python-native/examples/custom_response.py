@@ -33,13 +33,17 @@ options = dict(lambda0=800e-9, lambda_lims=(200e-9, 1700e-9), trange=100e-15,
                polarisation='circular', plasma=False, raman=False, saveN=7,
                init_dz=2.5e-6, max_dz=2.5e-6)
 args = (125e-6, 1e-5, 'Ar', 2.)
+linear = prop_capillary(*args, **options, kerr=False)
 reference = prop_capillary(*args, **options)
 custom = prop_capillary(*args, **options, kerr=False, responses=kerr)
 error = np.linalg.norm(custom.field-reference.field)/np.linalg.norm(reference.field)
 assert error < 1e-13
+assert np.linalg.norm(custom.field - linear.field) / np.linalg.norm(linear.field) > 1e-5
 combined = prop_capillary(*args, **options, kerr=False, responses=[kerr, delayed])
 effect = np.linalg.norm(combined.field-custom.field)/np.linalg.norm(custom.field)
 assert effect > 1e-5
-assert combined.metadata['backend'] == 'python'
+for run in (custom, combined):
+    assert run.metadata['backend'] == 'python'
+    assert run.metadata['custom_response_calls'] > 0
 print(f'Custom Kerr error={error:.3e}; delayed effect={effect:.3e}; '
       f'response calls={combined.metadata["custom_response_calls"]}')

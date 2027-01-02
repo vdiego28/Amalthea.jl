@@ -10,7 +10,6 @@ using TestItems
         @test_skip "requires JULIA_NUM_THREADS=4"
     else
 
-    Amalthea.set_fftw_mode(:estimate)
     a = 40e-6
     gas = :Ar
     pressure = 1.0
@@ -31,10 +30,10 @@ using TestItems
     @test transform.modal_threaded
     @test length(transform.modal_scratch) == Threads.nthreads()
 
-    xs = reshape(collect(range(0.08a, 0.92a; length=17)), 1, :)
+    xs = reshape([0.0; collect(range(0.08a, 0.92a; length=17)); a], 1, :)
     fdim = 2length(Eω)
-    sequential = zeros(fdim, size(xs, 2))
-    threaded = similar(sequential)
+    sequential = fill(NaN, fdim, size(xs, 2))
+    threaded = copy(sequential)
     NonlinearRHS.reset!(transform, Eω, 0.0)
     transform.modal_threaded = false
     NonlinearRHS.pointcalc!(sequential, xs, transform)
@@ -43,7 +42,10 @@ using TestItems
     transform.modal_threaded = true
     NonlinearRHS.pointcalc!(threaded, xs, transform)
     @test threaded == sequential
-    @test transform.ncalls == seq_calls == size(xs, 2)
+    @test transform.ncalls == seq_calls == size(xs, 2) - 2
+    @test all(iszero, sequential[:, [1, end]])
+    @test all(col -> any(!iszero, col), eachcol(sequential[:, 2:end-1]))
+    @test all(isfinite, sequential)
 
     @testset "forced GC preserves exact callback output" begin
         for _ in 1:4
@@ -68,6 +70,12 @@ using TestItems
         end
         @test !unsafe_transform.modal_threaded
         @test isempty(unsafe_transform.modal_scratch)
+        calls[] = 0
+        out = fill(NaN, size(threaded))
+        NonlinearRHS.reset!(unsafe_transform, Eω, 0.0)
+        NonlinearRHS.pointcalc!(out, xs, unsafe_transform)
+        @test calls[] == seq_calls
+        @test all(iszero, out)
     end
 
     @testset "Julia-only plasma response gets independent scratch" begin
@@ -79,7 +87,16 @@ using TestItems
             end
         end
         @test plasma_transform.modal_threaded
-        @test all(s -> s.resp[2] !== plasma, plasma_transform.modal_scratch)
+        responses = [s.resp[2] for s in plasma_transform.modal_scratch]
+        @test length(responses) == Threads.nthreads()
+        for field in (:rate, :fraction, :phase, :J, :P)
+            buffers = [getproperty(p, field) for p in (plasma, responses...)]
+            @test allunique(objectid.(buffers))
+        end
+        out = fill(NaN, size(threaded))
+        NonlinearRHS.reset!(plasma_transform, Eω, 0.0)
+        NonlinearRHS.pointcalc!(out, xs, plasma_transform)
+        @test out == sequential # zero ionisation rate recovers Kerr alone
     end
     end # thread-count guard (top-level return does not skip later expressions)
 end

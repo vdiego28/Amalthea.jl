@@ -10,11 +10,12 @@ def measurement(records):
         raise ValueError("expected one benchmark record")
     record = records[0]
     value = record.get("value")
-    if record.get("unit") != "ms/step" or not record.get("name"):
+    name = record.get("name")
+    if record.get("unit") != "ms/step" or not isinstance(name, str) or not name.strip():
         raise ValueError("missing benchmark name or wrong unit")
     if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
         raise ValueError("invalid step time")
-    return record["name"], value
+    return name, value
 
 
 def compare(before, after):

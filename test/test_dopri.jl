@@ -21,6 +21,7 @@ using TestItems
         b4 = Rational{Int}[5179//57600, 0, 7571//16695, 393//640,
                             -92097//339200, 187//2100, 1//40]
 
+        @test RK45.nodes == Float64.(c[2:end])
         @test RK45.b5 == Float64.(b5)
         @test RK45.b4 == Float64.(b4)
         @test RK45.errest ≈ Float64.(b4 .- b5) rtol=0 atol=2eps()
@@ -87,7 +88,7 @@ using TestItems
     @testset "Fourth-order endpoint, restart, and dense convergence" begin
         # Independent nonlinear solution: y' = a*y + y², y(0)=1.
         # Nonzero a exposes accidental re-propagation of a freshly computed k1.
-        for precon in (false, true), a in (0.0, -0.7)
+        @testset "precon=$precon, a=$a" for precon in (false, true), a in (0.0, -0.7)
             rhs! = (out, y, _) -> (out .= y.^2)
             total! = (out, y, _) -> (out .= a.*y .+ y.^2)
             exact(t) = a == 0 ? inv(1-t) : exp(a*t)/(1-expm1(a*t)/a)
@@ -158,41 +159,43 @@ using TestItems
         end
     end
 
-    # Analytic tests
-    # 1. Exponential decay: y' = -y => y(t) = y(0)*exp(-t)
-    f_decay! = function(out, y, t)
-        @. out = -y
+    @testset "Adaptive exponential decay" begin
+        decay! = (out, y, t) -> (out .= .-y)
+        times, values, steps = RK45.solve(decay!, [1.0], 0.0, 0.1, 2.0;
+            output=true, outputN=21, rtol=1e-10, atol=1e-12)
+        @test times == collect(range(0, 2; length=21))
+        @test size(values) == (1, 21) && steps > 1
+        error = maximum(abs, vec(values) .- exp.(-times))
+        @info "Decay maximum error" error
+        @test error < 1e-9
+        # A rejected trial must not advance the public callback.
+        calls = Ref(0)
+        callback = (args...) -> (calls[] += 1)
+        @test_throws "Reached limit for step repetition (0)" RK45.solve(
+            decay!, [1.0], 0.0, 1.0, 2.0; rtol=1e-12, atol=1e-14,
+            stepfun=callback, repeat_limit=0)
+        @test calls[] == 0
     end
 
-    y0_decay = [1.0]
-    t0 = 0.0
-    dt = 0.1
-    tmax = 2.0
-
-    tout, yout, steps = RK45.solve(f_decay!, y0_decay, t0, dt, tmax, output=true, outputN=21, rtol=1e-10, atol=1e-12)
-
-    for i in eachindex(tout)
-        @test isapprox(yout[1, i], exp(-tout[i]), atol=1e-2, rtol=1e-2)
-    end
-
-    # 2. Simple harmonic oscillator: y'' = -y
-    # Let y1 = y, y2 = y'
-    # y1' = y2
-    # y2' = -y1
-    f_sho! = function(out, y, t)
-        out[1] = y[2]
-        out[2] = -y[1]
-    end
-
-    y0_sho = [1.0, 0.0] # cos(t), -sin(t)
-    t0_sho = 0.0
-    dt_sho = 0.1
-    tmax_sho = 2*pi
-
-    tout_sho, yout_sho, steps_sho = RK45.solve(f_sho!, y0_sho, t0_sho, dt_sho, tmax_sho, output=true, outputN=101, rtol=1e-10, atol=1e-12)
-
-    for i in eachindex(tout_sho)
-        @test isapprox(yout_sho[1, i], cos(tout_sho[i]), atol=1e-2, rtol=1e-2)
-        @test isapprox(yout_sho[2, i], -sin(tout_sho[i]), atol=1e-2, rtol=1e-2)
+    @testset "Adaptive harmonic oscillator" begin
+        function oscillator!(out, y, t)
+            out[1] = y[2]
+            out[2] = -y[1]
+        end
+        accepted = Float64[]
+        function observe(y, t, dt, interpolate)
+            push!(accepted, t)
+            @test dt > 0
+            @test interpolate(t) ≈ y rtol=1e-12
+        end
+        times, values, steps = RK45.solve(oscillator!, [1., 0.], 0., 0.1, 2π;
+            output=true, outputN=101, rtol=1e-10, atol=1e-12, stepfun=observe)
+        @test times == collect(range(0, 2π; length=101))
+        @test size(values) == (2, 101)
+        @test 1 < length(accepted) <= steps
+        @test all(>(0), diff(accepted)) && last(accepted) >= 2π
+        error = maximum(abs, values .- [cos.(times)'; -sin.(times)'])
+        @info "Oscillator maximum error" error
+        @test error < 1e-9
     end
 end

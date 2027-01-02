@@ -254,12 +254,28 @@ selector ordering is preserved. Circular/elliptical HE inputs construct two
 orientations and split their energy. Supplied modal arrays have time/frequency
 first and modes second; normalization uses their total intensity.
 
+For built-in HE1m modes at constant radius and pressure, setup checks
+power orthonormality by integrating both Cartesian components over radius
+with the 2πr weight. This check is independent of `modal_full` and
+`modal_components`, which still control propagation.
+
 Modal results use `(frequency, mode, saved position)` axes. Automatic selection
 uses portable Rust point evaluation for constant built-in modes with ordinary
 Kerr on either grid and scalar sampled Raman. Plasma, custom models/responses,
 profiles and other THG choices retain Python point evaluation. `backend="python"`
-selects Python points explicitly. Metadata reports `point_evaluator` and
-`point_fft`; spatial integration remains SciPy and stepping remains Rust. Forced
+selects Python points explicitly. For reduced radial HE1 integrals with
+Rust points, Rust also synthesizes and projects the physical fields using
+cached mode matrices. Metadata reports `modal_projection`, `point_evaluator`
+and `point_fft`. For these radial projections the default `gk21` rule
+shares each batch between the initial estimate and error calculation
+(`quadrature="gk21-scipy"`). The evaluation budget and counters include
+shared nodes in both rules. Within a batch, Rust evaluates identical
+mode matrices and radial weights once and restores every occurrence in
+the original summation order. Rust accumulates the signed GK21 sums and
+returns the estimate and separate real and imaginary error components.
+SciPy handles further refinement and all other
+quadrature paths. The global error check applies to every path.
+Stepping remains in Rust. Forced
 native rejects this path. `radial_integral_rtol=1e-3`, `modal_atol=0`,
 `modal_maxevals=100000` and `modal_rule="gk21"` control the global quadrature
 criterion. Vector Kerr/plasma, scalar Raman, mixtures, gradients and tapers
@@ -331,8 +347,14 @@ and pressure, a two-point pressure tuple `(p0, p1)`, or multipoint data
 gradient data use square-root interpolation of pressure squared and clamp to
 the first/last pressure outside their endpoints. Their density spline retains
 Julia's 1024-node thermodynamic convention. Callable pressure uses direct
-CoolProp evaluation; callable radius and pressure are evaluated at requested
-positions without a sampled replacement.
+CoolProp evaluation. The solver evaluates callable radius and pressure at
+the requested positions.
+
+For a carrier-resolved, mode-averaged run with a fixed radius and one
+gas, the solver computes the group delay of a structured gradient from
+the gas and cladding derivatives. It updates the frame at each local
+density. The public `mode.dispersion` method keeps its finite-difference
+convention, so its last digits can differ from the propagation frame.
 
 ```python
 result = prop_capillary(lambda z: 125e-6*(1 + .1*z/.02), .02, "N2", (1., 3.),

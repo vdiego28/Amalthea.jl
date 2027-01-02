@@ -866,7 +866,7 @@ function makemodes(output, gas, pressure, flength=nothing)
     if ~haskey(output, "modes")
         error("makemodes only works for multi-mode simulations")
     end
-    a, kind, n, m, loss, model, ϕ = modeargs(o["modes"]) # each is an array of length Nmodes
+    a, kind, n, m, loss, model, ϕ = modeargs(output["modes"]) # each is an array of length Nmodes
     return makemodes(a, kind, n, m, loss, model, ϕ, gas, pressure, flength)
 end
 

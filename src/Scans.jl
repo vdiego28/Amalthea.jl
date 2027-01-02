@@ -346,12 +346,10 @@ Split array a into n chunks, spreading the entries of a evenly.
 
 # Examples
 ```jldoctest
-julia> a = collect(range(1, length=10));
-julia> Scans.chunks(a, 3)
-3-element Array{Array{Int64,1},1}:
- [1, 4, 7, 10]
- [2, 5, 8]
- [3, 6, 9]
+julia> using Amalthea
+
+julia> Scans.chunks(1:10, 3) == [[1, 4, 7, 10], [2, 5, 8], [3, 6, 9]]
+true
 ```
 """
 function chunks(a::AbstractArray, n::Int)
@@ -430,7 +428,6 @@ function _runscan(f, scan::Scan{QueueExec})
     qfile_created = false
     while true
         scanidx = nothing
-        qdata = fill(2, length(scan))
         mkpidlock(lockpath; stale_age=120) do
             # first process to catch the pidlock creates the queue file
             if ~isfile(qfile)
@@ -438,8 +435,6 @@ function _runscan(f, scan::Scan{QueueExec})
                     # The queue file was already created, so another process
                     # must have completed the scan and removed it. Signal
                     # that we should stop by setting scanidx to nothing.
-                    scanidx = nothing
-                    qdata = fill(2, length(scan))
                     return
                 end
                 HDF5.h5open(qfile, "cw") do file
@@ -460,14 +455,12 @@ function _runscan(f, scan::Scan{QueueExec})
                 HDF5.h5open(qfile, "r+") do file
                     file["qdata"][scanidx] = 1
                 end
+            elseif all(>(1), qdata)
+                # Retire only the completed queue we just inspected under this lock.
+                rm(qfile)
             end
         end # release pidlock
-        if isnothing(scanidx) # no scan points left to start
-            if all(qdata .> 1) # completely done--either all done or failed
-                rm(qfile; force=true) # remove the queue file
-            end
-            break # break out of the loop
-        end
+        isnothing(scanidx) && break
         logiter(scan, scanidx, combos[scanidx])
         code = 2 # code for finished successfully
         try
@@ -479,10 +472,9 @@ function _runscan(f, scan::Scan{QueueExec})
             @warn msg
         end
         mkpidlock(lockpath; stale_age=10) do # acquire lock on qfile again
-            if isfile(qfile)
-                HDF5.h5open(qfile, "r+") do file
-                    file["qdata"][scanidx] = code # mark as done/failed
-                end
+            isfile(qfile) || error("Lost active scan queue $qfile while completing index $scanidx")
+            HDF5.h5open(qfile, "r+") do file
+                file["qdata"][scanidx] = code # mark as done/failed
             end
         end
         Base.GC.gc()

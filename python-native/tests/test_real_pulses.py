@@ -1,9 +1,7 @@
-import os
-from pathlib import Path
-
 import numpy as np
 import pytest
 
+from _checks import oracle_root, relative
 from amalthea_native import RealGrid, GaussPulse, SechPulse, DataPulse, PropagatedPulse
 from amalthea_native.pulses import _analytic_signal, _initial, energy_t, energy_omega
 
@@ -12,15 +10,10 @@ def grid():
     return RealGrid(.1,800e-9,(150e-9,1800e-9),100e-15)
 
 
-def relative(a,b):
-    return np.linalg.norm(a-b)/max(np.linalg.norm(b),1e-300)
-
-
 @pytest.mark.parametrize('name',['gauss','cep-power','sech','multi','data','complex-data','propagated','mixed'])
 def test_independent_julia_real_pulses(name):
-    path=os.environ.get('AMALTHEA_REAL_PULSE_ORACLE')
-    if path is None: pytest.skip('set AMALTHEA_REAL_PULSE_ORACLE for carrier pulse acceptance')
-    root=Path(path); g=grid()
+    root = oracle_root("REAL_PULSE")
+    g = grid()
     gauss=GaussPulse(lambda0=780e-9,tau_fwhm=4e-15,energy=30e-9)
     cep=GaussPulse(lambda0=800e-9,tau_fwhm=2.5e-15,power=1e7,phi=[1.1,3e-15,1e-30])
     sech=SechPulse(lambda0=880e-9,tau_w=2e-15,energy=20e-9,phi=[.3,-4e-15])
@@ -43,14 +36,14 @@ def test_independent_julia_real_pulses(name):
             'energy_omega':abs(energy_omega(g,spectrum)/energy_ref[1]-1),
             'power':abs(np.max(intensity)/energy_ref[2]-1)}
     print(name,errors)
-    assert max(errors.values())<1e-13
+    assert all(error < 1e-13 for error in errors.values())
     assert relative(time**2,intensity)>.1
     if name=='cep-power':
         assert abs(max(intensity)/1e7-1)<1e-13
         assert abs(max(time**2)/1e7-1)>1e-3
 
 
-@pytest.mark.parametrize('count',[15,16,31,32])
+@pytest.mark.parametrize('count',[8,9,15,16,31,32])
 def test_analytic_signal_dc_nyquist_and_ownership(count):
     phase=2*np.pi*np.arange(count)/count
     field=.3+np.cos(3*phase)
@@ -58,6 +51,9 @@ def test_analytic_signal_dc_nyquist_and_ownership(count):
     if count%2==0:
         field+=.2*(-1.)**np.arange(count)
         expected+=.2*(-1.)**np.arange(count)
+    else:
+        field += .2 * np.cos((count // 2) * phase)
+        expected += .2 * np.exp(1j * (count // 2) * phase)
     before=field.copy(); actual=_analytic_signal(field)
     np.testing.assert_array_equal(before,field)
     assert actual.flags.owndata
@@ -91,7 +87,10 @@ def test_real_propagator_callbacks():
         copy_grid.omega[:]=0
         field*=.5
     p=GaussPulse(lambda0=800e-9,tau_fwhm=4e-15,energy=30e-9,propagator=callback)
-    for _ in range(4): assert p.spectrum(g).shape==g.omega.shape
+    original = GaussPulse(lambda0=800e-9, tau_fwhm=4e-15, energy=30e-9).spectrum(g)
+    assert np.any(original)
+    for _ in range(4):
+        np.testing.assert_array_equal(p.spectrum(g), .5 * original)
     assert calls==[g.omega.shape]*4
     np.testing.assert_array_equal(before,g.omega)
     boom=RuntimeError('pulse callback failed')
@@ -99,5 +98,7 @@ def test_real_propagator_callbacks():
     with pytest.raises(RuntimeError) as error:
         PropagatedPulse(p,fail).spectrum(g)
     assert error.value is boom
-    for invalid in [lambda f,g:np.zeros(len(g.t)),lambda f,g:np.full(f.shape,np.nan)]:
-        with pytest.raises(ValueError): PropagatedPulse(p,invalid).spectrum(g)
+    for invalid, reason in [(lambda f, g: np.zeros(len(g.t)), 'field shape'),
+                            (lambda f, g: np.full(f.shape, np.nan), 'finite')]:
+        with pytest.raises(ValueError, match=reason):
+            PropagatedPulse(p, invalid).spectrum(g)

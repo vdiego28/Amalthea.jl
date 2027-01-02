@@ -3,34 +3,34 @@ using TestItems
 @testitem "Native-Rust Phase I item 7 (NativeIneligible guard regressions)" tags=[:rust] begin
     import Test: @test, @test_skip, @testset
     using Amalthea
-    using Amalthea.RK45: RustNativeStepper, NativeIneligible
+    using Amalthea.RK45: RustNativeStepper
     import LinearAlgebra: norm
-    import Logging: with_logger, NullLogger
+    include("backend_controls.jl")
+    import Amalthea: Grid, NonlinearRHS, Fields, LinearOps, PhysData, Nonlinear, Ionisation
+    import Hankel
 
     libpath = RK45._LIBAMALTHEA_RK45
     if !isfile(libpath)
         @test_skip "Rust library not found"
     else
-        # docs/dev/BACKLOG.md Phase I item 7: these `NativeIneligible` sites are
-        # documented as "correct-by-design edge-case guards, not gaps to
-        # close" — but until now none had a dedicated regression test, so a
-        # future refactor that silently broke one of them (e.g. by loosening
-        # the `isa` check, or removing the guard while "cleaning up") would
-        # only be caught if it happened to also change a numerical result in
-        # some other test. Phase I item 1's postmortem is exactly this class
-        # of gap: "documented as correct" is not the same as "verified to
-        # actually fire". Exercise each guard explicitly.
-
         @testset "Unrecognized bare f! closure is rejected, not silently zero-nonlinearity" begin
-            # Phase 8's own postmortem (docs/dev/BACKLOG.md / CLAUDE.md): before this
+            # Phase 8's own postmortem (docs/dev/native-port/PORT_LOG.md): before this
             # guard existed, a raw ad-hoc closure (as RK45.jl's own low-level
             # unit tests use to exercise the Julia solver plumbing directly)
             # silently ran with zero nonlinearity under the native path,
             # since none of the `native_set_*_params` calls recognize it.
-            bogus_f! = (nl, Eω, z) -> (nl .= 0)
+            bogus_f! = (nl, Eω, z) -> (nl .= Eω)
             linop = zeros(ComplexF64, 8)
-            y0 = zeros(ComplexF64, 8)
-            @test_throws NativeIneligible RustNativeStepper(bogus_f!, linop, y0, 0.0, 0.01)
+            y0 = ones(ComplexF64, 8)
+            check_ineligible("f! is not one of") do
+                RustNativeStepper(bogus_f!, linop, y0, 0.0, 0.01)
+            end
+            final = observed_solve(RK45.PreconStepper) do
+                _, y, _ = RK45.solve_precon(bogus_f!, linop, y0, 0.0, 0.01, 0.1;
+                                              output=true, outputN=2)
+                y[:, end]
+            end
+            @test final ≈ y0 .* exp(0.1) rtol=1e-7
         end
 
         @testset "Non-finite flength with a z-dependent linop is rejected" begin
@@ -55,20 +55,26 @@ using TestItems
 
             # Deliberately omit `flength` (defaults to `Inf`) — must throw,
             # not silently build a bogus resident linop-LUT.
-            @test_throws NativeIneligible RustNativeStepper(transform, linop, copy(Eω), 0.0, 0.001)
+            check_ineligible("finite `flength`") do
+                RustNativeStepper(transform, linop, copy(Eω), 0.0, 0.001)
+            end
+            check_ineligible("finite `flength`") do
+                RustNativeStepper(transform, linop, copy(Eω), 0.0, 0.001; flength=NaN)
+            end
 
             # Sanity check the guard's other side: passing the real, finite
             # `flength` must succeed (confirms this is a targeted rejection
             # of non-finite `flength`, not the z-dependent linop itself).
             s = RustNativeStepper(transform, linop, copy(Eω), 0.0, 0.001; flength=flength)
             @test RK45._native_backend(s) === :cpu
+            finalize(s._handle)
+            @test s._handle.ptr == C_NULL
         end
 
         @testset "Gradient responses use local density" begin
             function trajectory(gas, pressure, native, response)
-                withenv("AMALTHEA_USE_RUST_NATIVE" => (native ? "1" : "0"),
-                        "AMALTHEA_USE_RUST_STEPPER" => "0",
-                        "AMALTHEA_USE_RUST_IONISATION" => "0") do
+                expected = native && !response ? RustNativeStepper : RK45.PreconStepper
+                observed_solve(expected; native=native ? "1" : "0") do
                     E, grid, L, rhs!, _, _ = Interface.prop_capillary_args(
                         125e-6, 0.002, gas, pressure; λ0=800e-9, λlims=(150e-9, 4e-6),
                         trange=500e-15, τfwhm=30e-15, energy=gas == :He ? 1.6e-3 : 1e-4,
@@ -77,19 +83,20 @@ using TestItems
                     dt = grid.zmax / 20
                     @test L isa Amalthea.Capillary.ZDepLinopMarcatili
                     if native && response
-                        @test_throws NativeIneligible RustNativeStepper(
-                            rhs!, L, copy(E), 0.0, dt; flength=grid.zmax)
+                        check_ineligible("pressure gradients with plasma or Raman") do
+                            RustNativeStepper(rhs!, L, copy(E), 0.0, dt; flength=grid.zmax)
+                        end
                     end
-                    _, y, _ = RK45.solve_precon(rhs!, L, E, 0.0, dt, grid.zmax;
+                    z, y, _ = RK45.solve_precon(rhs!, L, E, 0.0, dt, grid.zmax;
                         min_dt=dt, max_dt=dt, output=true, outputN=21, status_period=Inf)
-                    expected = native && !response ? RustNativeStepper : RK45.PreconStepper
-                    @test Amalthea.backend_report().last_stepper_type <: expected
+                    @test z == collect(range(0, grid.zmax; length=21))
+                    @test y[:, 1] == E
                     y
                 end
             end
 
             with_logger(NullLogger()) do
-                for (gas, pressure) in ((:He, (1.0, 4.0)),
+                @testset "$gas" for (gas, pressure) in ((:He, (1.0, 4.0)),
                                         (:N2, ([0.0, 0.001, 0.002], [1.0, 2.0, 4.0])))
                     oracle = trajectory(gas, pressure, false, true)
                     actual = trajectory(gas, pressure, true, true)
@@ -116,8 +123,6 @@ using TestItems
             # totally-absent contribution instead of a partially-wrong one.
             gas = :Ar; pres = 1.5; τ = 15e-15; λ0 = 800e-9
             w0 = 150e-6; energy = 6e-5; L = 0.02
-            import Amalthea: Grid, NonlinearRHS, Fields, LinearOps, PhysData, Nonlinear, Ionisation
-            import Hankel
             grid = Grid.RealGrid(L, λ0, (150e-9, 2000e-9), 0.5e-12)
             q    = Hankel.QDHT(4e-3, 32, dim=2)
             dens0 = PhysData.density(gas, pres)
@@ -143,7 +148,10 @@ using TestItems
                 Amalthea.setup(grid, q, densityfun, normfun, responses, inputs)
             end
 
-            @test_throws NativeIneligible RustNativeStepper(transform, linop, copy(Eω), 0.0, 0.0005)
+            @test isnothing(ionrate.rust_handle)
+            check_ineligible("no Rust ionisation handle") do
+                RustNativeStepper(transform, linop, copy(Eω), 0.0, 0.0005)
+            end
         end
     end
 end

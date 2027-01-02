@@ -93,6 +93,7 @@ init_native_sim(linop, n) -> *mut NativeSim
 free_native_sim(*mut NativeSim)
 native_set_fftw_plans(...)
 native_set_<geometry/response>_params(...)
+native_set_raman_fft_samples(sim, samples, n_time, dt, density)  # CPU GNLSE SDO
 set_field(*mut NativeSim, *const Complex<f64>, n)
 get_field(*const NativeSim, *mut Complex<f64>, n)
 native_resync_field(*mut NativeSim, ...)
@@ -110,6 +111,13 @@ compatibility paths and equivalence oracles.
 `RK45.solve_precon` has a top-level branch: native path vs.
 the existing `PreconStepper`/`RustPreconStepper`. Selection is once per `solve`,
 not per op. The high-level `prop_capillary` / `prop_gnlse` interface is unchanged.
+
+For CPU mode-averaged GNLSE, `Interface.prop_gnlse_args` marks the
+`:sdo` response with `sampled_fft=true`. At construction, `RustNativeStepper`
+samples the tapered response once at constant density. The setter copies
+the samples, pads them to twice the time-grid length and prepares the
+resident convolution. Gas oscillators retain the ADE route and `:SiO2`
+retains its parameter-based FFT setup. See [the convolution convention](MATH.md#86-sampled-gnlse-raman).
 
 ## 4. Key decisions and rationale
 
@@ -145,6 +153,11 @@ Scalar capillary profiles use this driver, refreshing density, area, dispersion,
 Kerr/plasma scaling and molecular broadening at requested positions. Arbitrary
 pressure functions use direct thermodynamics; explicit pressure gradients keep
 Julia's normalized thermodynamic spline and endpoint convention.
+For a fixed bore and an explicit single-gas pressure gradient on a
+carrier-resolved grid, `_Capillary._frame_beta1` uses coefficients
+prepared by [`_gradient_frame`](../../../python-native/python/amalthea_native/modes.py).
+The [group delay](BETA1_ANALYTIC.md) is evaluated at the local density.
+Envelopes, tapers, mixtures and callbacks retain the mode derivative.
 Gas mixtures sum susceptibilities for the common mode and accumulate each
 species' polarization on the same physical time field. Constant Kerr mixtures
 collapse only the Kerr coefficient for resident handoff; Raman/plasma mixtures
@@ -281,7 +294,7 @@ per-kernel toggles in §2 (default off because the *feature* is optional),
 `RustNativeStepper`'s own FFTW wisdom cache is default off for a
 determinism reason: importing wisdom before planning lets accumulated
 on-disk/in-process wisdom perturb plan selection, which — via the RK45
-controller's near-cancellation sensitivity (CLAUDE.md's Phase 2 gotcha) —
+controller's near-cancellation sensitivity ([TESTING §3](TESTING.md#3-the-run-to-run-nondeterminism-floor-critical)) —
 can shift the adaptive step-size path run to run. Set
 `AMALTHEA_NATIVE_FFTW_WISDOM=1` to opt back in. See
 `docs/dev/native-port/PLANS.md §1` for the full analysis and
@@ -309,9 +322,10 @@ for the exact built-in `donothing!`; all user callbacks remain conservative.
 Resident radial construction initializes Julia's configured
 `libblastrampoline` directly and stores a handle-local QDHT policy:
 Rayon (`off`), thresholded configured BLAS (`auto`, default), or forced BLAS
-(`on`). Deterministic mode overrides all three with Rayon. The process-global
-symbol table is shared safely with legacy QDHT handles, but construction order
-no longer changes resident eligibility.
+(`on`). Deterministic mode overrides all three with Rayon. On Linux the
+Rust binding keeps the library's symbols local. Its function pointers
+are shared with legacy QDHT handles. NumPy can then resolve its own
+BLAS integer interface in either import order.
 
 The CPU Raman solver stores oscillator state and eight recurrence coefficients
 as structure-of-arrays, dispatching to AVX2 on supported x86_64 and NEON on
@@ -328,3 +342,38 @@ legacy Rust handles remain sequential. Independent simulation concurrency
 continues to use processes: `QueueExec(threads_per_worker=1)` bounds Julia,
 FFTW, and resident Rayon in every spawned worker and always tears workers down
 in `finally`.
+
+## 8. Standalone Python modal execution
+
+### Python modal temporal kernels
+
+These source locations trace the [optimized envelope calculation](PLANS.md#envelope-work-per-temporal-sample)
+inside the §65 quadrature. The [support matrix](PYTHON_SUPPORT_MATRIX.md#execution-paths)
+defines eligibility. Both measured cases are envelope simulations.
+
+1. [`_ModalCapillary.rhs`](../../../python-native/python/amalthea_native/modal.py#L184)
+   selects reduced radial projection for eligible fixed HE1m modes.
+   [`_RadialProjection`](../../../python-native/python/amalthea_native/_point_native.py#L25)
+   caches geometry and supplies nodes and signed weights.
+2. [`ModalPoints::project_radial`](../../../python-native/src/points.rs#L67)
+   synthesizes spectra at distinct geometry rows, calls the shared
+   [point batch](../../../python-native/src/points.rs#L144), and projects
+   the response back to modes. The weighted call returns the estimate and
+   component errors. SciPy retries use the unweighted projected values.
+3. [`PointBatch::evaluate`](../../../amalthea/src/points.rs#L100) dispatches
+   once per distinct point. Component count selects the kernel.
+
+| Fixture | Route | Inverse FFT | Kerr | Time window | Forward FFT |
+|---|---|---|---|---|---|
+| `modal-vector` | [`PortableModalPoint::evaluate`](../../../amalthea/src/native.rs#L3394) → [`modal_temporal` envelope branch](../../../amalthea/src/native.rs#L2458) | [2469](../../../amalthea/src/native.rs#L2469) | [2491](../../../amalthea/src/native.rs#L2491) | [2496](../../../amalthea/src/native.rs#L2496) | [2508](../../../amalthea/src/native.rs#L2508) |
+| `modal-envelope` | [`ResidentModeAverage::initialize`](../../../amalthea/src/resident.rs#L277) → [stage zero](../../../amalthea/src/native.rs#L2951) → [`rhs_mode_avg_env`](../../../amalthea/src/native.rs#L1765) | [1770](../../../amalthea/src/native.rs#L1770) | [1798](../../../amalthea/src/native.rs#L1798) | [1848](../../../amalthea/src/native.rs#L1848) | [1853](../../../amalthea/src/native.rs#L1853) |
+
+Both envelope routes use [the same spectrum resizing and transforms](../../../amalthea/src/native.rs#L630).
+For equal even lengths the portable inverse reads the original
+spectrum and the forward transform writes directly into the result.
+The Julia FFTW path uses a private input copy for the inverse.
+RustFFT uses its immutable-input interface and plan-specific scratch.
+The vector calculation applies the time window when writing each
+polarization. The scalar mode average first adds any Raman response.
+See [the numerical conventions](MATH.md#87-standalone-modal-projection)
+and [local comparison checks](TESTING.md#local-modal-comparisons).

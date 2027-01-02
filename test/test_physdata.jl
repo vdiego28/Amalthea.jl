@@ -4,7 +4,6 @@ using TestItems
 import Test: @test, @test_throws, @testset
 import Amalthea: PhysData
 
-@testset "All" begin
 @testset "Exceptions" begin
     @test_throws DomainError PhysData.ref_index(:HeBllo, 800e-9)
 end
@@ -51,20 +50,21 @@ end
 end
 
 @testset "glasses" begin
-    for g in PhysData.glass
-        @test (g == :SiO2 ? 
-                !isreal(PhysData.ref_index(g, 800e-9)) : # SiO2 ref index is complex
-                isreal(PhysData.ref_index(g, 800e-9)))
+    @testset "$g" for g in PhysData.glass
+        n = PhysData.ref_index(g, 800e-9)
+        @test isfinite(n) && real(n) > 1
+        @test isreal(n) == (g != :SiO2)
     end
     @test isreal(PhysData.ref_index(:SiO2, 800e-9, lookup=false))
 end
 
 @testset "gases" begin
-    for g in PhysData.gas
-        @test isreal(PhysData.ref_index(g, 800e-9))
-        @test isreal(PhysData.ref_index(g, 200e-9))
-        @test isreal(PhysData.ref_index(g, 800e-9, 10))
-        @test isreal(PhysData.ref_index(g, 200e-9, 10))
+    @testset "$gas" for gas in PhysData.gas
+        for λ in (200e-9, 800e-9)
+            n1, n10 = PhysData.ref_index.(gas, λ, (1, 10))
+            @test isreal(n1) && isreal(n10)
+            @test isfinite(n10) && 1 < real(n1) < real(n10)
+        end
     end
 end
 
@@ -84,8 +84,10 @@ end
     @test PhysData.n2(:HeB, 2) ≈ 7.125642212017554e-25
     @test PhysData.n2.(:HeB, [1, 2]) ≈ [3.5647815845144265e-25, 7.125642212017554e-25]
     @test PhysData.n2.([:HeB, :Ne], 1) ≈ [3.5647815845144265e-25, 6.416061508801999e-25]
-    for gas in PhysData.gas[2:end] # Don't have γ3 for Air
-        @test isreal(PhysData.n2(gas, 1))
+    @test_throws "no default γ3 source for material: Air" PhysData.n2(:Air, 1)
+    for gas in setdiff(PhysData.gas, (:Air,))
+        coefficient = PhysData.n2(gas, 1)
+        @test isreal(coefficient) && isfinite(coefficient) && real(coefficient) > 0
     end
 end
 
@@ -134,13 +136,13 @@ end
     P = range(0, 10, length=128)
     Plow = range(0, 0.1, length=128)
     Pfine = range(0, 0.01, length=128)
-    for g in PhysData.gas
+    @testset "$g" for g in PhysData.gas
         dens = PhysData.densityspline(g, Pmax=maximum(P))
         @test all(dens.(P) .≈ PhysData.density.(g, P))
+        @test all(>(0), diff(dens.(P)))
         dens = PhysData.densityspline(g, Pmax=maximum(Plow))
         @test all(dens.(Plow) .≈ PhysData.density.(g, Plow))
         @test all(isapprox.(dens.(Pfine), PhysData.density.(g, Pfine), rtol=1e-6))
     end
-end
 end
 end

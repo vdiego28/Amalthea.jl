@@ -43,6 +43,9 @@ import LinearAlgebra: norm
     S = Polarisation.Stokes(E)
     A, B, ellipse_angle, h_ellipse = Polarisation.ellipse(S)
     ell = Polarisation.ellipticity(S)
+    @test A ≈ cos(π/8) rtol=1e-14
+    @test B ≈ sin(π/8) rtol=1e-14
+    @test h_ellipse == 1
     @test isapprox(ellipse_angle, π/8, atol=1e-10)
     @test isapprox(ell, tan(π/8), atol=1e-10)
 end

@@ -365,44 +365,93 @@ function core_radius(afun)
     end
 end
 
-"""
-    zdw(mode)
+# A derivative can be small without changing sign. Check either side of
+# the reported zero, using a wider interval than the seeded solver's rtol.
+function _zdw_crossing(mode, z, λ, λmin, λmax)
+    ismissing(λ) && return false
+    β2 = Modes.dispersion_func(mode, 2; z)
+    for width in (1e-4, 1e-5)
+        # A fitted dispersion law can end between a root and a probe.
+        try
+            left = β2(wlfreq(max(λmin, λ * (1 - width))))
+            right = β2(wlfreq(min(λmax, λ * (1 + width))))
+            isfinite(left) && isfinite(right) || continue
+            return min(left, right) <= 0 <= max(left, right) && left != right
+        catch err
+            err isa DomainError || rethrow()
+        end
+    end
+    return false
+end
 
-Create stats function to capture the zero-dispersion wavelength (ZDW).
+# A large step can carry the seeded solver past a closer crossing. Search
+# outwards in short brackets so that a pair of zeros is less easily missed.
+function _zdw_nearby(mode, z, seed, λmin, λmax, distance)
+    step = 0.001 * seed
+    lo = hi = seed
+    for j in 1:100
+        width = min(j*step, distance)
+        left, right = max(λmin, seed-width), min(λmax, seed+width)
+        best = missing
+        for (a, b) in ((left, lo), (hi, right))
+            a < b || continue
+            λ = Modes.zdw(mode; z, λmin=a, λmax=b)
+            if _zdw_crossing(mode, z, λ, λmin, λmax) &&
+                    (ismissing(best) || abs(λ-seed) < abs(best-seed))
+                best = λ
+            end
+        end
+        ismissing(best) || return best
+        (width == distance || (left == λmin && right == λmax)) && break
+        lo, hi = left, right
+    end
+    return missing
+end
+
+function _zdw_tracker(mode, λmin, λmax)
+    last = Ref(missnan(Modes.zdw(mode; λmin, λmax)))
+    function track(z)
+        seed = last[]
+        if isfinite(seed)
+            λ = Modes.zdw(mode, seed; z, λmin, λmax)
+            valid = _zdw_crossing(mode, z, λ, λmin, λmax)
+            distance = valid ? abs(λ-seed) : Inf
+            if distance > 0.001 * seed
+                nearby = _zdw_nearby(mode, z, seed, λmin, λmax, distance)
+                ismissing(nearby) || return last[] = nearby
+            end
+            valid && return last[] = λ
+        end
+        λ = Modes.zdw(mode; z, λmin, λmax)
+        if _zdw_crossing(mode, z, λ, λmin, λmax)
+            return last[] = λ
+        end
+        return NaN
+    end
+end
+
+"""
+    zdw(mode; λmin=100e-9, λmax=3000e-9)
+    zdw(modes; λmin=100e-9, λmax=3000e-9)
+
+Track the zero-dispersion wavelength in the given interval independently for
+each mode. Start from a bracketed zero and follow its local continuation.
+For jumps over 0.1% or a failed search, look for a closer crossing in
+0.1% intervals up to 10% from the previous wavelength. Use the full
+interval as a fallback when neither local method finds a crossing.
+A missing crossing is reported as NaN and the last valid seed is retained.
 
 !!! warning
     Since [`Modes.zdw`](@ref) is based on root-finding of a derivative, this can be slow!
 """
 function zdw(mode::Modes.AbstractMode; λmin=100e-9, λmax=3000e-9)
-    λ00 = Modes.zdw(mode; λmin=λmin, λmax=λmax, z=0)
-    function addstat!(d, Eω, Et, z, dz)
-        d["zdw"] = missnan(Modes.zdw(mode, λ00; z=z))
-        λ00 = d["zdw"]
-    end
+    track = _zdw_tracker(mode, λmin, λmax)
+    (d, Eω, Et, z, dz) -> d["zdw"] = track(z)
 end
 
-"""
-    zdw(mode)
-
-Create stats function to capture the zero-dispersion wavelength (ZDW).
-
-!!! warning
-    Since [`Modes.zdw`](@ref) is based on root-finding of a derivative, this can be slow!
-"""
 function zdw(modes; λmin=100e-9, λmax=3000e-9)
-    λ00 = zeros(length(modes))
-    for (ii, mode) in enumerate(modes)
-        tmp = Modes.zdw(mode; λmin=λmin, λmax=λmax, z=0)
-        if ismissing(tmp)
-            λ00[ii] = λmin
-        else
-            λ00[ii] = tmp
-        end
-    end
-    function addstat!(d, Eω, Et, z, dz)
-        d["zdw"] = [missnan(Modes.zdw(modes[ii], λ00[ii]; z=z)) for ii in eachindex(modes)]
-        λ00 .= d["zdw"]
-    end
+    trackers = map(mode -> _zdw_tracker(mode, λmin, λmax), modes)
+    (d, Eω, Et, z, dz) -> d["zdw"] = [track(z) for track in trackers]
 end
 
 # convert missing to NaN

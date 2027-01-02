@@ -13,6 +13,8 @@ import subprocess
 import tempfile
 from typing import Any
 
+from audit_checks import WORK
+
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -126,12 +128,22 @@ def artifact(path: pathlib.Path) -> dict[str, Any]:
     return result
 
 
+def runtime_input(path: str) -> bool:
+    return path.startswith(("src/", "amalthea/src/")) or path in {
+        "Project.toml", "Manifest.toml", "deps/build.jl",
+        "amalthea/build.rs", "amalthea/Cargo.toml", "amalthea/Cargo.lock",
+        "amalthea/.cargo/config.toml",
+        "test/performance_audit/upstream/Project.toml",
+        "test/performance_audit/upstream/Manifest.toml",
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--output",
         type=pathlib.Path,
-        default=HERE / "results" / "baseline.json",
+        default=WORK / "baseline.json",
     )
     parser.add_argument(
         "--expected-amalthea",
@@ -145,13 +157,13 @@ def main() -> int:
 
     amalthea_commit = output("git", "rev-parse", "HEAD")
     upstream_commit = output("git", "rev-parse", "upstream/master")
-    status_lines = (output("git", "status", "--porcelain=v1") or "").splitlines()
-    dirty_paths = [line[3:] for line in status_lines if len(line) >= 4]
-    runtime_dirty = [
-        path
-        for path in dirty_paths
-        if path.startswith(("src/", "amalthea/src/", "Project.toml", "Manifest.toml"))
-    ]
+    # NUL delimiters retain Unicode and embedded newlines. Show both sides
+    # of a rename so a move out of src/ still invalidates the capture.
+    status = output("git", "status", "--porcelain=v1", "-z", "--no-renames",
+                    "--untracked-files=all")
+    status_lines = [line for line in (status or "").split("\0") if line]
+    dirty_paths = [line[3:] for line in status_lines]
+    runtime_dirty = [path for path in dirty_paths if runtime_input(path)]
 
     julia_probe = output(
         "julia",
@@ -247,6 +259,8 @@ def main() -> int:
         problems.append("Amalthea HEAD differs from the frozen baseline")
     if not data["baseline"]["upstream_commit_matches"]:
         problems.append("upstream/master differs from the frozen upstream baseline")
+    if status is None:
+        problems.append("git status failed")
     if runtime_dirty:
         problems.append("runtime source or dependency metadata is dirty")
     if not data["artifacts"]["portable_release"]["exists"]:

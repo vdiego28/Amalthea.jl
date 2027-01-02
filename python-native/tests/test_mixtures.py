@@ -1,8 +1,6 @@
 import gc
 import json
 import math
-import os
-from pathlib import Path
 import threading
 import tomllib
 import weakref
@@ -10,7 +8,9 @@ import weakref
 import numpy as np
 import pytest
 
-from amalthea_native import prop_capillary, solve_precon, _native, IonRateADK, IonRatePPTAccel
+from _checks import check_scalar_backend, complex_field, oracle_root, relative
+from _profiles import check_interval, check_setup
+from amalthea_native import prop_capillary, IonRateADK, IonRatePPTAccel
 from amalthea_native.capillary import _Capillary
 from amalthea_native import materials
 
@@ -27,16 +27,10 @@ NAMES += [f'N2H2-{kind}-real' for kind in ('plasma','plasma-preion','plasma-N2',
 NATIVE={'ArNe','ArNe-no-Ne','ArNe-no-kerr','Ar-single','Ar-split','ArNe-fourth','ArNe-reduced','N2H2-no-raman'}
 
 
-def relative(a,b):return np.linalg.norm(a-b)/max(np.linalg.norm(b),1e-300)
-
-
-def field(path):
-    data=np.loadtxt(path);n=data.shape[1]//2
-    return data[:,:n]+1j*data[:,n:]
-
-
 def pressure(name):
-    return dict(zero=0.,one=1.,two=2.,**{'half-Ar':materials.pressure('Ar',materials.density('Ar',2.)/2)},
+    if name == 'half-Ar':
+        return materials.pressure('Ar', materials.density('Ar', 2.) / 2)
+    return dict(zero=0.,one=1.,two=2.,
                 rise=(2.,4.),multi=([0.,.00007,LENGTH],[1.,2.,1.5]),
                 callable=lambda z:1.+.3*math.sin(math.pi*z/LENGTH)+.1*(z/LENGTH)**2)[name]
 
@@ -44,87 +38,85 @@ def pressure(name):
 def setup(root):
     kw=tomllib.loads((root/'parameters.toml').read_text())
     rname=kw.pop('radius_profile');ps=tuple(pressure(p) for p in kw.pop('pressure_profiles'))
+    assert rname in ('constant', 'curved')
     radius=125e-6 if rname=='constant' else lambda z:125e-6*(1+.1*math.sin(math.pi*z/LENGTH)+.05*(z/LENGTH)**2)
     return (radius,LENGTH,kw.pop('gases'),ps),kw
 
 
 @pytest.fixture
 def oracle():
-    value=os.environ.get('AMALTHEA_MIXTURE_CAPILLARY_ORACLE')
-    if value is None:pytest.skip('set AMALTHEA_MIXTURE_CAPILLARY_ORACLE for mixture acceptance')
-    return Path(value)
+    return oracle_root("MIXTURE_CAPILLARY")
+
+
+def check_trajectory(root, result, suffix, backend, step):
+    controls = tomllib.loads((root / f'{suffix}-controls.toml').read_text())
+    endpoints = np.loadtxt(root / f'{suffix}-accepted.txt')
+    assert controls['dt'] == step and controls.get('max_dt', step) == step
+    assert controls['rtol'] == (1e-6 if suffix == 'default' else 1e-9)
+    assert controls.get('atol', 1e-12) == (1e-10 if suffix == 'default' else 1e-12)
+    assert endpoints.shape == (controls['accepted'],) and controls['rejected'] >= 0
+    assert np.isfinite(endpoints).all() and 0 < endpoints[0] <= step
+    assert endpoints[-2] <= LENGTH < endpoints[-1]
+    assert np.all(np.diff(endpoints) > 0)
+    check_scalar_backend(result, backend, requested='auto' if suffix == 'default' else backend)
+    assert result.metadata['locextrap'] == ('fourth' not in root.name)
+    np.testing.assert_array_equal(result.z, np.loadtxt(root / f'{suffix}-z.txt'))
+    if suffix == 'fixed':
+        assert result.metadata['rejected_steps'] == controls['rejected'] == 0
+        np.testing.assert_array_equal(result.metadata['accepted_positions'], endpoints)
+    error = relative(result.field, complex_field(root / f'{suffix}.txt'))
+    print(root.name, backend, suffix, 'error', error, 'Python steps',
+          result.metadata['accepted_steps'], result.metadata['rejected_steps'],
+          'Julia steps', controls['accepted'], controls['rejected'])
+    return error
 
 
 @pytest.mark.parametrize('name,backend',[(name,backend) for name in NAMES
     for backend in (('python','native') if name.rsplit('-',1)[0] in NATIVE else ('python',))])
-def test_independent_mixture(oracle,name,backend,monkeypatch,tmp_path):
-    monkeypatch.setenv('XDG_CACHE_HOME',str(tmp_path))
-    root=oracle/name;args,kw=setup(root);model=_Capillary(*args,**kw,backend=backend)
-    initial=field(root/'initial.txt')[:,0];errors={'input':relative(model.initial,initial)}
-    for i in range(1,5):
-        z,area,beta1,beta0,*density=np.loadtxt(root/f'material-{i}.txt')
-        data=np.loadtxt(root/f'setup-{i}.txt');operator=data[:,2]+1j*data[:,3]
-        if backend=='python':
-            actual=model.rhs(z,initial)
-        else:
-            function=_native.real_rhs if model.grid.is_real else _native.envelope_rhs
-            actual=np.asarray(function(operator.tolist(),initial.tolist(),model.native_config()))
-        errors[f'rhs-{i}']=relative(actual,data[:,0]+1j*data[:,1])
-        errors[f'density-{i}']=relative(model.density,density)
-        errors[f'area-{i}']=relative(model.area,area)
-        errors[f'beta1-{i}']=relative(model.mode.dispersion(1,model.omega0,z=z),beta1)
-        errors[f'beta0-{i}']=relative(model.mode.beta(model.omega0,z=z),beta0)
-        neff=data[:,4]+1j*data[:,5]
-        errors[f'neff-{i}']=relative(model.mode.neff(model.grid.omega[model.grid.sidx],z=z),neff[model.grid.sidx])
-        for j,response in enumerate(model.responses,1):
-            if response.h is not None:
-                errors[f'raman-{i}-{j}']=relative(response.h,np.loadtxt(root/f'raman-{i}-{j}.txt'))
-        if model.variable:
-            with monkeypatch.context() as patch:
-                patch.setattr(model.mode,'neff',lambda omega,**kwargs:neff[model.grid.sidx])
-                patch.setattr(model.mode,'dispersion',lambda *args,**kwargs:beta1)
-                patch.setattr(model.mode,'beta',lambda *args,**kwargs:beta0)
-                errors[f'linear-same-input-{i}']=relative(model.linear_operator(z),operator)
-    print(name,backend,'setup',errors);assert max(errors.values())<1e-13
-    if backend=='python':
-        operators=field(root/'linear-samples.txt');positions=np.loadtxt(root/'linear-positions.txt')
-        transferred=dict(zip(positions,operators.T))
-        result=solve_precon(model.rhs,lambda z:transferred[z],initial,STEP,dt=STEP,min_dt=STEP,max_dt=STEP,
-                            rtol=1e-9,atol=1e-12,saveN=7,step_filter=model.window,locextrap=kw['locextrap'])
-    else:
-        short=_Capillary(args[0],STEP,*args[2:],**kw,backend=backend,init_dz=STEP,min_dz=STEP,
-                          max_dz=STEP,rtol=1e-9,atol=1e-12)
-        short.initial=initial.copy();short.linop=operator.copy()
-        result=short.solve_native(STEP)
-    np.testing.assert_array_equal(result.z,np.loadtxt(root/'interval-z.txt'))
-    error=relative(result.field,field(root/'interval.txt'));print(name,backend,'interval',error);assert error<1e-13
-    for fixed in (True,False):
-        suffix='fixed' if fixed else 'adaptive'
-        dz=STEP
-        if not fixed and name=='N2H2-plasma-gradient-real':
-            suffix='adaptive-fine';dz=1e-6
-        result=prop_capillary(*args,**kw,backend=backend,init_dz=dz,min_dz=dz if fixed else 1e-15,
-                              max_dz=dz,rtol=1e-9,atol=1e-12)
-        np.testing.assert_array_equal(result.z,np.loadtxt(root/f'{suffix}-z.txt'))
-        error=relative(result.field,field(root/f'{suffix}.txt'))
-        print(name,backend,suffix,error);assert error<1e-6
-        assert result.metadata['backend']==backend
+def test_independent_mixture(oracle, name, backend, monkeypatch, ppt_cache):
+    monkeypatch.setenv('XDG_CACHE_HOME', ppt_cache)
+    root = oracle / name
+    args, kw = setup(root)
+    model = _Capillary(*args, **kw, backend=backend)
+    assert model.is_mixture
+    assert model.grid.is_real == name.endswith('-real')
+    assert kw['locextrap'] == ('fourth' not in name)
+    assert model.variable == ('gradient' in name or 'callable' in name)
+    assert model.native_eligible == (name.rsplit('-', 1)[0] in NATIVE)
+    active = name.startswith(('N2H2', 'molecular-three')) and 'no-raman' not in name
+    raman = [active] * len(args[2])
+    if 'plasma' in name:
+        nitrogen, hydrogen = model.responses
+        assert (nitrogen.plasma is not None) == ('plasma-H2' not in name)
+        assert (hydrogen.plasma is not None) == ('plasma-N2' not in name)
+    initial = check_setup(root, model, monkeypatch, backend, raman=raman)
+    short = None
+    if backend == 'native':
+        short = _Capillary(args[0], STEP, *args[2:], **kw, backend=backend, init_dz=STEP,
+                           min_dz=STEP, max_dz=STEP, rtol=1e-9, atol=1e-12)
+    check_interval(root, model, initial, STEP, kw['locextrap'], native=short)
+    # The mixed-plasma gradient has its own adaptive refinement gate below.
+    paths = ['fixed'] if name == 'N2H2-plasma-gradient-real' else ['fixed', 'adaptive']
+    for suffix in paths:
+        result = prop_capillary(*args, **kw, backend=backend, init_dz=STEP, max_dz=STEP,
+                                min_dz=STEP if suffix == 'fixed' else 1e-15, rtol=1e-9, atol=1e-12)
+        assert check_trajectory(root, result, suffix, backend, STEP) < 1e-6
 
 
 def test_mixture_oracle_effects_and_split_equivalence(oracle):
     for grid in ('env','real'):
         for baseline,controls in [('ArNe',['ArNe-no-Ne','ArNe-no-kerr','ArNe-gradient','ArNe-callable','ArNe-thg']),
                                  ('N2H2',['N2H2-no-raman','N2H2-no-kerr','N2H2-components','N2H2-hot','N2H2-gradient'])]:
-            base=field(oracle/f'{baseline}-{grid}'/'adaptive.txt')
+            base=complex_field(oracle/f'{baseline}-{grid}'/'adaptive.txt')
             for control in controls:
-                effect=relative(field(oracle/f'{control}-{grid}'/'adaptive.txt'),base)
+                effect=relative(complex_field(oracle/f'{control}-{grid}'/'adaptive.txt'),base)
                 print(grid,baseline,control,'effect',effect);assert effect>1e-5
-        error=relative(field(oracle/f'Ar-split-{grid}'/'adaptive.txt'),field(oracle/f'Ar-single-{grid}'/'adaptive.txt'))
+        error=relative(complex_field(oracle/f'Ar-split-{grid}'/'adaptive.txt'),complex_field(oracle/f'Ar-single-{grid}'/'adaptive.txt'))
         print(grid,'split-gas equivalence',error);assert error<1e-6
     for baseline,control in [('N2H2','N2H2-plasma'),('N2H2','N2H2-plasma-N2'),('N2H2','N2H2-plasma-H2'),
                              ('N2H2-plasma','N2H2-plasma-preion'),('N2H2-plasma','N2H2-plasma-gradient'),
                              ('N2H2-plasma','N2H2-plasma-nothg')]:
-        effect=relative(field(oracle/f'{control}-real'/'adaptive.txt'),field(oracle/f'{baseline}-real'/'adaptive.txt'))
+        effect=relative(complex_field(oracle/f'{control}-real'/'adaptive.txt'),complex_field(oracle/f'{baseline}-real'/'adaptive.txt'))
         print(baseline,control,'effect',effect);assert effect>1e-5
 
 
@@ -138,9 +130,11 @@ def test_mixture_native_callbacks_and_single_species(envelope,monkeypatch):
     for backend in ('auto','native'):
         actual=prop_capillary(125e-6,LENGTH,('Ar','Ne'),(2.,1.),**options,backend=backend)
         assert relative(actual.field,reference.field)<1e-13
-        assert actual.metadata['backend']=='native'
+        check_scalar_backend(actual, 'native', requested=backend)
         one=prop_capillary(125e-6,LENGTH,('Ar',),(2.,),**options,backend=backend)
+        check_scalar_backend(one, 'native', requested=backend)
         assert relative(one.field,single.field)<1e-6
+        assert relative(actual.field, one.field) > 1e-5
 
 
 @pytest.mark.parametrize('envelope',[False,True])
@@ -158,12 +152,14 @@ def test_species_profiles_and_response_refresh(envelope,tmp_path):
         assert model.density[1]==materials.density('H2',changing(z))
         assert relative(model.responses[1].h,model.density[1]*model.responses[1].raman_response(model.density[1]))<1e-13
     assert relative(model.responses[1].h,h0)>1e-5
+    seen.clear()
     result=prop_capillary(125e-6,LENGTH,('N2','H2'),ps,**opts)
-    assert result.metadata['backend']=='python' and 'profiles' in result.metadata['backend_reason']
+    check_scalar_backend(result, 'python', requested='auto')
+    assert 'profiles' in result.metadata['backend_reason']
     assert any(0<z<STEP for z,_ in seen) and any(z>LENGTH for z,_ in seen)
     assert all(thread==threading.get_ident() for _,thread in seen)
     count=len(seen)
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(NotImplementedError, match='mixtures'):
         prop_capillary(125e-6,LENGTH,('N2','H2'),ps,**opts,backend='native')
     assert len(seen)==count
     ps[0]=(50.,60.)
@@ -198,7 +194,8 @@ def test_invalid_gas_collection(bad):
 
 @pytest.mark.parametrize('bad',[2.,(),(2.,),[2.,1.,3.],lambda z:[2.,1.],np.array(2.)])
 def test_invalid_mixture_pressure_count(bad):
-    with pytest.raises(ValueError):prop_capillary(125e-6,LENGTH,('Ar','Ne'),bad,**BASE)
+    with pytest.raises(ValueError, match='mixture'):
+        prop_capillary(125e-6,LENGTH,('Ar','Ne'),bad,**BASE)
 
 
 @pytest.mark.parametrize('bad,exception',[
@@ -214,7 +211,7 @@ def test_invalid_species_options(bad,exception):
 
 @pytest.mark.parametrize('bad',[[1.],complex(1),np.nan,np.inf,-1.])
 def test_mixture_profile_invalid_result(bad):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match='pressure'):
         prop_capillary(125e-6,LENGTH,('Ar','Ne'),(2.,lambda z:bad),**BASE)
 
 
@@ -242,19 +239,17 @@ def test_mixture_exceptions_and_teardown():
         prop_capillary(125e-6,LENGTH,('Ar','H2'),(2.,0.),**BASE)
 
 
-def test_mixed_plasma_gradient_adaptive_refinement(oracle,monkeypatch,tmp_path):
-    monkeypatch.setenv('XDG_CACHE_HOME',str(tmp_path))
-    root=oracle/'N2H2-plasma-gradient-real';args,kw=setup(root)
-    for suffix,dz in [('adaptive',1e-5),('adaptive-refined',2.5e-6),('adaptive-fine',1e-6)]:
-        result=prop_capillary(*args,**kw,backend='python',init_dz=dz,max_dz=dz,rtol=1e-9,atol=1e-12)
-        error=relative(result.field,field(root/f'{suffix}.txt'))
-        controls=tomllib.loads((root/f'{suffix}-controls.toml').read_text())
-        print('mixture adaptive refinement',suffix,'error',error,'Python steps',
-              result.metadata['accepted_steps'],result.metadata['rejected_steps'],'Julia steps',
-              controls['accepted'],controls['rejected'])
-        assert result.metadata['rejected_steps']>0
-        if suffix=='adaptive-fine':assert error<1e-6
-    default=prop_capillary(*args,**kw)
-    error=relative(default.field,field(root/'default.txt'))
-    print('mixture default adaptive',error);assert error<1e-6
-    assert default.metadata['backend']=='python'
+def test_mixed_plasma_gradient_adaptive_refinement(oracle, monkeypatch, ppt_cache):
+    monkeypatch.setenv('XDG_CACHE_HOME', ppt_cache)
+    root = oracle / 'N2H2-plasma-gradient-real'
+    args, kw = setup(root)
+    errors = []
+    for suffix, dz in [('adaptive', 1e-5), ('adaptive-refined', 2.5e-6), ('adaptive-fine', 1e-6)]:
+        result = prop_capillary(*args, **kw, backend='python', init_dz=dz, max_dz=dz,
+                                rtol=1e-9, atol=1e-12)
+        errors.append(check_trajectory(root, result, suffix, 'python', dz))
+        assert result.metadata['rejected_steps'] > 0
+    # Adaptive step histories can differ. The fine run is the acceptance case.
+    assert errors[-1] < 1e-6
+    default = prop_capillary(*args, **kw)
+    assert check_trajectory(root, default, 'default', 'python', 1e-4) < 1e-6

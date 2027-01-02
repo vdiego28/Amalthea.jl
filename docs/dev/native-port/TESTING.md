@@ -1,86 +1,65 @@
-# Native-Rust Backend Port — Testing & Equivalence
+# Native Rust backend testing and equivalence
 
-> Status: design doc for the phased port. Phases 0-8 are implemented and
-> passing (see `docs/dev/native-port/PORT_LOG.md`) — the native-Rust backend
-> port is complete, and the follow-on scope phases (BACKLOG.md Phases D-I,
-> all ✅ 2026-07-08) extended it to essentially every configuration the
-> high-level API can construct. The testing discipline below (tolerance
-> tiers, fixed-step full-solve, non-vacuousness / triangulation) applied
-> unchanged to all of them.
-> Companion docs: [ARCHITECTURE.md](ARCHITECTURE.md), [MATH.md](MATH.md),
-> [PORT_LOG.md](PORT_LOG.md).
-
-Every phase ships **only** when an equivalence test proves the native path
-reproduces the Julia path within the tolerance tier justified below. The Julia
-path is the **oracle** — this is the central reason it is retained as a fallback
-(ARCHITECTURE §4.3).
+Use these checks for the [resident engine and its fallbacks](ARCHITECTURE.md)
+and the [numerical methods](MATH.md). The [support matrix](NATIVE_SUPPORT_MATRIX.md)
+lists current configurations. See the [test register](../TEST_AUDIT_LOG.md#review-register)
+for coverage, changes and measured exceptions and the
+[work log](PORT_LOG.md) for dated runs.
 
 ## 1. How to write an equivalence `@testitem`
 
-Mirror `test/test_stepper_rust.jl`. Every Rust test is a `@testitem` tagged
-`:rust` with a **skip-guard** so a fresh clone without the built `.so` skips
-(not fails):
+Start with [a complete mode-average case](../../../test/test_native_phase1.jl)
+or the [shared spatial comparisons](../../../test/native_spatial.jl).
+Put a named `@testitem` in a [maintained root](../../../test/test_roots.txt)
+and give it exactly one [group tag](../../../test/test_groups.txt).
+Use `tags=[:rust]` for native equivalence. Add a timing estimate in
+`test/GROUP_test_timings.txt`. For multi-item files use a separate
+`file.jl::item name` entry per case. The [manifest check](../../../test/test_test_manifest.jl)
+compares serial discovery with the scheduler. Import the Amalthea
+names you use inside the item or an included helper. Both Julia
+entry points [start discovery](../../../test/run_test_roots.jl) inside
+each listed directory. TestItemRunner supplies `Test` there. It only
+imports the package automatically when it sees the project file
+at the discovery root.
 
-```julia
-using TestItems
+Keep other checkouts, Julia depots and temporary scripts outside the
+test directories. TestItemRunner parses Julia files before it applies
+name and tag filters. A direct `@run_package_tests` invocation from the
+project root also scans unrelated Julia files in the checkout.
+Use the serial or parallel commands in [§5](#5-commands) when checking
+the maintained suite.
 
-@testitem "Native <phase> equivalence" tags=[:rust] begin
-    import Test: @test, @testset
-    using Amalthea
-    import Logging: with_logger, NullLogger
-    import LinearAlgebra: norm
-
-    # ── skip guard (copy verbatim) ──────────────────────────────────────────
-    libname = if Sys.iswindows(); "amalthea.dll"
-              elseif Sys.isapple(); "libamalthea.dylib"
-              else; "libamalthea.so"; end
-    libpath = joinpath(@__DIR__, "..", "amalthea", "target", "release", libname)
-    if !isfile(libpath)
-        @warn "Skipping: shared library not found at $libpath. " *
-              "Build with `cargo build --release` in amalthea/."
-        return
-    end
-
-    # ── run BOTH paths and compare the final spectrum ───────────────────────
-    @testset "<geometry> equivalence" begin
-        args = (radius, L, gas, pres)
-        kw = (; λ0, τfwhm=τ, energy, modes=:HE11, loss=false,
-                saveN=2, trange=0.5e-12, λlims=(200e-9, 4e-6))
-
-        out_julia = withenv("AMALTHEA_USE_RUST_NATIVE" => "0") do
-            with_logger(NullLogger()) do
-                prop_capillary(args...; kw...)
-            end
-        end
-        out_rust = withenv("AMALTHEA_USE_RUST_NATIVE" => "1") do
-            with_logger(NullLogger()) do
-                prop_capillary(args...; kw...)
-            end
-        end
-
-        rel = norm(out_rust["Eω"][:,end] - out_julia["Eω"][:,end]) /
-              norm(out_julia["Eω"][:,end])
-        @test rel < 1e-6        # tier — see §2, justify per phase
-    end
-end
-```
-
-Notes:
-
-- Toggle **both** paths explicitly via `withenv`, never by relying on the
-  default or mutating global state. Native defaults on, so omitting the
-  `"0"` around the oracle produces a vacuous native-vs-native comparison.
-- `prop_capillary` **requires** `λlims`; it does **not** accept `stepfun`,
-  `rtol`, or `atol` as kwargs (learned the hard way — see PORT_LOG seed).
-- Compare the final-z spectrum `Eω[:,end]`. For stronger checks also compare an
-  intermediate save and a derived observable (e.g. spectral energy).
-- Prove the feature under test changes the explicit Julia oracle by more than
-  the comparison tolerance. The CUDA test failed this rule: a zero-nonlinearity
-  backend passed because its `1e-3` tolerance exceeded the entire `4.5e-4`
-  nonlinear effect.
-- Place the file in `test/` and register any new testitem in the corresponding
-  `test/*_test_timings.txt` manifest used by the parallel CI scheduler.
-  The serial `@run_package_tests` runner discovers testitems automatically.
+1. Guard optional native execution with `@test_skip` when the library
+   is absent. A recorded native gate builds the checkout and checks
+   the loaded library before running these tests. A silent early
+   return hides missing coverage.
+2. Use [scoped backend controls](../../../test/backend_controls.jl).
+   Clear inherited flags for setup. When testing public entry points,
+   use `observed_solve` to check both the requested configuration and
+   the stepper actually constructed. For a constructor rejection use
+   `check_ineligible` with the specific reason. An earlier guard, a
+   different exception or an ordinary return must fail that check.
+   Build independent rate handles for the Julia oracle and the
+   native solve. Use identical grids,
+   deterministic inputs, FFT settings and thread counts.
+3. Use [the numerical helpers](../../../test/native_comparison.jl)
+   for a matched step and a fresh trajectory. `compare_fixed` checks
+   accepted progress, resident dispatch, field shape and the accepted
+   and interpolated endpoints. Provide an explicit response-off
+   control when the analytic linear solution does not isolate the
+   term. Keep adaptive, rejected-trial and dense-output coverage for
+   changes that affect those paths. Release any additional native
+   handles in `finally`.
+4. Check signal strength independently. The feature must move the
+   Julia result by more than the comparison tolerance and the native
+   result must separate from the control too. A previous GPU comparison
+   accepted a missing nonlinear term because the entire effect was
+   4.5e-4 and the tolerance was 1e-3. Compare the full complex field
+   at intermediate saves and the end. Include an independent physical
+   observable where available.
+5. Record actual errors, effect sizes, selected backend, omissions and
+   the reason for each limit. Preserve a reproducible failure and a
+   linked issue for an uncovered product defect.
 
 ### Backend observability and dispatch gates
 
@@ -107,48 +86,39 @@ tier than its math allows is hiding a bug.
 
 | Tier | Threshold | When it applies | Example (wired) |
 |------|-----------|-----------------|-----------------|
-| **bitwise** | `== 0.0` | identical IEEE-754 formula **and** identical Float64 inputs | Marcatili neff (`test_dispersion_rust.jl`) |
+| **exact** | `==`, or compare reinterpreted bits for signed zero | identical formula and Float64 inputs | Marcatili neff (`test_dispersion_rust.jl`) |
 | **reassociation** | `~1e-13` | same formula, summation/BLAS order differs (FFTW parity, QDHT, dot products) | QDHT (`test_qdht_rust.jl`), Zeisberger (~1e-12) |
 | **method/spline** | `~1e-8` | LUT/spline interpolation or a different-but-equivalent algorithm | PPT ionization (`test_ionisation_rust.jl`) |
-| **FFT-method + floor** | `~1e-6` | FFT method differences **and** the run-to-run nondeterminism floor (§3) | RK45 stepper (`test_stepper_rust.jl`) |
-| **deliberate divergence** | `~1e-4` (config-dependent) | Rust computes a *more accurate* value than Julia's own oracle on purpose, and the resulting small systematic (non-random) offset accumulates coherently over propagation length/bandwidth | Phase 7 β1(z) (`test_native_zdep_linop.jl`, see `BETA1_ANALYTIC.md`) |
+| **trajectory** | `~1e-6` | accumulated method and controller differences, subject to §3 and the feature control | RK45 stepper (`test_stepper_rust.jl`) |
+| **deliberate divergence** | configuration-dependent | A demonstrated difference in reference methods accumulates coherently over propagation length and bandwidth. Record an independent comparison. | Historical [Phase 7 β₁ study](BETA1_ANALYTIC.md). Current graded profiles use the same chain rule. |
 | **different backend** | `~1e-8`-`1e-6` (config-dependent) | Two configs in the *same* comparison legitimately execute on different steppers (one `NativeIneligible`, one not) — as of Phase 8 this is possible for the first time, since native is the default rather than opt-in | `test_mixtures.jl` (mixture vs single-gas), `test_tapers.jl` (Function-radius vs constant-radius) |
 
-This last tier is different in kind from the others: it is not "we haven't
-converged Rust to match Julia yet," it is "Rust and Julia will never
-converge further, because Rust is right and Julia's own value has a real,
-repeatable, tiny error against the true derivative." Before reaching for
-this tier, do the two checks that prove it isn't secretly the other three
-tiers in disguise: (1) a `kerr=false`/linear-only control run should show
-the *same* magnitude as the full nonlinear run (proves it's not a bug in
-some other piece of the RHS), and (2) an independent BigFloat/higher-precision
-ground truth should confirm Rust's value, not just Julia's, is the accurate
-one. See `BETA1_ANALYTIC.md` §4 for a worked example of both checks.
-
-**Per-phase target.** Because the native port binds the **same FFTW** (so
-transforms are bit-parity) and copies Julia's coefficient arrays in, most phases
-should land in the **reassociation tier (~1e-13)** for a single deterministic
-step. Whole-`solve` comparisons that accumulate many adaptive steps fall to the
-**~1e-6 floor tier** (§3). State both numbers in the PORT_LOG entry: the
-single-step tightness (proves the math) and the full-run tolerance (proves the
-trajectory).
+Use the deliberate-divergence tier only after comparing a matched
+linear-only solve and checking the underlying value independently at
+higher precision. The [β₁ derivation](BETA1_ANALYTIC.md) explains why a
+consistent offset across the propagation can build up. Measure these
+controls for the actual configuration and record both step and trajectory
+errors in the work log.
 
 ## 3. The run-to-run nondeterminism floor (critical)
 
-**The Julia stepper alone varies ~2e-8 run-to-run** for a typical capillary
-setup, even single-threaded, because FFTW's summation order is not reproducible
-across invocations. This is a hard floor: **no equivalence threshold for a full
-`solve` can sit below ~2e-8**, regardless of how perfect the native code is.
-This is why `test_stepper_rust.jl` uses `1e-6` (comfortably above the floor),
-not `1e-10` (numerically impossible).
+Earlier adaptive capillary runs varied by about 2e-8. Sensitivity
+depends on FFT planning, cancellation in the embedded estimate, step
+history and the position at which the solution is observed. A fixed-step
+comparison on the same grid can reach much closer agreement.
 
-Two consequences for the port:
-1. **Full-run equivalence tests use the ~1e-6 tier.** Do not tighten them below
-   the floor; a "failing" test there is measuring FFTW noise, not a port bug.
-2. **For tight per-step checks**, compare a **single deterministic RHS/step
-   evaluation** (same input field, one `fbar!`/one `step!`) rather than a full
-   adaptive run. A single evaluation has no accumulated step-sequence divergence
-   and should hit ~1e-13. This is the test that actually proves the math is right.
+- Check that the trial was accepted and advanced the solution. If the
+  controller rejects it, verify the original time and field, check its
+  next proposal and compare a successful retry at one common smaller
+  step. Equal unchanged inputs give zero error on a rejected trial.
+- Pin both step-size limits for a separate trajectory comparison.
+  Compare at the same physical positions. `RK45.solve` advances until
+  the first accepted point strictly beyond the target. Retain coverage
+  of that accepted state and check interpolation at the requested
+  distance separately. See the [variable spatial operator finding](../TEST_AUDIT_LOG.md#2026-12-27--variable-spatial-dense-output).
+- Check public adaptive behavior and interpolation with matching output
+  grids. Around cancellation, use the fixed sequence to diagnose errors.
+  In either case verify the isolated signal exceeds the agreement limit.
 
 ### Tighter local checks
 For local debugging, pin FFTW to one thread and `:estimate` planning to reduce
@@ -157,8 +127,16 @@ For local debugging, pin FFTW to one thread and `:estimate` planning to reduce
 ```julia
 import FFTW
 FFTW.set_num_threads(1)
-# tests already use :estimate planning (see CLAUDE.md)
+# The Julia test runner uses :estimate planning.
 ```
+
+For a paired replay, also match the initial Julia FFTW wisdom. Use
+separate, empty scratch directories or copy the same saved
+`FFTWcache_1threads` into each before starting fresh processes. Keep
+a digest of the starting file. `Utils.loadFFTwisdom` can import
+previous plans even in estimate mode and `Utils.saveFFTwisdom` writes
+the updated plans during setup. `AMALTHEA_NATIVE_FFTW_WISDOM` controls
+the Rust cache independently.
 
 The step controller also matters: once two paths' `err` estimates differ by even
 1 ULP near an accept/reject boundary, they take different step sequences and
@@ -178,16 +156,8 @@ different points in space, not detecting a state-accumulation bug. Confirmed
 by forcing `max_dt=min_dt=dt` on both steppers: agreement collapsed to
 ~1e-17 all the way to `flength`.
 
-**Recommended full-run test shape (adopted in `test_native_phase{1,2}.jl`):**
-construct both steppers with `max_dt=dt, min_dt=dt` for the full-solve
-testset specifically (leave the single-step testset as-is). This forces an
-identical step-size sequence — sidestepping the adaptive-path-divergence
-confound entirely — while still exercising genuine multi-step state
-accumulation, which is what the full-run tier is supposed to test. Apply this
-to every future phase's full-solve test, not just the ones where it happens to
-bite (Phase 1/2b's `err` values were "healthy" — far from the cancellation
-floor — so their raw-`yn` full-solve tests happened to pass anyway; that's
-coincidence of regime, not immunity to the same mechanism).
+See the [shared comparisons](../../../test/native_comparison.jl)
+for accepted steps, fixed trajectories, controls and worker parity.
 
 ## 4. Per-phase acceptance criteria
 
@@ -197,10 +167,10 @@ coincidence of regime, not immunity to the same mechanism).
 | 1 | ✅ done | mode-avg + Kerr `prop_capillary(:HE11)`, RealGrid | `test/test_native_phase1.jl` | <1e-13 (achieved) | 2.75e-16 (fixed dt) |
 | 2 | ✅ done | EnvGrid Kerr (2a) + plasma/RealGrid (2b) | `test/test_native_phase2.jl` | <1e-13 (achieved) | 3.19e-17 / 2.73e-16 (fixed dt) |
 | 3 | ✅ done | radial + resident QDHT (RealGrid + scalar Kerr) | `test/test_native_radial.jl` | 1.1e-17 (achieved) | 1.3e-16 (fixed dt) |
-| 4 | ✅ done | Raman (carrier SDO, thg=true, all-SDO eligibility) | `test/test_native_raman.jl` | 0.0 (see note) | 4.2e-8 (achieved) |
+| 4 | ✅ done | Raman (carrier SDO, thg=true, all-SDO eligibility) | `test/test_native_raman.jl` | <1e-13 at the short retry and <1e-8 at 1 mm | <1e-6 with a Kerr-only control |
 | 5 | ✅ done | modal + overlap cubature (`HE,n=1`, `full=false`, Kerr-only) | `test/test_native_modal.jl` | 1.4e-19 (achieved; ~1e-10 tier) | 4.0e-16 (achieved; fixed dt) |
 | 6 | ✅ done | free-space 3-D FFT (RealGrid, const_norm_free, Kerr-only) | `test/test_native_free.jl` | 7.05e-18 (achieved) | 5.01e-17 (achieved; fixed dt) |
-| 7 | ✅ done | z-dependent linop (mode-avg, graded-core, two-point pressure gradient) | `test/test_native_zdep_linop.jl` | <1e-9 (β1 vs BigFloat truth, achieved); ~1e-12 (`dtn`/`err`, achieved) | <1e-3 tier (measured ~2.7e-7 post-Phase-8-precision-fix, deliberate-divergence, see §2) |
+| 7 | ✅ done | z-dependent linop (mode-avg, graded-core pressure gradients) | `test/test_native_zdep_linop.jl` | <1e-14 for β₁ against a 1024-bit derivative and <1e-10 on the accepted retry | <1e-6 for the two argon profiles with linear controls |
 | 8 | ✅ done | default-flip: existing suite green with native as default | `test/test_native_phase8.jl` + full suite | — | 46590 pass / 0 fail / 0 error / 12 broken (pre-existing), 46602 total |
 | S5.3 | ✅ done | order-5 dense output + deferred FSAL carry on Julia/CPU-native; measured CUDA order-4 fallback | `test/test_native_dense_order5.jl` | CPU order → 5; CUDA order → 4; native-vs-Julia ~1e-17 | full gate green |
 
@@ -216,30 +186,28 @@ standalone before implementing, not assumed. In practice the achieved
 number (1.4e-19) came in far under even the tight tier at this problem size;
 the ~1e-10 ceiling is the honest one to keep asserting.
 
-Phase 4's single-step result (`0.0`, exact) is **not a vacuous test** — verified
-via a three-cell diagnostic (PORT_LOG 2026-07-01): Raman's raw per-step RHS
-contribution is ~2e-16 relative to Kerr's at these test parameters (right at
-the FP floor for a single 1cm z-step — physically expected, since
-Raman-induced spectral changes are cumulative over propagation, unlike Kerr
-self-phase-modulation). The full-solve testset is the meaningful gate and is
-self-validating: it independently asserts Raman changes the Julia oracle's
-result (1.1e-4, far above any noise floor) *before* asserting Rust matches
-Julia on that changed result (4.2e-8). Any future Raman-adjacent full-solve
-test should include the same "does this feature actually change the
-reference result" sanity assertion — a passing comparison between two paths
-that both silently exclude the feature under test proves nothing.
+The Phase 4 carrier comparison requires the 1 cm trial to be
+rejected, an accepted 10 nm retry for the tight step tier and a
+separate 1 mm step with measurable Raman action. Compare the resident
+ADE with Julia FFT convolution using an absent legacy handle. The
+[carrier probe](../TEST_AUDIT_LOG.md#2026-12-27--raman-propagation)
+corrects the earlier interpretation of exact agreement.
 
-Phase 7's full-run tier (~1e-3, measured ~2.7e-7 post-Phase-8-precision-fix,
-see `BETA1_ANALYTIC.md` §6) is the widest of any phase, and is the **only**
-phase where the widening is deliberate rather
-than a limitation to work around — see the "deliberate divergence" tier in
-§2 and `BETA1_ANALYTIC.md`. The single-step tier is still tight (β1 itself
-is verified to <1e-9 against a BigFloat ground truth, and `dtn`/`err`
-agreement is ~1e-12); it is specifically the *coherent accumulation* of
-β1's tiny systematic offset from Julia's own value, over a broad-bandwidth,
-multi-step propagation, that produces the wider full-run number. A
-narrower-bandwidth or shorter-fibre config would show a smaller number
-without any code change.
+For a single CPU or CUDA mode-averaged envelope vibration, compare the
+sampled response with Julia FFT convolution at coarse and refined
+temporal spacings. Require step error below 1e-13 and trajectory
+error below 1e-12 in the focused fixture, with a Kerr-only control.
+Check the same first stage and requested position on the device.
+Exercise a failed transfer, retry and rejection of a second sampled
+setup without altering the active response.
+
+Phase 7 compares both the nonlinear and linear trajectories to 1e-6
+on the 125 μm argon examples. Test density and β₁ at the knots,
+between them and beyond the ends. Both group delays must agree with
+a 1024-bit derivative of the scalar β to 1e-14. For the multipoint case keep a
+two-point control with the same endpoints. See the
+[gradient measurements](../TEST_AUDIT_LOG.md#2026-12-27--wrapped-modes-tapers-and-pressure-gradients)
+and [small-core precision analysis](BETA1_ANALYTIC.md).
 
 Phase 8's gate is the widest in *scope* (the entire suite, not a phase-specific
 subset) but not in *tolerance* — most of its failures turned out to be real
@@ -301,9 +269,16 @@ Apple quick test supplies the runtime NEON gate on Apple hardware.
 
 Julia modal batching requires exact sequential/four-thread callback arrays
 under `FFTW_ESTIMATE`, forced-GC repeats, and proof that stateful closures stay
-sequential. Queue tests require simultaneous scans, exact-once result files,
-failure marking, stable queue removal, one-thread worker topology, concurrent
-resident handles, and no leaked `Distributed` workers.
+sequential. For `QueueExec`, prove that each requested process claims
+work, verify one and two threads per worker including FFTW, and count
+attempts separately from successful callbacks. Require simultaneous
+scans, concurrent resident handles, failure marking, no surviving queue
+or lock, and restoration of the initial `Distributed` worker set.
+The first claim on each worker waits up to 180 seconds for its peers.
+The repeated manual and four-process scans in `test_scans.jl` require
+a local run with `GITHUB_ACTIONS` unset. With that variable present
+they emit a single skip. The independent two-process concurrency
+test still runs.
 
 ## 5. Commands
 
@@ -323,7 +298,19 @@ PATH=/usr/local/cuda-13.3/bin:$PATH python3 test/validate.py --cuda
 
 The wrapper builds into `amalthea/target/release`, disables prebuilt downloads,
 and verifies Julia loads both the package and RK45 library from this checkout.
-It also runs `julia --startup-file=no --project test/run_rust_hdf5.jl` as a
+For the Rust FFTW tests, an explicit `AMALTHEA_FFTW_LIB` must load.
+Without an override, Cargo reports missing system FFTW on stderr and
+returns early in those cases. To validate the actual planner setting,
+use Julia's library and inspect both real and complex confirmations for
+one and four threads. A build without thread controls checks the fallback
+only. These checks do not measure worker utilization.
+
+```sh
+fftw_path=$(julia --startup-file=no --project -e 'using FFTW; print(FFTW.FFTW_jll.libfftw3)')
+(cd amalthea && AMALTHEA_CUDA_BUILD=off AMALTHEA_FFTW_LIB="$fftw_path" RUSTFLAGS="" cargo test --locked --release --lib fftw::tests -- --nocapture)
+```
+
+The wrapper also runs `julia --startup-file=no --project test/run_rust_hdf5.jl` as a
 required standalone HDF5 gate, recorded in `rust-hdf5-tests.log`. The launcher
 passes Julia's resolved HDF5 library and dependency search paths to a fresh
 Rust process with `AMALTHEA_REQUIRE_HDF5_TESTS=1`; unavailable HDF5 fails this
@@ -357,10 +344,34 @@ builds a host-loadable library with the recorded RUSTFLAGS.
 In a restricted agent sandbox, Julia's normal precompile depot may be
 read-only. Prefix `JULIA_DEPOT_PATH` with a writable temporary depot while
 retaining the installed depot as a later entry. The `io` group also needs host
-execution: its `Distributed` queue tests bind loopback sockets and its output
-test writes under `~/.luna/output_test`. A sandbox failure at either boundary
-is not a scientific test result; retain that failed evidence and rerun the
-affected group on the host.
+execution when loopback sockets are restricted. Its `Distributed` workers
+bind local sockets and use the project scratch cache for default queues.
+Output fixtures use temporary directories. Retain any sandbox error and
+rerun the affected group on the host.
+
+Give each concurrent validation or diagnostic its own writable first
+entry in `JULIA_DEPOT_PATH`. Keep shared dependencies stable. Use
+the same checkout, load path, depot search order and compilation flags
+for the scheduler preflight and all workers in that run. An unrelated
+diagnostic can replace a compiled package still mapped by a worker.
+Keep separate copies of the project and release library if either may
+change. When investigating a signal, save the process status, input
+hashes, package image paths, inodes, hashes and stack before retrying
+in isolation. Keep raw core files in a protected location. See the
+[physics worker investigation](../TEST_AUDIT_LOG.md#2026-12-30--physics-worker-signal-during-local-verification).
+
+To check developer fallback behavior, use an isolated instantiated copy
+without a release library. Confirm the library is absent before and after
+the run. Leave the working checkout and its release build intact.
+
+```bash
+AMALTHEA_RUST_SKIP_DOWNLOAD=1 AMALTHEA_NATIVE_GPU=off python3 test/run_full_gate.py --max-workers 3
+```
+
+Check the reported skips explicitly. Tests of public calls must still
+check the Julia result when fallback is supported. A passing fallback
+run cannot satisfy the recorded native gate, which builds the library
+and verifies its path.
 
 **Execution deferrals.** When the lead reserves CPU/GPU resources and defers
 full validation, respect that limit rather than launching this build wrapper.
@@ -434,9 +445,53 @@ bundle when handing work to another machine, and record concise measured
 results in PORT_LOG. Exit codes do not establish numerical tolerances or
 replace feature-sensitivity and actual-backend assertions.
 
-To check the validation tooling itself without Julia or CUDA, run
-`python3 -m unittest discover -s test -p 'test_*py'`. These tests also run in
-the existing Python CI job.
+To check the validation tooling without Julia or CUDA, activate a
+Python 3.11+ environment with NumPy and `packaging` and run the
+following from the repository root. On interpreters with only pip's
+bundled copy of `packaging`, the preparation checks use that copy.
+The tests use synthetic wheel archives and require no network.
+
+```bash
+python -m unittest discover -s test -p 'test_*.py' -v
+```
+
+The [test workflow](../../../.github/workflows/run_tests.yml) splits
+these checks between wheel and release verification, benchmark policy
+and the Python job. The wrapper integration job requires the Julia
+project and checkout CPU library. In the wrapper environment run
+`AMALTHEA_REQUIRE_INTEGRATION=1 python -m pytest python/tests/ test/test_parallel_group_tests.py test/test_validate.py test/test_python_performance.py`.
+Run the [standalone tests](#standalone-wheel-validation) against installed
+artifacts separately.
+
+When a display name or matrix changes in the workflow, expand the
+required jobs and check the `CI_JOBS` fixture in
+[`test_release.py`](../../../test/test_release.py) against that list.
+Keep the optional main-branch benchmark publisher separate. Run
+`python -I test/test_release.py -v` to check the release policy against
+the fixture. Deriving the fixture from `release.required_jobs()` would
+let a missing policy entry disappear from both sides of the test.
+
+When checking discovery, count the collected identities separately
+from `unittest.subTest` variants. In the local pytest 9 runs the JUnit
+suite total included successful subtests. Only their parent methods
+produced `testcase` elements. Match the element identities to collection
+and record subtests through the unittest result or pytest summary.
+Keep the strict one-to-one JUnit check in the standalone wheel gate.
+The installed suite uses separate parameter IDs for its variants.
+
+For a test inventory, set `AMALTHEA_TEST_REPORT_DIR` to a fresh
+absolute directory before running `test/validate.py`. Each completed
+Julia bucket writes a distinct TOML file with the group and ordered
+paths from the source file to each nested testset. The
+[inventory writer](../../../test/worker_inventory.jl) normalizes
+TestItemRunner's directory grouping to repository-relative filenames.
+Retain the item and child names as given, including embedded slashes.
+Count repeated paths separately in occurrence order. Counts belong
+directly to each set. Sum them once over the subtree for item totals.
+Keep CPU, strict GPU and multithreaded reports in separate directories.
+Compare the paths with serial discovery and check skipped assertions
+against a run that exercised their configuration. The
+[review register](../TEST_AUDIT_LOG.md#review-register) gives an example.
 
 Lower-level commands remain useful for focused diagnostics (they do not create
 the wrapper's evidence bundle):
@@ -454,8 +509,20 @@ Main-gate `LUNA_TEST_GROUP` values: `physics`, `rust`, `sim-interface`,
 `sim-multimode`, `sim-propagation`, `io`, `fields`, `examples`, `All`
 (default). `test/test_groups.txt` is the canonical maintained-group list.
 `test/run_full_gate.py` and GitHub Actions both use the same item-level LPT
-scheduler; the serial `runtests.jl` command remains the simplest oracle when
-checking aggregate assertion counts.
+scheduler. The serial `runtests.jl` command provides an independent
+check on aggregate assertion counts. Each worker must exit successfully
+and print a consistent, nonempty `Package` summary. A partially matched
+selection can print a passing summary and still fail on an unmatched
+item. Check both signals. [Group totals](../TEST_AUDIT_LOG.md#2026-12-30--scheduler-failures-and-worker-budgets)
+include only the counts that workers printed. If a process dies before
+its summary, successful workers can still account for every assertion
+in the displayed fraction. Check every worker status and the scheduler
+exit code.
+
+When switching Julia releases, resolve the projects in separate
+environments. The parser bundled with TestItemRunner 1.1.5 failed
+to precompile on Julia 1.14.0-rc2. TestItemRunner 1.3.2 with TestItems
+1.1.0 loaded on that runtime under the existing compatibility bounds.
 
 GitHub Actions adds the scheduler's `--ci` option, which preserves the former
 `julia-actions/julia-runtest` bounds-check, deprecation-warning,
@@ -466,6 +533,107 @@ when reproducing the hosted Julia invocation:
 
 ```bash
 python3 test/parallel_group_tests.py --group physics --max-workers 2 --ci
+```
+
+Use LCOV to compare execution of instrumented code. A file that
+declares a test item can be absent even when the item ran and failed.
+Check selections, process status, summaries and, when needed, the
+[per-item inventory](../../../test/worker_inventory.jl).
+Join by group, relative file and item name. Inspect any gap against
+the worker that owns the item and the configuration that exercises
+the branch. Keep failed assignments out of successful totals.
+
+### Inspect the loaded Linux runtime
+
+Run from the checkout inside the deployment environment, with its
+normal activation script and Julia depot. Record the image identifier,
+runtime and resolved paths before and after an upgrade. The following
+probe reads the checkout revision, reopens a temporary HDF5 file and
+retrieves the same bytes through Julia's download library. It queries
+each loaded libcurl directly because the shared object's filename
+alone does not identify the release.
+
+```bash
+julia --startup-file=no --project -e '
+using LibGit2, Libdl, Downloads, HDF5
+@show VERSION Base.active_project() LibGit2.version()
+LibGit2.with(LibGit2.GitRepo(pwd())) do repo
+    @show LibGit2.head_oid(repo)
+end
+mktempdir() do dir
+    file = joinpath(dir, "test.h5")
+    h5write(file, "x", [1, 2, 3])
+    @assert h5read(file, "x") == [1, 2, 3]
+    data = IOBuffer()
+    Downloads.download("file://" * file, data)
+    @assert take!(data) == read(file)
+end
+for name in ("libgit2", "libcurl", "libhdf5")
+    paths = filter(p -> startswith(basename(p), name * ".so"), Libdl.dllist())
+    @assert !isempty(paths)
+    for path in paths
+        println(realpath(path))
+        if name == "libcurl"
+            Libdl.dlopen(path) do handle
+                version = Libdl.dlsym(handle, :curl_version)
+                println(unsafe_string(ccall(version, Cstring, ())))
+            end
+        end
+    end
+end'
+```
+
+Also run `AMALTHEA_CUDA_BUILD=off RUSTFLAGS="" julia --startup-file=no --project test/run_rust_hdf5.jl`
+and verify a release download against its published checksum as in
+the [runtime checks](PORT_LOG.md#2026-12-12--julia-runtime-candidate-verification--codex).
+The file transfer above is local. Only checks in the target image
+can establish its [deployment status](../BACKLOG.md#verify-the-cloud-runtime-in-its-deployment-environment).
+
+### Full Julia demonstrations
+
+The `examples` group checks syntax and selected shortened simulations.
+For end-to-end coverage use the optional plotting environment with
+PyPlot, GSL and the checkout project on Julia's load path. From the
+repository root run
+
+```bash
+MPLBACKEND=Agg julia --startup-file=no --project examples/low_level_interface/run_all.jl
+```
+
+Keep the checkout, native library and compiled Julia packages stable
+until every child exits. For concurrent build checks, use a separate
+copy and writable depot. Long simulations can span a rebuild, making
+it hard to reproduce a failure or interpret a stack trace.
+
+When comparing two adaptive trajectories, use the same seed,
+thread count, FFTW planning mode and initial Julia FFTW cache.
+Start both runs with empty private scratch directories or copy
+the same cache into each before loading the package. Record
+the initial digest of `FFTWcache_<n>threads` when present.
+The native wisdom switch does not control Julia's cache.
+Compare the first proposed step, accepted positions and saved
+fields before interpreting differences in position-dependent
+statistics. A final accepted step can lie beyond the last saved plane.
+
+Each script runs in a new process with an isolated working directory
+and its adjacent CSV inputs. The runner asks the PyPlot extension to
+draw all remaining figures when loaded. A failed draw, failed script
+or empty selection must result in failure. The runner tries the other
+scripts before listing failures. Recheck the full affected scripts
+after a repair. Check units, grid indices and display limits separately
+when modifying a plot. Successful rendering alone cannot verify them.
+
+Run the [QDHT load-order check](../TEST_AUDIT_LOG.md#2026-12-30--numpy-after-radial-setup)
+with the same plotting environment and a current CPU release library.
+Each order needs a fresh process. The check requires a working NumPy
+inverse, unchanged Julia BLAS configuration, canvas draws and correct
+species, mode and distance series. Pair it with the native QDHT tests
+in the Rust group. The radial examples can keep acceleration enabled.
+
+```sh
+for order in early late; do
+    MPLBACKEND=Agg AMALTHEA_QDHT_BLAS=on julia --startup-file=no --project test/check_plotting.jl "$order" || exit 1
+done
 ```
 
 ### Same-runner benchmark guard
@@ -669,6 +837,8 @@ the XML and complete test logs even when pytest fails. The transport/acceptance
 regressions run with `python test/test_python_native_validation.py -v`; their
 synthetic fixtures are not scientific validation.
 
+#### Standalone wheel validation
+
 The maintained platform runner builds CPU-only checkout and source-rebuilt
 wheels with `python python-native/tools/wheel_validation.py build --output
 NEW_DIRECTORY`. The directory must be outside the checkout. Install maturin in
@@ -852,6 +1022,15 @@ retain same-input dense intervals at 1e-13 and independently prepared complete
 trajectories/high-level entrypoints at 1e-6. Show profile/response effects above
 1e-5 and constant-callable equivalence at the full-solve tier.
 
+The scalar profile fixture stores the public mode derivative and
+the propagation frame separately. Compare each at 1e-13. Inject the
+actual propagation frame for the same-input comparison. Check
+`frames.toml` against the direct full-β derivative at 1024 bits,
+including vacuum, an interior position and an out-of-range position.
+Cover all gas fits and both loss flags in the three mode families
+for full and reduced UV propagation. The Julia spline test also
+compares a sub-ULP displacement with the analytic spline derivative.
+
 Compare pressure/density spline nodes and evaluation against Julia, including
 same-input normalized derivatives, zero endpoints and equal nonzero pressures;
 refine the thermodynamic sampling independently. Exercise saturated loss
@@ -986,7 +1165,8 @@ Compare complete Kerr/Raman/mixture modal trajectories against Julia at 1e-6.
 Check constructor and batch dimension/overflow/finiteness guards, teardown and
 recovery after invalid results. Prove auto dispatch bypasses Python temporal
 responses and excluded/custom/profile paths retain Python evaluation. Metadata
-must distinguish native points from the surrounding SciPy modal evaluator.
+must distinguish the point evaluator, projection and quadrature paths
+as described in the [execution matrix](PYTHON_SUPPORT_MATRIX.md#execution-paths).
 Run the full shared CPU/FFI gate after extracting the temporal kernel, plus all
 installed/source-rebuilt Python tests and offline examples. Record complete-solve
 performance, counts and field agreement under matched inputs/controls before
@@ -1080,6 +1260,37 @@ comparisons and temporal refinement evidence; excluded paths contribute no
 accepted speedup. Do not alter the frozen CPU audit. Evidence tooling checks:
 `INSTALLED_PYTHON -I test/test_python_performance.py -v`.
 
+### Local modal comparisons
+
+Use the [modal kernel map](ARCHITECTURE.md#python-modal-temporal-kernels)
+to distinguish scalar and vector work. For a focused local optimization,
+use the existing [benchmark workers](../../../test/python_performance/README.md)
+with `modal-vector` and `modal-envelope`.
+
+1. Record the source revision, local diff, wheel hashes, host and toolchain.
+   Confirm the control wheel matches the preceding measurements and verify
+   the installed files with `installed_matches`. Keep the old evidence intact.
+   If local artifacts are gone, identify and measure a fresh baseline first.
+2. In an isolated instrumented build, separate synthesis, point evaluation
+   and reverse projection. Within the temporal kernel distinguish packing,
+   FFTs, nonlinear response, windowing and normalization. Exclude the warmup,
+   record call counts, and report instrumentation overhead separately.
+3. Use uninstrumented release wheels for timing. Alternate baseline and
+   candidate on one pinned CPU with one thread, two warmups and 10–30
+   paired samples. Require relative MAD ≤3% and 95% bootstrap half-width
+   ≤5% for each reported timing on both sides. Separate setup, solve and
+   complete times. These focused runs supplement the full snapshot above.
+4. Compare fields with independent Julia fixtures at 1e-6 and same-node
+   responses at 1e-13. Check controls, actual dispatch, step counts and
+   quadrature budgets. For GK21 compare both signed reductions with
+   NumPy, force an adaptive retry and verify failure one evaluation short.
+   Record any hash changes even when the numerical tolerance passes.
+5. Run the relevant installed wheel tests and examples. Shared Rust or
+   Julia changes also require the [native gate](#5-commands). Keep the
+   [original §65 results](PORT_LOG.md#2026-12-25--rust-radial-quadrature-accumulation--codex)
+   and [paired envelope checks](PORT_LOG.md#2027-01-02--envelope-transforms-and-modal-timings--codex)
+   separate from hosted release validation.
+
 ### Collect a downloaded hosted wheel matrix
 
 Download the artifacts from one workflow run and inspect them against a checkout
@@ -1131,7 +1342,12 @@ those hashes before safe extraction and run the maintained `verify_oracles`
 source/inventory check afterward. This transport supports clients with a
 32 MiB per-file limit without recomputing or relabeling references.
 
-Preparation regressions: `python3 test/test_glibc228_release.py -v`.
+Run `python3 -I test/test_glibc228_release.py -v` to check preparation
+in isolation. For the real download, pip must be installed. Check the
+target Python patch, wheel tags and ELF requirements, one wheel per
+distribution, consistency between its filename and metadata, published
+hashes and sizes, and the active transitive requirements. Only a
+complete check may write verified provenance.
 
 For an explicitly reviewed replacement of the unpublished v1.1.0 candidate,
 manually dispatch the same workflow with `revision`, `source_run`, and

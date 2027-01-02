@@ -238,8 +238,9 @@ at which this straight line intercepts with `val`.
 
 # Examples
 ```jldoctest
-julia> x1 = 0; x2 = 1; y1 = 0; y2 = 2; # y = 2x
-julia> linterpx(x1, x2, y1, y2, 0.5)
+julia> using Amalthea
+
+julia> Maths.linterpx(0, 1, 0, 2, 0.5) # Solve 2x = 0.5
 0.25
 ```
 """
@@ -480,8 +481,9 @@ _gaborFT(x::Array{T, 2}) where T <: Complex = FFTW.fft(x, 1)
 """
     wigner(t, A; downsample=1, crop=1)
 
-Compute the wigner distribution function for the field `A` sampled on time axis `t`.
-The size of `t` and `A` should be a power of 2. The size of the transform can be reduced
+Compute the Wigner distribution for the field `A` on a uniform time axis `t`.
+Rows correspond to centered angular frequencies and columns to time samples.
+The mean over frequencies gives the intensity at each time. The transform can be reduced
 (and the computation sped up) by either `downsample`, which reduces the time resolution (frequency range),
 or by `crop` which reduces the time range (frequency resolution). If given, `downsample` and `crop` must
 also be a power of 2.
@@ -489,32 +491,25 @@ also be a power of 2.
 See also https://en.wikipedia.org/wiki/Wigner_distribution_function
 """
 function wigner(t, A::Vector{<:Complex}; downsample=1, crop=1)
-    # crop and/or downsample
-    log2(downsample) % 1 ≠ 0 && error("downsample factor must be a power of 2")
-    if crop > 1
-        log2(crop) % 1 ≠ 0 && error("cropping factor must be a power of 2")
-        ncrop = (length(t) - length(t) ÷ crop) ÷ 2
-        startidx = ncrop
-        endidx = length(t) - ncrop - 1
-    else
-        startidx = 1
-        endidx = length(t)
-    end
-        
-    A = A[startidx:downsample:endidx]
-    t = t[startidx:downsample:endidx]
+    length(t) == length(A) || throw(DimensionMismatch("t and A must have the same length"))
+    ispow2(downsample) || error("downsample factor must be a power of 2")
+    ispow2(crop) || error("cropping factor must be a power of 2")
+    width = length(t) ÷ crop
+    startidx = (length(t) - width) ÷ 2 + 1
+    keep = startidx:downsample:startidx+width-1
+    length(keep) >= 2 || throw(ArgumentError("Wigner transform requires at least two samples"))
+    A = A[keep]
+    t = t[keep]
 
     # pad with zeros in the time domain to allow for shifting
     l = length(t)
     n = l ÷ 2
     Ao = vcat(zeros(n), A, zeros(n))
 
-    # make frequency axis for expanded time axis
+    # Use the padded length even when the original sample count is odd.
+    ω = fftfreq(t)
     δt = t[2] - t[1]
-    Nt = collect(range(0, length=2l))
-    to = (Nt .- l) .* δt
-    ωo = fftfreq(to)
-    ωos = FFTW.fftshift(ωo)
+    ωos = 2π .* FFTW.fftfreq(length(Ao), 1/δt)
 
     # plan FFT
     FT = FFTW.plan_fft(copy(Ao), 1; flags=settings["fftw_flag"])
@@ -528,25 +523,17 @@ function wigner(t, A::Vector{<:Complex}; downsample=1, crop=1)
         cc && conj!(x)
     end
 
-    Wt = zeros(ComplexF64, (length(t), length(ωo)))
+    Wt = Matrix{ComplexF64}(undef, l, l)
     Ats = similar(Ao)
     Atc = similar(Ao)
-    for (idx, τi) in enumerate(t) # iterate over time which here turns into a delay
+    for idx in 1:l
+        τi = (idx - n - 1) * δt
         τshift!(Ats, Af, -τi/2, false) # A(t + τ/2)
         τshift!(Atc, Af, τi/2, true) # A*(t - τ/2)
-        Wt[idx, :] .= Ats .* Atc
+        @views Wt[idx, :] .= Ats[n+1:n+l] .* Atc[n+1:n+l]
     end
-
-    # middle of the time window
-    τgrid = l*δt/2
-
-    ω = fftfreq(t)
-    # Fourier transform along the delay axis to get the Wigner distribution
-    Wf = FFTW.fftshift(
-        FFTW.fft(Wt, 1) .* exp.(1im .* FFTW.fftshift(ω) .* τgrid),
-        1
-    )[:, n:end-n-1] # crop to remove the time domain padding we added earlier
-
+    # Move zero delay to the first row before transforming the delay axis.
+    Wf = FFTW.fftshift(FFTW.fft(FFTW.ifftshift(Wt, 1), 1), 1)
     t, ω, real(Wf)
 end
 
@@ -902,14 +889,15 @@ end
 """
     fftfreq(x)
 
-Calculate frequency vector k from samples x for complex-valued FFT
+Calculate centered angular frequencies for the complex FFT of samples on `x`.
 """
 function fftfreq(x)
     Dx = abs(x[2] - x[1])
     all(diff(x) .≈ Dx) || error("x must be spaced uniformly")
     N = length(x)
-    n = collect(range(0, length=N))
-    (n .- N/2) .* 2π/(N*Dx)
+    # Materialize the integer bins before scaling. Scaling a floating
+    # range can round the nominal DC entry away from zero.
+    collect(-(N÷2):(N-1)÷2) .* 2π/(N*Dx)
 end
 
 """
@@ -966,8 +954,15 @@ Find the first index in `f.x` which is larger than `x0`.
 
 This is similar to [`findfirst`](@ref), but it starts at the index which was last used.
 If the new value `x0` is close to the previous `x0`, this is much faster than `findfirst`.
+NaN selects the last interval without updating the search history.
 """
 function (f::FastFinder)(x0::Number)
+    # A NaN left in xlast makes the next query search only forwards.
+    # A wider argument can round to a knot while still lying below it.
+    isnan(x0) && return f.N
+    if !(x0 isa typeof(f.xlast))
+        return clamp(searchsortedlast(f.x, x0; lt=(<)) + 1, 2, f.N)
+    end
     # Default cases if we're out of bounds
     if x0 <= f.x[1]
         f.xlast = x0
@@ -1060,6 +1055,15 @@ Evaluate the `RealBSpline` at coordinate(s) `x`
 """
 function (rs::RealBSpline)(x)
     splev!(rs.h, rs.hh, rs.rspl.t, rs.rspl.c, rs.rspl.k, x, rs.ifun)
+end
+
+# A high-precision difference can probe two positions closer than one
+# Float64 ulp. Keep the basis functions at the query precision so the
+# fitted spline retains its slope (notably in the capillary wall term).
+function (rs::RealBSpline)(x::BigFloat)
+    h = similar(rs.h, BigFloat)
+    hh = similar(rs.hh, BigFloat)
+    splev!(h, hh, rs.rspl.t, rs.rspl.c, rs.rspl.k, x, rs.ifun)
 end
 
 """

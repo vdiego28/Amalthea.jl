@@ -5,6 +5,13 @@ This is a new snapshot harness. The completed CPU audit under
 acceptance live in `docs/dev/native-port/PYTHON_NATIVE_PLAN.md` under
 “Post-repair Python performance snapshot”; current status lives in BACKLOG.
 
+For focused comparisons see the [local modal checks](../../docs/dev/native-port/TESTING.md#local-modal-comparisons)
+and [Rust kernel map](../../docs/dev/native-port/ARCHITECTURE.md#python-modal-temporal-kernels).
+Both modal cases use envelope grids. `modal-vector` exercises two physical
+polarization components and `modal-envelope` exercises one. Record
+`point_evaluator`, `modal_projection` and `quadrature` from the worker's
+execution metadata to confirm which code ran.
+
 The initial runner supports Linux x86_64, with an installed CPython wheel,
 NumPy and the HDF5 extra, plus the current Julia project and local Rust library.
 It requires the maintained wheel build manifest and complete independent Julia
@@ -45,12 +52,10 @@ Peak RSS is a process lifetime high-water mark, including the cold run and
 correctness checks. Optional file-writing timings have different metadata
 payloads (recorded as `hdf5_scope`); do not compare them as equal work.
 
-The first coarse SDO GNLSE case exposes the existing Julia-to-Rust ADE Raman
-method difference from the Julia/Python FFT convolution. That Rust comparison
-is explicitly excluded when it fails 1e-6. The original failed results remain
-retained; two finer temporal cases test convergence, and the finest requires
-all four paths to pass the unchanged gate. An excluded backend contributes no
-accepted timing samples or speedup claim. The pressure-gradient case explicitly
+All three SDO GNLSE grids require all four paths to pass the same 1e-6
+field gate. The CPU resident solver uses the sampled Julia response for
+FFT convolution. Historical snapshots retain the two exclusions measured
+with the previous ADE method. The pressure-gradient case explicitly
 records existing Julia-native ineligibility. Other unexpected fallbacks fail.
 Quantum noise is disabled in every workload.
 
@@ -78,7 +83,16 @@ Render a standalone report after the snapshot finishes:
 INSTALLED_PYTHON -I test/python_performance/report.py SNAPSHOT_DIRECTORY/snapshot.json --output NEW_REPORT.md
 ```
 
-The report recomputes medians and confidence intervals from raw samples. It
-admits paired speedups only for stable, completed and numerically accepted
-pairs. Smoke, failed and unstable snapshots remain explicitly diagnostic and
-produce no accepted speedups or bottleneck ranking.
+The report checks workload names against `cases.toml`, verifies actual
+backend selection and progress for every sample, then recomputes medians
+and confidence intervals. Durations must be finite and positive. Both
+workers record complete time as setup plus solve. Copying and HDF5
+writing are separate. Both workers reopen the field and positions after
+timing the write.
+
+A comparison needs equally many samples on each active path, complete
+grid, operator and field checks, and a measurable feature effect. Smoke,
+failed and unstable runs produce no accepted speedups or cost ranking.
+The two historical ADE exclusions require the corresponding Phase B
+runner version and recorded numerical failure. See the
+[measurement checks](../../docs/dev/TEST_AUDIT_LOG.md#2026-12-30--recorded-times-and-workload-names).

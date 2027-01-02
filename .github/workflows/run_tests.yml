@@ -41,6 +41,9 @@ jobs:
           python test/test_wheel_collection.py -v
           python test/test_release.py -v
           python test/test_glibc228_release.py -v
+          python test/test_glibc228_validation.py -v
+          python test/test_verify_release_assets.py -v
+          python test/test_apple_diagnostic.py -v
       - uses: dtolnay/rust-toolchain@stable
       - uses: julia-actions/setup-julia@v3
         with:
@@ -434,7 +437,9 @@ jobs:
           ignore-no-cache: true
 
       - name: Check benchmark comparison policy
-        run: python3 test/test_benchmark_guard.py
+        run: |
+          python3 test/test_benchmark_guard.py
+          python3 test/test_performance_audit.py
 
       - name: Run native-path benchmark
         run: |
@@ -555,7 +560,7 @@ jobs:
 
       - name: Run Python API tests
         run: |
-          pytest python/tests/ test/test_parallel_group_tests.py test/test_validate.py
+          pytest python/tests/ test/test_parallel_group_tests.py test/test_validate.py test/test_python_performance.py
         env:
           PYTHON_JULIAPKG_JULIA: julia
           # This job builds the Rust library and installs Julia above, so the

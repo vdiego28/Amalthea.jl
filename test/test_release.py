@@ -9,22 +9,64 @@ import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
+import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('release_checks', ROOT / 'test/release.py')
 release = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(release)
-from _validation import reference_sources
+with patch.object(sys, "path", [str(ROOT / "python-native/tools"), *sys.path]):
+    spec.loader.exec_module(release)
+    from _validation import reference_sources
 
 SHA = 'a' * 40
 
+# Successful job names from run_tests.yml, excluding the main-only publisher.
+# Keep these fixture inputs independent of the release policy under test.
+CI_JOBS = (
+    'Apple Silicon prepared hardware diagnostic',
+    'CPU-only install and FFI smoke (Linux ARM64)',
+    'Independent Julia references for standalone wheels',
+    'Native-path benchmark (regression guard)',
+    'Python API Test (ubuntu-latest)',
+    'Standalone Python (linux-arm64 - 3.11)',
+    'Standalone Python (linux-arm64 - 3.12)',
+    'Standalone Python (linux-arm64 - 3.13)',
+    'Standalone Python (linux-arm64 - 3.14)',
+    'Standalone Python (linux-x86_64 - 3.11)',
+    'Standalone Python (linux-x86_64 - 3.12)',
+    'Standalone Python (linux-x86_64 - 3.13)',
+    'Standalone Python (linux-x86_64 - 3.14)',
+    'Standalone Python (macos-arm64 - 3.11)',
+    'Standalone Python (macos-arm64 - 3.12)',
+    'Standalone Python (macos-arm64 - 3.13)',
+    'Standalone Python (macos-arm64 - 3.14)',
+    'Standalone Python (windows-x86_64 - 3.11)',
+    'Standalone Python (windows-x86_64 - 3.12)',
+    'Standalone Python (windows-x86_64 - 3.13)',
+    'Standalone Python (windows-x86_64 - 3.14)',
+    'Test (examples - ubuntu-latest - Julia 1)',
+    'Test (fields - ubuntu-latest - Julia 1)',
+    'Test (io - ubuntu-latest - Julia 1)',
+    'Test (physics - macos-latest - Julia 1)',
+    'Test (physics - ubuntu-latest - Julia 1)',
+    'Test (physics - ubuntu-latest - Julia lts)',
+    'Test (physics - ubuntu-latest - Julia pre)',
+    'Test (physics - windows-2025-vs2026 - Julia 1)',
+    'Test (rust - macos-latest - Julia 1)',
+    'Test (rust - ubuntu-latest - Julia 1)',
+    'Test (rust - windows-2025-vs2026 - Julia 1)',
+    'Test (sim-interface - ubuntu-latest - Julia 1)',
+    'Test (sim-multimode - ubuntu-latest - Julia 1)',
+    'Test (sim-propagation - ubuntu-latest - Julia 1)',
+)
 
-def run_record(jobs=None, **overrides):
-    return {'databaseId': 1, 'headSha': SHA, 'event': 'push', 'status': 'completed', 'conclusion': 'success',
-            'jobs': [{'name': name, 'conclusion': 'success'} for name in
-                     (release.required_jobs() if jobs is None else jobs)], **overrides}
+
+def run_record(jobs=CI_JOBS, **overrides):
+    return {'databaseId': 1, 'headSha': SHA, 'event': 'push', 'status': 'completed',
+            'conclusion': 'success',
+            'jobs': [{'name': name, 'conclusion': 'success'} for name in jobs], **overrides}
 
 
 def package_bytes(version='0.1.1'):
@@ -285,6 +327,7 @@ class ReleaseChecks(unittest.TestCase):
                     target = root / path
                     target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(ROOT / path, target)
+                self.assertEqual(release.metadata(root), release.metadata(ROOT))
                 target = root / name
                 text = target.read_text().replace('1.1.1', '1.0.4').replace('0.1.1', '0.0.1.dev0')
                 target.write_text(text)
@@ -292,15 +335,33 @@ class ReleaseChecks(unittest.TestCase):
                     release.metadata(root)
 
     def test_required_ci_cannot_pass_by_skipping_or_omitting_jobs(self):
-        release.check_run(run_record(), SHA, release.required_jobs())
-        for name in release.required_jobs():
+        required = release.required_jobs()
+        self.assertCountEqual(required, CI_JOBS)
+        release.check_run(run_record(), SHA, required)
+
+        def reject(run, name):
+            with self.assertRaises(ValueError) as raised:
+                release.check_run(run, SHA, required)
+            self.assertIn(name, str(raised.exception))
+
+        for index, name in enumerate(CI_JOBS):
             for conclusion in ('skipped', 'failure', 'cancelled', ''):
                 with self.subTest(name=name, conclusion=conclusion):
                     run = run_record()
-                    next(job for job in run['jobs'] if job['name'] == name)['conclusion'] = conclusion
-                    with self.assertRaises(ValueError): release.check_run(run, SHA, release.required_jobs())
-            with self.assertRaises(ValueError):
-                release.check_run(run_record(release.required_jobs() - {name}), SHA, release.required_jobs())
+                    run['jobs'][index]['conclusion'] = conclusion
+                    reject(run, name)
+            with self.subTest(name=name, omitted=True):
+                run = run_record()
+                del run['jobs'][index]
+                reject(run, name)
+
+        # A separate publisher may run on main. Two successful entries for
+        # a required job leave the release evidence ambiguous.
+        run = run_record((*CI_JOBS, 'Publish native-path benchmark'))
+        release.check_run(run, SHA, required)
+        with self.subTest(duplicate=CI_JOBS[0]):
+            run['jobs'].append(run['jobs'][0].copy())
+            reject(run, CI_JOBS[0])
 
     def test_wrong_revision_event_and_workflow_outcome_refused(self):
         for changes in ({'headSha': 'b'*40}, {'event': 'pull_request'}, {'status': 'in_progress'},
@@ -410,14 +471,17 @@ class GlibcReleaseChecks(unittest.TestCase):
             self.assertEqual(report['status'], 'incomplete')
             if global_error:
                 self.assertTrue(report['errors'])
-                self.assertIn(expected, ' '.join(report['errors']))
+                reason = ' '.join(report['errors'])
             else:
                 self.assertFalse(report['errors'])
                 self.assertEqual(set(report['cells']), set(release.wheels.PYTHONS))
                 self.assertEqual(report['cells']['3.11']['status'], 'incomplete')
-                self.assertIn(expected, report['cells']['3.11']['error'])
+                reason = report['cells']['3.11']['error']
                 for python in release.wheels.PYTHONS[1:]:
                     self.assertEqual(report['cells'][python]['status'], 'passed', report['cells'][python])
+            self.assertTrue(reason.strip(), 'Missing release rejection reason')
+            if expected:
+                self.assertIn(expected, reason)
             self.assertEqual(fixture.snapshot(), before)
 
     def test_relocated_full_evidence_preserves_inputs_and_hashes_inspected_files(self):
@@ -480,7 +544,10 @@ class GlibcReleaseChecks(unittest.TestCase):
         )
         for name, change in changes:
             with self.subTest(name=name):
-                self.rejected(lambda f: f.edit('builds/linux-x86_64-3.11/build.json', change))
+                def mutate(f):
+                    f.edit('builds/linux-x86_64-3.11/build.json', change)
+                    f.rebind_artifact_hashes()
+                self.rejected(mutate, 'build')
 
     def test_candidate_release_and_real_oracle_verification_are_required(self):
         for field in ('revision', 'julia_version', 'wrapper_version', 'python_version', 'tag', 'notes'):
@@ -626,26 +693,45 @@ class GlibcReleaseChecks(unittest.TestCase):
                       'raw probe log differs')
 
     def test_raw_junit_failures_skips_collection_errors_and_truncation_are_rejected(self):
-        replacements = {
-            'failed': '<testsuite><testcase><failure/></testcase></testsuite>',
-            'skipped': '<testsuite><testcase><skipped/></testcase></testsuite>',
-            'error': '<testsuite><testcase><error/></testcase></testsuite>',
-            'collection error': '<testsuite errors="1"><testcase/></testsuite>',
-            'incomplete': '<testsuite tests="913"><testcase/></testsuite>',
-            'empty': '<testsuite tests="913"/>', 'malformed': '<testsuite>',
-        }
-        for name, text in replacements.items():
+        # Keep the complete case inventory for each status defect. If the
+        # parser overlooks it, the suite would match the passing summary.
+        count = release.wheels.MINIMUM_TESTS['source']
+        rejected_status = f'incomplete pytest gate: {count} cases'
+        for name, reason in (
+            ('failure', rejected_status),
+            ('skipped', rejected_status),
+            ('error', rejected_status),
+            ('collection error', rejected_status),
+            ('incomplete', 'suite count differs'),
+            ('empty', '0 cases'),
+        ):
             with self.subTest(name=name):
-                self.rejected(lambda f: (f.root / 'gates/3.11/source-tests.xml').write_text(text))
+                def mutate(f):
+                    path = f.root / 'gates/3.11/source-tests.xml'
+                    tree = ET.parse(path)
+                    suite = tree.getroot()
+                    self.assertEqual(len(suite), count)
+                    if name == 'collection error':
+                        suite.set('errors', '1')
+                    elif name == 'incomplete':
+                        suite.set('tests', str(count + 1))
+                    elif name == 'empty':
+                        del suite[:]
+                    else:
+                        ET.SubElement(suite[0], name)
+                    tree.write(path, encoding='utf-8')
+                self.rejected(mutate, reason)
+        with self.subTest(name='malformed'):
+            self.rejected(lambda f: (f.root / 'gates/3.11/source-tests.xml').write_text('<testsuite>'))
         self.rejected(lambda f: f.edit('gates/3.11/validation.json', lambda data:
-            data['artifacts']['source']['tests'].update(passed=914)), 'incomplete numerical tests')
+            data['artifacts']['source']['tests'].update(passed=count + 1)), 'incomplete numerical tests')
         self.rejected(lambda f: (f.root / 'gates/3.11/checkout-tests.xml').write_text(
-            '<testsuite><testcase/></testsuite>'), 'incomplete numerical tests')
+            '<testsuite tests="1"><testcase name="a"/></testsuite>'), 'incomplete numerical tests')
         for kind in release.wheels.MINIMUM_TESTS:
             with self.subTest(kind=kind, matching_truncated_summary=True):
                 def change(f):
                     (f.root / 'gates/3.11' / (kind + '-tests.xml')).write_text(
-                        '<testsuite tests="1"><testcase/></testsuite>')
+                        '<testsuite tests="1"><testcase name="a"/></testsuite>')
                     f.edit('gates/3.11/validation.json', lambda data:
                         data['artifacts'][kind]['tests'].update(passed=1))
                 self.rejected(change, 'incomplete numerical tests')

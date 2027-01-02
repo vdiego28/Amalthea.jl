@@ -2,6 +2,7 @@
 """Separate installed Python / current Julia / resident Rust performance snapshot."""
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import random
@@ -25,14 +26,37 @@ def source_hashes(repository, files):
 
 
 def relative(a, b):
-    if a.shape != b.shape or not np.all(np.isfinite(a)) or not np.all(np.isfinite(b)):
+    if not a.size or a.shape != b.shape or not np.all(np.isfinite(a)) or not np.all(np.isfinite(b)):
         raise ValueError('field shape/finiteness mismatch')
-    return float(np.linalg.norm(a-b)/max(float(np.linalg.norm(b)), 1e-300))
+    scale = np.max(np.abs(b))
+    if not 0 < scale < np.inf:
+        raise ValueError('zero or unrepresentable reference norm')
+    with np.errstate(over='ignore',invalid='ignore'):
+        result = np.linalg.norm(a/scale - b/scale) / np.linalg.norm(b/scale)
+    if not np.isfinite(result):
+        raise ValueError('unrepresentable relative error')
+    return float(result)
+
+
+def positive_duration(value):
+    # Validate before array conversion. NumPy promotes a mix of floats and
+    # booleans, which would turn a JSON true into one second.
+    return type(value) in (int, float) and math.isfinite(value) and value > 0
+
+
+def check_durations(sample):
+    for key in ('complete_seconds', 'setup_seconds', 'solve_seconds', 'copy_seconds', 'hdf5_seconds'):
+        if not positive_duration(sample.get(key)):
+            raise ValueError(f'invalid timing sample for {key}')
+    if sample['complete_seconds'] != sample['setup_seconds'] + sample['solve_seconds']:
+        raise ValueError('complete time is inconsistent with setup and solve')
 
 
 def statistics(values):
-    x = np.asarray(values, dtype=float)
-    if x.ndim!=1 or not x.size or not np.all(np.isfinite(x)) or np.any(x <= 0): raise ValueError('invalid timing sample')
+    raw = np.asarray(values, dtype=object)
+    if raw.ndim != 1 or not raw.size or not all(map(positive_duration, raw)):
+        raise ValueError('invalid timing sample')
+    x = raw.astype(float)
     median = float(np.median(x))
     rng = np.random.default_rng(731)
     boot = np.median(rng.choice(x, size=(4000, len(x))), axis=1)
@@ -46,12 +70,75 @@ def statistics(values):
 def read_array(root, record, name):
     info = record['arrays'][name]; path = root/(name+'.bin')
     if digest(path) != info['sha256']: raise ValueError('changed field artifact')
-    return np.fromfile(path,dtype=info['dtype']).reshape(info['shape'],order='F')
+    shape, dtype = info['shape'], info['dtype']
+    if (not isinstance(shape, list) or not shape or any(type(n) is not int or n <= 0 for n in shape)
+            or dtype not in ('<c16','<f8') or path.stat().st_size != math.prod(shape)*np.dtype(dtype).itemsize):
+        raise ValueError('incorrect shape, dtype or field byte length')
+    return np.fromfile(path,dtype=dtype).reshape(shape,order='F')
+
+
+def below(value, limit):
+    return type(value) in (int,float) and 0 <= value < limit
+
+
+def check_execution(case, name, meta, *, legacy_modal=False):
+    def positive(key):
+        return type(meta.get(key)) is int and meta[key] > 0
+
+    if (not positive('accepted_steps') or type(meta.get('rejected_steps')) is not int
+            or meta['rejected_steps'] < 0):
+        raise ValueError(f'{case}/{name} has no valid accepted trajectory')
+    if name in ('julia','rust'):
+        native = name == 'rust' and case != 'capillary-gradient'
+        stepper = 'RustNativeStepper' if native else 'PreconStepper'
+        if (meta.get('requested_backend') != name or meta.get('native_eligible') is not native
+                or not str(meta.get('actual_stepper')).startswith('Amalthea.RK45.' + stepper + '{')):
+            raise ValueError(f'{case}/{name} incorrect Julia dispatch')
+        return
+    modal = case.startswith('modal-')
+    gradient = case == 'capillary-gradient'
+    resident = name == 'auto' and not (modal or gradient)
+    expected = dict(requested_backend='python' if name == 'callback' else name,
+                    backend='native' if resident else 'python',
+                    stepper='rust-resident' if resident else 'rust-precon',
+                    rhs='rust' if resident else 'python',
+                    fft='rustfft/realfft' if resident else 'numpy')
+    if modal:
+        kernel = 'rust' if name == 'auto' else 'python'
+        expected.update(point_evaluator=kernel, quadrature_error_norm='global-l2')
+        if legacy_modal:
+            expected['quadrature'] = 'scipy'
+        else:
+            expected.update(modal_projection=kernel,
+                            quadrature='gk21-scipy' if name == 'auto' else 'scipy')
+        ratio = meta.get('max_quadrature_error_ratio')
+        if (not positive('quadrature_rhs_calls') or not positive('quadrature_evaluations')
+                or type(ratio) not in (int,float) or not 0 <= ratio <= 1):
+            raise ValueError(f'{case}/{name} missing or unconverged projection')
+    if gradient:
+        expected['linear_operator'] = 'python'
+    if name == 'callback':
+        expected['response_evaluator'] = 'python'
+        if not positive('custom_response_calls'):
+            raise ValueError('inactive custom response')
+    for key, value in expected.items():
+        if meta.get(key) != value:
+            raise ValueError(f'{case}/{name} expected {key}={value}, got {meta.get(key)}')
+
+
+def numerical_pass(case, name, errors):
+    limits = dict(field=1e-6, public_field=1e-6, linear=1e-6,
+                  initial=1e-13, t=1e-13, omega=1e-13, z=1e-13)
+    if name in ('auto','python','callback'):
+        limits['same_input_rhs'] = 1e-6 if case.startswith('modal-') else 1e-13
+    return all(below(errors.get(key), limit) for key, limit in limits.items())
 
 
 def installed_matches(record, wheel):
     package = Path(record['package']).resolve().parent
     with zipfile.ZipFile(wheel) as archive:
+        if 'amalthea_native/__init__.py' not in archive.namelist():
+            raise ValueError('missing amalthea_native package in wheel')
         for name in archive.namelist():
             if name.startswith('amalthea_native/') and not name.endswith('/'):
                 path = package.parent/name
@@ -92,6 +179,12 @@ class Worker:
         self.await_line('DONE')
         if (root/'result.json').exists(): record=json.loads((root/'result.json').read_text())
         else: record=tomllib.loads((root/'result.toml').read_text())
+        if record.get('operation') != operation or record.get('requested_backend') != self.backend:
+            raise ValueError(f'unexpected {self.backend} response to {operation}')
+        if operation == 'sample':
+            check_durations(record)
+        if operation != 'rhs' and not (operation == 'cold' and self.backend in ('julia','rust')):
+            check_execution(self.root.parent.name, self.backend, record.get('execution',record))
         return record, root
 
     def close(self):
@@ -100,6 +193,8 @@ class Worker:
                 self.process.stdin.write('stop\n'); self.process.stdin.flush(); self.process.wait(timeout=10)
             except (BrokenPipeError,subprocess.TimeoutExpired):
                 self.process.terminate(); self.process.wait(timeout=10)
+        self.process.stdout.close()
+        self.process.stdin.close()
         self.log.close()
 
 
@@ -161,6 +256,8 @@ def main():
     save();config=tomllib.loads((HERE/'cases.toml').read_text())
     selected=args.cases or list(config['cases'])
     try:
+        if not selected or len(selected) != len(set(selected)):
+            raise ValueError('expected distinct, nonempty case names')
         for case in selected:
             if case not in config['cases']:raise ValueError('unknown case '+case)
             workers={};cell={'inputs':config['common']|config['cases'][case],'backends':{},'correctness':{}}
@@ -191,19 +288,11 @@ def main():
                             for key in ('field','initial','linear','t','omega','z')}
                     cold_record,coldroot=cold[name];cold_ref,coldrefroot=cold['julia']
                     errors['public_field']=relative(read_array(coldroot,cold_record,'field'),read_array(coldrefroot,cold_ref,'field'))
-                    if name=='rust' and errors['field']>=1e-6 and config['cases'][case].get('allow_rust_method_exclusion',False):
-                        cell['backends'][name].update(status='inadmissible: existing ADE versus FFT discretization',errors=errors)
-                        worker.close();del workers[name];continue
-                    for key in ('field','public_field','linear'):
-                        if errors[key]>=1e-6:raise AssertionError((case,name,key,errors[key]))
-                    for key in ('initial','t','omega','z'):
-                        if errors[key]>=1e-13:raise AssertionError((case,name,key,errors[key]))
                     if name in ('auto','python','callback'):
                         rhs,rhsroot=worker.request('rhs')
                         errors['same_input_rhs']=relative(read_array(rhsroot,rhs,'rhs'),read_array(refroot,reference,'rhs'))
-                        # Modal integrals use independently converged global-error budgets.
-                        limit=1e-6 if case.startswith('modal-') else 1e-13
-                        if errors['same_input_rhs']>=limit:raise AssertionError((case,name,'rhs',errors['same_input_rhs']))
+                    if not numerical_pass(case,name,errors):
+                        raise AssertionError((case,name,errors))
                     cell['correctness'][name]=errors
                 if 'callback' in workers:
                     custom,croot=checks['callback']; builtin,broot=checks['python']

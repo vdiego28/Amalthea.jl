@@ -5,7 +5,6 @@ import Test: @test, @testset
 
 @testset "Full 3D propagation" begin
 using Amalthea
-Amalthea.set_fftw_mode(:estimate)
 import FFTW
 import Amalthea.PhysData: wlfreq
 import LinearAlgebra: norm
@@ -48,16 +47,21 @@ Eout = output.data["Eω"] # (ω, ky, kx, z)
 
 ω0idx = argmin(abs.(grid.ω .- wlfreq(λ0)))
 λ0 = 2π*PhysData.c/grid.ω[ω0idx]
-w1 = w0*sqrt(1+(L*λ0/(π*w0^2))^2)
-Iω0_analytic = Maths.gauss.(xygrid.x, w1/2) # analytical solution (in paraxial approx)
+n = real(PhysData.ref_index(gas, λ0, pres))
+w1 = w0 * hypot(1, L*λ0/(n*π*w0^2))
+@test w1 > 2w0
 
 Eω0yx = FFTW.ifft(Eout[ω0idx, :, :, end], (1, 2))
 Iω0yx = abs2.(Eω0yx)
 Iω0y = Maths.normbymax(dropdims(sum(Iω0yx, dims=2), dims=2))
 Iω0x = Maths.normbymax(dropdims(sum(Iω0yx, dims=1), dims=1))
 
-@test maximum(abs.(Iω0x .- Iω0_analytic)/norm(Iω0x)) < 5e-5
-@test maximum(abs.(Iω0y .- Iω0_analytic)/norm(Iω0y)) < 5e-5
-
+@testset "Gaussian cut $axis" for (axis, pos, measured) in
+        ((:x, xygrid.x, Iω0x), (:y, xygrid.y, Iω0y))
+    expected = exp.(-2 .* (pos ./ w1).^2)
+    @test maximum(abs.(measured - expected))/norm(measured) < 5e-5
+    @test norm(measured - expected)/norm(expected) < 2e-4
+    @test norm(measured - exp.(-2 .* (pos ./ w0).^2)) > 0.1norm(measured)
+end
 end
 end

@@ -22,9 +22,10 @@ case_file, case_name, backend = sys.argv[1:]
 config = tomllib.loads(Path(case_file).read_text())
 case = config['cases'][case_name]
 BASE = config['common'] | case['options']
-assert Path(an.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()), an.__file__
-assert backend in ('auto', 'python', 'callback')
-assert backend != 'callback' or case_name == 'gnlse-kerr'
+if not Path(an.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()):
+    raise ImportError(f'package loaded from outside environment: {an.__file__}')
+if backend not in ('auto','python','callback') or (backend == 'callback' and case_name != 'gnlse-kerr'):
+    raise ValueError(f'invalid backend {backend} for {case_name}')
 
 
 def inputs(control=False):
@@ -99,9 +100,17 @@ def measure(operation, root):
             record['arrays']['linear'] = dump_array(root, 'linear', linop)
     start = time.perf_counter(); copied = result.field.copy()
     record['copy_seconds'] = time.perf_counter()-start
-    assert np.array_equal(copied, result.field)
+    if (not np.array_equal(copied, result.field) or not np.isfinite(copied).all()
+            or not np.any(copied) or copied.shape[0] != result.grid.omega.size
+            or copied.shape[-1] != BASE['saveN']):
+        raise ValueError('invalid or changed field')
+    np.testing.assert_allclose(result.z,np.linspace(0.,result.grid.zmax,BASE['saveN']),rtol=1e-13,atol=0.)
     start = time.perf_counter(); result.save_hdf5(root/'output.h5')
     record['hdf5_seconds'] = time.perf_counter()-start
+    import h5py
+    with h5py.File(root/'output.h5','r') as file:
+        np.testing.assert_array_equal(file['Eomega'][...], copied)
+        np.testing.assert_array_equal(file['z'][...], result.z)
     record['hdf5_scope'] = 'PropagationResult arrays and JSON grid/parameters/execution'
     record['hdf5_bytes'] = (root/'output.h5').stat().st_size
     for name, value in [('field', result.field), ('z', result.z), ('t', result.grid.t), ('omega', result.grid.omega)]:

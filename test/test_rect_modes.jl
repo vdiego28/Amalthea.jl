@@ -3,10 +3,9 @@ using TestItems
 @testitem "Rect_modes" tags=[:physics] begin
 import Test: @test, @testset
 import Cubature: hcubature
-import LinearAlgebra: dot
+include("mode_normalisation.jl")
 import Amalthea: RectModes
-import Amalthea.Modes
-import Amalthea.PhysData: ε_0, μ_0, wlfreq
+import Amalthea.PhysData: wlfreq
 
 a = 50e-6
 b = 12.5e-6
@@ -23,74 +22,23 @@ m = RectModes.RectMode(a, b, :Ar, 0.0, :Ag)
 @test abs(1e9*Modes.zdw(RectModes.RectMode(a, b, :Ar, 5.0, :Ag); λmin=140e-9) - 563.5) < 1
 
 @testset "normalisation" begin
-    # Copied definitions from Modes.jl to force manual calculation of Aeff and N
-    function Aeff(m; z=0)
-        em = Modes.absE(m, z=z)
-        dl = Modes.dimlimits(m, z=z)
-        # Numerator
-        function Aeff_num(xs)
-            e = em(xs)
-            dl[1] == :polar ? xs[1]*e^2 : e^2
-        end
-        val, _ = hcubature(Aeff_num, dl[2], dl[3])
-        num = val^2
-        # Denominator
-        function Aeff_den(xs)
-            e = em(xs)
-            dl[1] == :polar ? xs[1]*e^4 : e^4
-        end
-        den, _ = hcubature(Aeff_den, dl[2], dl[3])
-        return num / den
+    @testset "n=$n m=$m" for n in 1:6, m in 1:6
+        check_normalisation(RectModes.RectMode(a, b, :Ar, 0., :Ag; n, m))
     end
-    function N(m; z=0)
-        f = Modes.field(m, z=z)
-        dl = Modes.dimlimits(m, z=z)
-        function Nfunc(xs)
-            E = f(xs)
-            ret = sqrt(ε_0/μ_0)*dot(E, E)
-            dl[1] == :polar ? xs[1]*ret : ret
-        end
-        val, _ = hcubature(Nfunc, dl[2], dl[3])
-        0.5*abs(val)
-    end
-
-    for n=1:6
-        for m = 1:6
-            rm = RectModes.RectMode(a, b, :Ar, 0.0, :Ag, n=n, m=m)
-            @test Modes.N(rm) ≈ N(rm)
-            @test Modes.Aeff(rm) ≈ Aeff(rm)
-        end
-    end
-
-    m = RectModes.RectMode(a, b, :Ar, 0.0, :Ag)
     ω = wlfreq(800e-9)
     @test Modes.N(m, z=1) == Modes.N(m, z=0)
     @test Modes.Aeff(m, z=1) == Modes.Aeff(m, z=0)
     @test Modes.neff(m, ω, z=1) == Modes.neff(m, ω, z=0)
 
-    a0 = a
-    aL = a/2
-    L = 1
-    afun = let a0=a0, aL=aL, L=L
-        afun(z) = a0 + (aL-a0)*z/L
+    afun(z) = a*(1-z/2)
+    @testset "taper $axes axes" for (axes, width) in ((1, b), (2, afun))
+        taper = RectModes.RectMode(afun, width, :Ar, 0., :Ag)
+        for z in (0., 0.5, 1.)
+            check_normalisation(taper; z)
+            @test Modes.N(taper; z) ≈ Modes.N(taper)*(1-z/2)^axes
+            @test Modes.Aeff(taper; z) ≈ Modes.Aeff(taper)*(1-z/2)^axes
+        end
     end
-    m = RectModes.RectMode(afun, b, :Ar, 0.0, :Ag)
-    @test Modes.N(m) ≈ N(m)
-    @test Modes.N(m, z=L) ≈ N(m, z=L)
-    @test Modes.N(m, z=L) ≈ Modes.N(m, z=0)/2
-    @test Modes.Aeff(m) ≈ Aeff(m)
-    @test Modes.Aeff(m, z=L/2) ≈ Aeff(m, z=L/2)
-    @test Modes.Aeff(m, z=L) ≈ Aeff(m, z=L)
-    @test Modes.Aeff(m, z=L) ≈ Modes.Aeff(m, z=0)/2
-
-    m = RectModes.RectMode(afun, afun, :Ar, 0.0, :Ag)
-    @test Modes.N(m) ≈ N(m)
-    @test Modes.N(m, z=L) ≈ N(m, z=L)
-    @test Modes.N(m, z=L) ≈ Modes.N(m, z=0)/4
-    @test Modes.Aeff(m) ≈ Aeff(m)
-    @test Modes.Aeff(m, z=L/2) ≈ Aeff(m, z=L/2)
-    @test Modes.Aeff(m, z=L) ≈ Aeff(m, z=L)
-    @test Modes.Aeff(m, z=L) ≈ Modes.Aeff(m, z=0)/4
 end
 
 @testset "other methods" begin
@@ -119,12 +67,20 @@ end
         @test f_y[2] > 0
 
         # Test invalid polarization error
-        @test_throws ErrorException Modes.neff(RectModes.RectMode(a, b, :Ar, 0.0, :Ag, pol=:invalid), wlfreq(800e-9))
+        @test_throws "RectMode pol must be either :x or :y" Modes.neff(RectModes.RectMode(a, b, :Ar, 0.0, :Ag, pol=:invalid), wlfreq(800e-9))
 
         # Test coren and clad constructors
         coren = (ω; z) -> 1.0
         m_coren = RectModes.RectMode(a, b, coren, :Ag)
         @test Modes.modeinfo(m_coren)[:a] == a
+        @test Modes.neff(m_coren, wlfreq(800e-9)) ≈ Modes.neff(m_x, wlfreq(800e-9))
+        @test Modes.neff(m_y, wlfreq(800e-9)) != Modes.neff(m_x, wlfreq(800e-9))
+        ts = Modes.ToSpace((m_x, m_y))
+        amplitudes = ComplexF64[1 2; 3 4]
+        @test Modes.to_space(amplitudes, (0., 0.), ts) ≈ amplitudes/sqrt(Modes.N(m_x))
+        for point in ((-a, 0.), (a, 0.), (0., -b), (0., b))
+            @test all(iszero, Modes.to_space(amplitudes, point, ts))
+        end
     end
 
 end

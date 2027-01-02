@@ -1,68 +1,52 @@
 using TestItems
 
 @testitem "Vectorplasma" tags=[:io] begin
-import Test: @test, @testset
-
-@testset "Vector plasma" begin
-    # scalar modal model, vector modal at 0 degrees and vector modal at 45 degrees should be identical
+    import LinearAlgebra: norm
     using Amalthea
-    a = 9e-6
-    gas = :Ar
-    pres = 5
-    flength = 5e-2
-    τfwhm = 30e-15
-    λ0 = 1500e-9
-    energy = 1.7e-6
-    grid = Grid.RealGrid(flength, λ0, (600e-9, 3000e-9), 1e-12)
-    dens0 = PhysData.density(gas, pres)
-    densityfun(z) = dens0
+
+    a, gas, pres = 9e-6, :Ar, 5
+    λ0, τfwhm, energy = 1500e-9, 30e-15, 1.7e-6
+    grid = Grid.RealGrid(5e-2, λ0, (600e-9, 3000e-9), 1e-12)
+    # Repeated windowing depends on the adaptive step sequence after compression.
+    # Resolve compression with tighter integrator and quadrature tolerances.
+    # Removing plasma must already be visible after 15 mm.
+    positions = collect(range(0, grid.zmax; length=11))
+    probe = only(findall(==(15e-3), positions))
+    density = PhysData.density(gas, pres)
     ionpot = PhysData.ionisation_potential(gas)
     ionrate = Ionisation.IonRateADK(ionpot)
-    # scalar modal
-    modes = (
-        Capillary.MarcatiliMode(a, gas, pres, n=1, m=1, kind=:HE, ϕ=0.0, loss=false),
-    )
 
-    plasma = Nonlinear.PlasmaCumtrapz(grid.to, grid.to,
-                                    ionrate, ionpot)
-    responses = (Nonlinear.Kerr_field(PhysData.γ3_gas(gas)),
-                plasma)
-    inputs = Fields.GaussField(λ0=λ0, τfwhm=τfwhm, energy=energy)
-    Eω, transform, FT = Amalthea.setup(grid, densityfun, responses, inputs, modes,
-                                :y; full=false)
-    linop = LinearOps.make_const_linop(grid, modes, λ0)
-    statsfun = Stats.default(grid, Eω, modes, linop, transform; gas=gas)
-    outscalar = Output.MemoryOutput(0, grid.zmax, 2, statsfun)
-    Amalthea.run(Eω, grid, linop, transform, FT, outscalar)
-    # vector linear 0 degrees
-    plasma = Nonlinear.PlasmaCumtrapz(grid.to, Array{Float64}(undef, length(grid.to), 2),
-                                      ionrate, ionpot)
-    responses = (Nonlinear.Kerr_field(PhysData.γ3_gas(gas)),
-             plasma)
-    Eω, transform, FT = Amalthea.setup(grid, densityfun, responses, inputs, modes,
-                                   :xy; full=false)
-    outvector = Output.MemoryOutput(0, grid.zmax, 2, statsfun)
-    Amalthea.run(Eω, grid, linop, transform, FT, outvector)
+    function spectrum(components, nmodes; plasma=true)
+        modes = ntuple(nmodes) do i
+            Capillary.MarcatiliMode(a, gas, pres; n=1, m=1, kind=:HE, ϕ=(i-1)*π/2, loss=false)
+        end
+        pulse() = Fields.GaussField(; λ0, τfwhm, energy=energy/nmodes)
+        inputs = nmodes == 1 ? pulse() : ntuple(i -> (mode=i, fields=(pulse(),)), nmodes)
+        kerr = Nonlinear.Kerr_field(PhysData.γ3_gas(gas))
+        scratch = components == :y ? grid.to : zeros(length(grid.to), 2)
+        responses = plasma ? (kerr, Nonlinear.PlasmaCumtrapz(grid.to, scratch, ionrate, ionpot)) : (kerr,)
+        field, transform, FT = Amalthea.setup(grid, z -> density, responses, inputs, modes,
+                                              components; full=false, rtol=1e-6)
+        linop = LinearOps.make_const_linop(grid, modes, λ0)
+        stats = Stats.default(grid, field, modes, linop, transform; gas)
+        out = Output.MemoryOutput(0, grid.zmax, length(positions), stats)
+        Amalthea.run(field, grid, linop, transform, FT, out; rtol=1e-8, status_period=60)
+        @test out["z"] == positions
+        @test all(isfinite, out["Eω"])
+        return dropdims(sum(abs2, out["Eω"]; dims=2); dims=2)
+    end
 
-    Iωs = abs2.(outscalar.data["Eω"][:,1,1])
-    Iωv = abs2.(outvector.data["Eω"][:,1,1])
-    @test Iωs ≈ Iωv
-
-    modes = (
-        Capillary.MarcatiliMode(a, gas, pres, n=1, m=1, kind=:HE, ϕ=0.0, loss=false),
-        Capillary.MarcatiliMode(a, gas, pres, n=1, m=1, kind=:HE, ϕ=π/2, loss=false),
-    )
-
-    inputs = ((mode=1, fields=(Fields.GaussField(λ0=λ0, τfwhm=τfwhm, energy=energy/2),)),
-              (mode=2, fields=(Fields.GaussField(λ0=λ0, τfwhm=τfwhm, energy=energy/2),)))
-    Eω, transform, FT = Amalthea.setup(grid, densityfun, responses, inputs, modes,
-                                   :xy; full=false)
-    linop = LinearOps.make_const_linop(grid, modes, λ0)
-    statsfun = Stats.default(grid, Eω, modes, linop, transform; gas=gas)
-    outvector45 = Output.MemoryOutput(0, grid.zmax, 2, statsfun)
-    Amalthea.run(Eω, grid, linop, transform, FT, outvector45)
-    Iωv45 = abs2.(outvector45.data["Eω"][:,1,1]) .+ abs2.(outvector45.data["Eω"][:,2,1])
-    @test Iωs ≈ Iωv45
-end
-
+    scalar = spectrum(:y, 1)
+    kerr_only = spectrum(:y, 1; plasma=false)
+    effect = norm(scalar[:, probe] - kerr_only[:, probe]) / norm(scalar[:, probe])
+    @info "Scalar ADK relative spectral effect" effect
+    @test effect > 1e-2
+    @testset "Linear polarisation at $angle degrees" for (angle, nmodes) in ((0, 1), (45, 2))
+        vector = spectrum(:xy, nmodes)
+        @test vector[:, 1] ≈ scalar[:, 1] rtol=1e-13
+        relative = maximum(norm(vector[:, i] - scalar[:, i]) / norm(scalar[:, i])
+                           for i in axes(scalar, 2))
+        @info "Maximum scalar/vector spectral error" angle relative
+        @test relative < 1e-6
+    end
 end

@@ -23,8 +23,17 @@ The initial value upon loading `Amalthea` is `:patient`
 
 # Examples
 ```jldoctest
-julia> Amalthea.set_fftw_mode(:patient)
-0x00000020
+julia> using Amalthea
+
+julia> old = Amalthea.settings["fftw_flag"];
+
+julia> try
+           Amalthea.set_fftw_mode(:patient)
+           Amalthea.settings["fftw_flag"] == Amalthea.FFTW.PATIENT
+       finally
+           Amalthea.settings["fftw_flag"] = old
+       end
+true
 ```
 """
 function set_fftw_mode(mode)
@@ -107,7 +116,7 @@ export Utils, Scans, Output, Maths, PhysData, Grid, RK45, Modes, Capillary, Rect
        StepIndexFibre, SimpleFibre, Config, backend_report
 
 # for a tuple of TimeFields we assume all inputs are for mode 1
-function doinput_sm(grid, inputs::Tuple{Vararg{T} where T <: Fields.TimeField}, FT)
+function doinput_sm(grid, inputs::Tuple{Vararg{Fields.TimeField}}, FT)
     out = fill(0.0 + 0.0im, length(grid.ω))
     for field in inputs
         out .+= field(grid, FT)
@@ -120,7 +129,7 @@ function doinput_sm(grid, inputs::Fields.TimeField, FT)
     doinput_sm(grid, (inputs,), FT)
 end
 
-function doinput_sm(grid, inputs::Tuple{Vararg{T} where T <: NamedTuple{<:Any, <:Tuple{Vararg{Any}}}}, FT)
+function doinput_sm(grid, inputs::Tuple{Vararg{NamedTuple}}, FT)
     if any(i.mode ≠ 1 for i in inputs)
         error("For mode-averaged propagation, all inputs must be in 1st mode.")
     end
@@ -171,7 +180,7 @@ function setup(grid::Grid.EnvGrid, densityfun, responses, inputs, βfun!, aeff;
 end
 
 # for a tuple of NamedTuple's with tuple fields we assume all is well
-function doinput_mm!(Eω, grid, inputs::Tuple{Vararg{T} where T <: NamedTuple{<:Any, <:Tuple{Vararg{Any}}}}, FT)
+function doinput_mm!(Eω, grid, inputs::Tuple{Vararg{NamedTuple}}, FT)
     for input in inputs
         out = @view Eω[:, input.mode]
         for field in input.fields
@@ -181,7 +190,7 @@ function doinput_mm!(Eω, grid, inputs::Tuple{Vararg{T} where T <: NamedTuple{<:
 end
 
 # for a tuple of TimeFields we assume all inputs are for mode 1
-function doinput_mm!(Eω, grid, inputs::Tuple{Vararg{T} where T <: Fields.TimeField}, FT)
+function doinput_mm!(Eω, grid, inputs::Tuple{Vararg{Fields.TimeField}}, FT)
     doinput_mm!(Eω, grid, ((mode=1, fields=inputs),), FT)
 end
 
@@ -245,7 +254,7 @@ function setup(grid::Grid.EnvGrid, densityfun, responses, inputs,
 end
 
 function doinputs_fs!(Eωk, grid, spacegrid::Union{Hankel.QDHT,Grid.FreeGrid}, FT,
-                   inputs::Tuple{Vararg{T} where T <: Fields.SpatioTemporalField})
+                   inputs::Tuple{Vararg{Fields.SpatioTemporalField}})
     for field in inputs
         Eωk .+= field(grid, spacegrid, FT)
     end

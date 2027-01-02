@@ -1,8 +1,11 @@
 """Reference transport and gate regressions; synthetic fixtures are not physics evidence."""
+import ast
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
-import re
+import subprocess
 import sys
 import tempfile
 import tarfile
@@ -11,12 +14,13 @@ from unittest.mock import patch
 import zipfile
 
 REPOSITORY = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPOSITORY/'python-native/tools'))
-import _validation as validation
-import check_validation
-import export_oracles
-import offline_examples
-import wheel_validation
+with patch.object(sys, "path", [str(REPOSITORY / "python-native/tools"), *sys.path]):
+    import _validation as validation
+    import check_validation
+    import export_oracles
+    import installed_smoke
+    import offline_examples
+    import wheel_validation
 
 
 class ReferenceValidationTests(unittest.TestCase):
@@ -60,8 +64,9 @@ class ReferenceValidationTests(unittest.TestCase):
 
     def test_rejects_incomplete_stale_or_wrong_version_manifest(self):
         for key, wrong in [('status', 'running'), ('format_version', 2),
-                           ('revision', 'old-revision'), ('families', ['GRID'])]:
-            with self.subTest(key=key):
+                           ('revision', 'old-revision'), ('families', ['GRID']),
+                           ('families', [*validation.FIXTURES, 'GRID'])]:
+            with self.subTest(key=key, wrong=wrong):
                 original = self.manifest[key]
                 self.manifest[key] = wrong
                 self.write_manifest()
@@ -127,20 +132,54 @@ class ReferenceValidationTests(unittest.TestCase):
 
     def test_inventory_matches_actual_consumers_exporters_and_examples(self):
         keys = set()
-        for path in (REPOSITORY/'python-native/tests').glob('test_*.py'):
-            keys.update(re.findall(r'AMALTHEA_([A-Z_]+)_ORACLE', path.read_text()))
+        for path in (REPOSITORY/'python-native/tests').glob('*.py'):
+            tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
+            for node in ast.walk(tree):
+                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                        and node.func.id == 'oracle_root'):
+                    with self.subTest(path=path.name, line=node.lineno):
+                        self.assertEqual(len(node.args), 1)
+                        self.assertIsInstance(node.args[0], ast.Constant)
+                        self.assertIsInstance(node.args[0].value, str)
+                        keys.add(node.args[0].value)
         self.assertEqual(keys, set(validation.FIXTURES))
         self.assertEqual(len({value[0] for value in validation.FIXTURES.values()}), len(keys))
-        for _, exporters in validation.FIXTURES.values():
-            for name in exporters:
-                self.assertTrue((REPOSITORY/'python-native/tools'/f'export_{name}_oracle.jl').is_file())
-        self.assertEqual(set(validation.EXAMPLES),
-                         {path.stem for path in (REPOSITORY/'python-native/examples').glob('*.py')})
+        exporters = [f'export_{name}_oracle.jl' for _, names in validation.FIXTURES.values() for name in names]
+        self.assertCountEqual(exporters, [path.name for path in
+                                         (REPOSITORY/'python-native/tools').glob('export_*_oracle.jl')])
+        self.assertCountEqual(validation.EXAMPLES,
+                              [path.stem for path in (REPOSITORY/'python-native/examples').glob('*.py')])
+
+    def test_installed_examples_collect_all_failures_and_outputs(self):
+        report = self.root/'report.json'
+        record = {'examples': {}, 'status': 'running'}
+        names = ('before', 'middle', 'after')
+        for name, statement in zip(names, ["raise AssertionError('first')", '', "raise ValueError('last')"]):
+            (self.root/f'{name}.py').write_text(f"print('{name}')\n{statement}\n", encoding='utf-8')
+        stream = io.StringIO()
+        with patch.object(installed_smoke, 'EXAMPLES', names), contextlib.redirect_stdout(stream):
+            with self.assertRaisesRegex(RuntimeError, 'before, after') as caught:
+                installed_smoke.run_examples(self.root, report, record)
+        self.assertIsInstance(caught.exception.__cause__, AssertionError)
+        saved = json.loads(report.read_text(encoding='utf-8'))
+        self.assertEqual(saved['examples'], {name: name+'\n' for name in names})
+        self.assertEqual(saved['failed_examples'], {'before': "AssertionError('first')",
+                                                    'after': "ValueError('last')"})
+        self.assertEqual(stream.getvalue().splitlines(), ['Passed example: middle'])
+
+    def test_installed_examples_refuse_optimized_python(self):
+        script = ("import sys; sys.path.insert(0, sys.argv[1]); import installed_smoke; "
+                  "installed_smoke.run_examples(None, None, {})")
+        result = subprocess.run([sys.executable, '-I', '-O', '-c', script,
+                                 str(REPOSITORY/'python-native/tools')], cwd=self.root,
+                                text=True, capture_output=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('require Python assertions enabled', result.stderr)
 
     def fake_export(self, command, *, cwd, environment, log):
         log.parent.mkdir(parents=True, exist_ok=True)
-        self.assertEqual(environment['AMALTHEA_USE_RUST_NATIVE'], '0')
-        self.assertEqual(environment['AMALTHEA_USE_RUST_QDHT'], '0')
+        for name in ('NATIVE', 'STEPPER', 'DISPERSION', 'IONISATION', 'RAMAN', 'QDHT'):
+            self.assertEqual(environment['AMALTHEA_USE_RUST_' + name], '0')
         self.assertNotIn('AMALTHEA_MODAL_CASE', environment)
         if '--version' in command:
             log.write_text('julia version synthetic\n')
@@ -210,18 +249,33 @@ class ReferenceValidationTests(unittest.TestCase):
 
     def test_junit_acceptance_fails_closed(self):
         report = self.root/'tests.xml'
-        for body in ('<testsuites/>', '<testsuite tests="0"/>',
-                     '<testsuite><testcase><failure/></testcase></testsuite>',
-                     '<testsuite><testcase><error/></testcase></testsuite>',
-                     '<testsuite><testcase><skipped/></testcase></testsuite>',
-                     '<testsuite errors="1"><testcase/></testsuite>',
-                     '<testsuite failures="1"><testcase/></testsuite>',
-                     '<testsuite skipped="1"><testcase/></testsuite>'):
-            with self.subTest(body=body):
+        # Each status marker must suffice even if the other level reports success.
+        case = '<testcase classname="numerical" name="a"/>'
+        valid = f'<testsuite tests="1">{case}</testsuite>'
+        report.write_text(valid)
+        self.assertEqual(validation.pytest_result(report), {'passed': 1, 'failures': 0, 'skipped': 0})
+        for outcome in ('failure', 'error', 'skipped'):
+            with self.subTest(case=outcome), self.assertRaisesRegex(RuntimeError, 'incomplete pytest gate'):
+                report.write_text(valid.replace('/>', f'><{outcome}/></testcase>'))
+                validation.pytest_result(report)
+        for field in ('errors', 'failures', 'skipped'):
+            with self.subTest(suite=field), self.assertRaisesRegex(RuntimeError, 'incomplete pytest gate'):
+                report.write_text(f'<testsuite tests="1" {field}="1">{case}</testsuite>')
+                validation.pytest_result(report)
+
+        for body, reason in (
+            ('<testsuites/>', '0 cases'),
+            ('<testsuite tests="0"/>', '0 cases'),
+            (f'<testsuite tests="2">{case}</testsuite>', 'suite count differs'),
+            (f'<testsuites>{case}<testsuite tests="0"/></testsuites>', 'suite count differs'),
+            (f'<testsuite tests="2">{case}{case}</testsuite>', 'missing or duplicate'),
+            ('<testsuite tests="1"><testcase classname="numerical"/></testsuite>', 'missing or duplicate'),
+        ):
+            with self.subTest(body=body), self.assertRaisesRegex(RuntimeError, reason):
                 report.write_text(body)
-                with self.assertRaises(RuntimeError):
-                    validation.pytest_result(report)
-        report.write_text('<testsuites><testsuite tests="2"><testcase/><testcase/></testsuite></testsuites>')
+                validation.pytest_result(report)
+        report.write_text('<testsuites><testsuite tests="2"><testcase classname="one" name="a"/>'
+                          '<testcase classname="two" name="a"/></testsuite></testsuites>')
         self.assertEqual(validation.pytest_result(report), {'passed': 2, 'failures': 0, 'skipped': 0})
 
     def test_real_process_wrapper_records_failure_without_shell_interpretation(self):
@@ -266,9 +320,12 @@ class WheelValidationTests(unittest.TestCase):
                 wheel_validation.host_spec()
 
     def test_archive_rejects_traversal_links_and_compiled_products(self):
-        for index, name in enumerate(('../outside', '/absolute', 'root\\outside',
-                'root/target/file', 'root/package/module.so', 'root/link', 'root/C:/file',
-                'root/package/old.pyo')):
+        invalid = {
+            'unsafe': ('../outside', '/absolute', 'root\\outside', 'root/link', 'root/C:/file'),
+            'compiled or generated': ('root/target/file', 'root/package/module.so', 'root/package/old.pyo'),
+        }
+        for index, (reason, name) in enumerate(
+                (reason, name) for reason, names in invalid.items() for name in names):
             with self.subTest(name=name):
                 archive = self.root/f'{index}.tar.gz'
                 with tarfile.open(archive, 'w:gz') as stream:
@@ -277,7 +334,7 @@ class WheelValidationTests(unittest.TestCase):
                         member.type = tarfile.SYMTYPE
                         member.linkname = '/outside'
                     stream.addfile(member)
-                with self.assertRaises(ValueError):
+                with self.assertRaisesRegex(ValueError, reason + ' source archive member'):
                     wheel_validation.extract_source(archive, self.root/f'extracted-{index}', REPOSITORY)
         self.assertFalse((self.root/'outside').exists())
 
@@ -305,28 +362,40 @@ class WheelValidationTests(unittest.TestCase):
         spec = wheel_validation.host_spec()
         py = f'cp{sys.version_info.major}{sys.version_info.minor}'
         wheel = self.root/f'amalthea_native-0.0.1-{py}-{py}-{spec["tag"]}.whl'
-        def write(content=b'# synthetic package\n', extension=True, extra=False):
+        suffix = 'pyd' if spec['system'] == 'Windows' else 'so'
+        def write(content=b'# synthetic package\n', extension=True, extra=False, second=False):
             with zipfile.ZipFile(wheel, 'w') as archive:
                 archive.writestr('amalthea_native/__init__.py', content)
                 if extension:
-                    archive.writestr('amalthea_native/_native.fake.so', b'synthetic extension')
+                    archive.writestr('amalthea_native/_native.fake.' + suffix, b'synthetic extension')
+                if second:
+                    archive.writestr('amalthea_native/_native.other.' + suffix, b'second extension')
                 if extra:
                     archive.writestr('amalthea_native/unexpected.py', b'extra')
         write()
         self.assertEqual(len(wheel_validation.verify_wheel(wheel, source, spec)), 1)
-        for kwargs in ({'content': b'changed'}, {'extension': False}, {'extra': True}):
-            write(**kwargs)
-            with self.assertRaises(ValueError):
+        for kwargs in ({'content': b'changed'}, {'extension': False}, {'extra': True}, {'second': True}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                write(**kwargs)
                 wheel_validation.verify_wheel(wheel, source, spec)
+        write()
         with self.assertRaisesRegex(ValueError, 'interpreter/platform'):
             wheel_validation.verify_wheel(wheel, source, spec | {'tag': 'wrong'})
 
     def test_test_stage_refuses_unfinished_build_before_environment_creation(self):
-        manifest = self.root/'build.json'
-        validation.save_json(manifest, {'status': 'building', 'format_version': 1})
-        with self.assertRaisesRegex(ValueError, 'completed build'):
-            wheel_validation.test(manifest, REPOSITORY, self.root/'oracles')
-        self.assertFalse((self.root/'environments').exists())
+        for status, version in [('building', 1), ('built', 2)]:
+            with self.subTest(status=status, version=version), \
+                 tempfile.TemporaryDirectory(dir=self.root) as work:
+                manifest = Path(work) / 'build.json'
+                validation.save_json(manifest, {'status': status, 'format_version': version})
+                with patch.object(wheel_validation.subprocess, 'check_output', return_value='a' * 40 + '\n'), \
+                     patch.object(wheel_validation, 'verify_oracles') as verify, \
+                     patch.object(wheel_validation, 'run') as run:
+                    with self.assertRaisesRegex(ValueError, 'completed build'):
+                        wheel_validation.test(manifest, REPOSITORY, self.root / 'oracles')
+                verify.assert_not_called()
+                run.assert_not_called()
+                self.assertEqual(list(manifest.parent.iterdir()), [manifest])
 
     def test_windows_firewall_isolation_refuses_non_hosted_execution(self):
         for ephemeral, environment in [(False, {}), (True, {}),

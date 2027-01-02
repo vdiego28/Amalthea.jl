@@ -23,9 +23,19 @@ with TemporaryDirectory(prefix='amalthea-results-') as directory:
         result.save_hdf5(root/f'{name}.h5')
         with np.load(root/f'{name}.npz', allow_pickle=False) as archive:
             np.testing.assert_array_equal(archive['Eomega'], result.field)
+            np.testing.assert_array_equal(archive['z'], result.z)
         with h5py.File(root/f'{name}.h5', 'r') as saved:
             grid = json.loads(saved['grid'].asstr()[()])
             metadata = json.loads(saved['metadata'].asstr()[()])
+            axes = ['frequency', 'saved_position']
+            if name == 'capillary':
+                axes.insert(1, 'mode')
+            assert grid['field_axes'] == axes and grid['is_real'] == result.grid.is_real
+            for key in ('backend', 'stepper', 'accepted_steps', 'rejected_steps'):
+                assert metadata[key] == result.metadata[key]
+            np.testing.assert_array_equal(saved['t'][:], result.grid.t)
+            np.testing.assert_array_equal(saved['omega'][:], result.grid.omega)
+            np.testing.assert_array_equal(saved['z'][:], result.z)
             # Select only the final saved position without loading all fields.
             spectrum = saved['Eomega'][..., -1]
             np.testing.assert_array_equal(spectrum, result.field[..., -1])
@@ -34,12 +44,14 @@ with TemporaryDirectory(prefix='amalthea-results-') as directory:
             reference = result.temporal_field()[..., -1]
             assert field.shape == reference.shape and np.all(np.isfinite(field))
             # Different FFT batch shapes may round differently; file values stay exact.
-            fft_error = np.linalg.norm(field-reference)/max(np.linalg.norm(reference), 1e-300)
+            assert np.linalg.norm(reference) > 0
+            fft_error = np.linalg.norm(field-reference)/np.linalg.norm(reference)
             assert fft_error < 1e-13
             print(f'{name}: sliced/full FFT relative error={fft_error:.6g}')
         columns = field[:, None] if field.ndim == 1 else field
         energies = [energy_t(result.grid, column) for column in columns.T]
         assert all(np.isfinite(energy) and energy >= 0 for energy in energies)
+        assert sum(energies) > 0
         print(f'{name}: axes={grid["field_axes"]}, final energies (J)={energies}')
         print(f'  backend={metadata["backend"]}; stepper={metadata["stepper"]}; '
               f'accepted={metadata["accepted_steps"]}; rejected={metadata["rejected_steps"]}')

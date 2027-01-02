@@ -1,6 +1,7 @@
 """Capillary modes with the physical conventions of Capillary.jl."""
 from functools import lru_cache
 from importlib.resources import files
+import cmath
 import math
 import operator
 
@@ -31,6 +32,51 @@ def silica_index(wavelength):
     um = materials._values(wavelength,'wavelength',positive=True)*1e6
     real,imag = _silica_splines()
     return materials._owned(splev(um,real)+1j*splev(um,imag))
+
+
+def _wall_parameter(kind, ec):
+    base = np.sqrt(np.asarray(ec-1, dtype=complex))
+    if kind == 'HE':
+        return (ec+1)/(2*base)
+    return 1/base if kind == 'TE' else ec/base
+
+
+def _gradient_frame(mode, gas, omega):
+    """Prepare β₁(ρ) for a fixed bore, built-in gas and silica cladding."""
+    # D denotes ω d/dω = -λ d/dλ. The analytic gas fits accept a complex
+    # step, whereas the two tabulated silica splines have exact derivatives.
+    wavelength = 2*math.pi*C/omega
+    um = wavelength*1e6
+    gamma = materials.polarizability(gas, wavelength)
+    step = 1e-20
+    dgamma = float(np.imag(materials._polarizability_um(gas, um*(1-1j*step))))/step
+    real, imag = _silica_splines()
+    clad = silica_index(wavelength)
+    dclad = -um*complex(splev(um, real, der=1), splev(um, imag, der=1))
+    ec, dec = clad**2, 2*clad*dclad
+    vn = complex(_wall_parameter(mode.kind, ec))
+    numerator_slope = {'HE': 0.5, 'TE': 0., 'TM': 1.}[mode.kind]
+    dvn = dec*(numerator_slope/cmath.sqrt(ec-1) - vn/(2*(ec-1)))
+
+    # W includes the factor (u/ka)², whose logarithmic derivative is -2.
+    inv_ka = C/(omega*mode.radius())
+    scale = (mode.unm*inv_ka)**2
+    wall = -1j*vn*inv_ka
+    dwall = -1j*(dvn-vn)*inv_ka
+    if mode.model == 'full':
+        wg = scale*(1+wall)**2
+        dwg = 2*scale*(1+wall)*dwall - 2*wg
+
+        def beta1(density):
+            index = cmath.sqrt(1 + gamma*density - wg)
+            return (index + (dgamma*density-dwg)/(2*index)).real/C
+    else:
+        wg = scale*(0.5 + (wall if mode.loss else 0.))
+        dwg = (scale*dwall if mode.loss else 0.) - 2*wg
+
+        def beta1(density):
+            return (1 + (gamma+dgamma)*density/2 - wg - dwg).real/C
+    return beta1
 
 
 @lru_cache(maxsize=128)
@@ -178,8 +224,7 @@ class MarcatiliMode(Mode):
 
     def _neff_from_indices(self,omega,core,cladding,a):
         ec,eco=np.asarray(cladding)**2,np.asarray(core)**2
-        base=np.sqrt(np.asarray(ec-1,dtype=complex))
-        vn={'HE':lambda:(ec+1)/(2*base),'TE':lambda:1/base,'TM':lambda:ec/base}[self.kind]()
+        vn=_wall_parameter(self.kind, ec)
         if self.model=='full':
             k=omega/C
             value=np.sqrt(eco-(self.unm/(k*a))**2*(1-1j*vn/(k*a))**2+0j)

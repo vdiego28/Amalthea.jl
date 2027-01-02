@@ -9,6 +9,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 libc = "0.2"
+libm = "0.2.16"
 num-complex = "0.4"
 rayon = "1"
 rustfft = "6.4"

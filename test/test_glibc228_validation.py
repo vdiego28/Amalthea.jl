@@ -7,8 +7,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent/'standalone_wheels'))
-import glibc228
+with patch.object(sys, "path", [str(Path(__file__).resolve().parent / "standalone_wheels"), *sys.path]):
+    import glibc228
 
 
 class GlibcValidationTests(unittest.TestCase):
@@ -54,9 +54,13 @@ class GlibcValidationTests(unittest.TestCase):
                 Path('/tmp/work'), Path('/tmp/evidence'), bindings=[(Path('/tmp/wheels'), '/wheels')])
         for option in ('--clearenv', '--unshare-net', '--unshare-user', '--unshare-pid'):
             self.assertIn(option, command)
-        self.assertEqual(command[command.index('--ro-bind')+1:command.index('--ro-bind')+3], ['/tmp/rootfs', '/'])
-        self.assertNotIn('/usr', command)
-        self.assertNotIn('/home', command)
+        mounts = [(opt, command[i+1], command[i+2]) for i, opt in enumerate(command)
+                  if opt in ('--ro-bind', '--bind')]
+        self.assertCountEqual(mounts, [
+            ('--ro-bind', '/tmp/rootfs', '/'), ('--ro-bind', '/tmp/python', '/opt/python'),
+            ('--ro-bind', '/tmp/wheels', '/wheels'), ('--bind', '/tmp/work', '/work'),
+            ('--bind', '/tmp/evidence', '/evidence'),
+        ])
         self.assertIn('/nonexistent', command)
 
     def test_no_bubblewrap_cannot_fall_back_to_host_execution(self):

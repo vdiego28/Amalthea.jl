@@ -1,5 +1,5 @@
 module Modes
-import Roots: find_zero, Order2
+import Roots: ZeroProblem, solve, Bisection, Order2
 import HCubature: hcubature, hquadrature
 import LinearAlgebra: dot, norm
 import NumericalIntegration: integrate, Trapezoidal
@@ -18,8 +18,7 @@ Abstract type representing a single mode of a waveguide.
 """
 abstract type AbstractMode end
 
-ModeCollection = Union{Tuple{Vararg{T} where T <: Modes.AbstractMode},
-                       AbstractArray{T} where T <: Modes.AbstractMode}
+ModeCollection = Union{Tuple{Vararg{AbstractMode}}, AbstractArray{<:AbstractMode}}
 
 # make modes broadcast like a scalar
 Broadcast.broadcastable(m::AbstractMode) = Ref(m)
@@ -202,36 +201,51 @@ end
 """
     zdw(m::AbstractMode; λmin=100e-9, λmax=3000e-9, z=0.0)
 
-Calculate the zero-dispersion wavelength (ZDW) of mode `m` within the range `ub` to `lb`.
+Find a zero-dispersion wavelength bracketed by `λmin` and `λmax`.
+Return `missing` if the interval does not bracket a zero.
 """
 function zdw(m::AbstractMode; λmin=100e-9, λmax=3000e-9, z=0.0)
-    ubω = 2π*c/λmin
-    lbω = 2π*c/λmax
-    ω0 = missing
+    0 < λmin < λmax < Inf || throw(ArgumentError("expected 0 < λmin < λmax < Inf"))
+    β2 = dispersion_func(m, 2; z)
+    lo, hi = 2π*c/λmax, 2π*c/λmin
     try
-        ω0 = find_zero(dispersion_func(m, 2, z=z), (lbω, ubω))
-    catch
+        left, right = β2(lo), β2(hi)
+        isfinite(left) && isfinite(right) || return missing
+        iszero(left) && return λmax
+        iszero(right) && return λmin
+        signbit(left) == signbit(right) && return missing
+        ω = solve(ZeroProblem(β2, (lo, hi)), Bisection())
+        return lo <= ω <= hi ? clamp(2π*c/ω, λmin, λmax) : missing
+    catch err
+        err isa DomainError || rethrow()
+        return missing
     end
-    return 2π*c/ω0
 end
 
 """
-    zdw(m::AbstractMode, λ0; z=0.0, rtol=1e-4)
+    zdw(m::AbstractMode, λ0; z=0.0, rtol=1e-6, λmin=0.0, λmax=Inf)
 
 Calculate the zero-dispersion wavelength (ZDW) of mode `m` with an initial guess of `λ0`.
 
 This method is faster than the bounded version if the ZDW is known to be close to `λ0`.
+Return `missing` on a failed search or a nonphysical or out-of-range result.
 """
-function zdw(m::AbstractMode, λ0; z=0.0, rtol=1e-6)
-    ωguess = 2π*c/λ0 * 1e-15 # convert everything find_zero sees to units close to 1.0
-    dfun = dispersion_func(m, 2, z=z)
-    β2(ω) = 1e30 * dfun(ω*1e15)
-    ω0 = missing
+function zdw(m::AbstractMode, λ0; z=0.0, rtol=1e-6, λmin=0.0, λmax=Inf)
+    ismissing(λ0) && return missing
+    0 < λ0 < Inf && λmin <= λ0 <= λmax || return missing
+    ωguess = 2π*c/λ0 * 1e-15 # scale the search variable to units near 1.0
+    dfun = dispersion_func(m, 2; z)
+    β2(ω) = 0 < ω < Inf && λmin <= 2π*c/(ω*1e15) <= λmax ? 1e30 * dfun(ω*1e15) : NaN
     try
-        ω0 = 1e15*find_zero(β2, ωguess, Order2(), rtol=rtol)
-    catch
+        # The solve interface signals nonconvergence with NaN. Missing
+        # crossings are normal when the pressure approaches zero.
+        ω = solve(ZeroProblem(β2, ωguess), Order2(); rtol)
+        λ = 2π*c/(ω*1e15)
+        return 0 < λ < Inf && λmin <= λ <= λmax ? λ : missing
+    catch err
+        err isa DomainError || rethrow()
+        return missing
     end
-    return 2π*c/ω0
 end
 
 """
@@ -271,14 +285,19 @@ Calculate mode overlap between radially symmetric field and radially symmetric m
 
 # Examples
 ```jldoctest
+julia> using Amalthea
+
 julia> a = 100e-6;
+
 julia> m = Capillary.MarcatiliMode(a, :He, 1.0);
-julia> unm = approx_besselroots(0, 1)[end]
-julia> r = collect(range(0, a, length=512));
-julia> Er = besselj.(0, unm*r/a);
+
+julia> r = collect(range(0, a, length=2^14 + 1));
+
+julia> Er = Capillary.besselj.(0, m.unm .* r ./ a);
 
 julia> η = Modes.overlap(m, r, Er; dim=1);
-julia> abs2(η[1]) ≈ 1
+
+julia> abs2(only(η)) ≈ 1
 true
 ```
 """

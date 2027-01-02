@@ -1,11 +1,14 @@
-import scipy as sp
-import scipy.constants
-import scipy.optimize
+"""Generate the independent dispersion references in test_capillary.jl."""
+
+from math import pi
+
 import sympy
-pi = sp.pi
-c = sp.constants.c
-w, l = sympy.symbols("w l", real=True)
+from scipy.constants import c
+from scipy.optimize import brentq
 from sympy import I
+
+w, l = sympy.symbols("w l", real=True)
+
 
 def getbetaexp(order, a, unm, B1, B2, C1, C2, scale):
     beta = (w/c*(1 + scale*(B1 * l**2 / (l**2 - C1) + B2 * l**2 / (l**2 - C2))/2 - c**2*unm**2/(2*w**2*a**2))).subs(l, 2e6*pi*c/w)
@@ -16,7 +19,7 @@ def dispersion(ω, order, a, unm, B1, B2, C1, C2, scale):
 
 def zdf(a, unm, B1, B2, C1, C2, scale):
     f = sympy.lambdify(w, getbetaexp(2, a, unm, B1, B2, C1, C2, scale))
-    return sp.optimize.brentq(f, 1e14, 1e16)
+    return brentq(f, 1e14, 1e16)
 
 def getbetaexpfull(order, a, unm, B1, B2, C1, C2, scale, nclad):
     εcl = nclad**2
@@ -28,13 +31,13 @@ def dispersionfull(ω, order, a, unm, B1, B2, C1, C2, scale, nclad):
 
 def zdffull(a, unm, B1, B2, C1, C2, scale, nclad):
     f = sympy.lambdify(w, getbetaexpfull(2, a, unm, B1, B2, C1, C2, scale, nclad))
-    return sp.optimize.brentq(f, 1e14, 1e16)
+    return brentq(f, 1e14, 1e16)
 
 def alphafull(ω, a, unm, B1, B2, C1, C2, scale, nclad):
     εcl = nclad**2
     alpha = (w/c*(sympy.sqrt(1 + scale*(B1 * l**2 / (l**2 - C1) + B2 * l**2 / (l**2 - C2)) - (unm/(w*a/c))**2*(1 - I*(εcl + 1)/(2*sympy.sqrt(εcl - 1))/(w*a/c))**2))).subs(l, 2e6*pi*c/w).as_real_imag()[1]
     return 2*alpha.subs(w, ω).evalf()
-    
+
 
 if __name__ == "__main__":
     ω = 2*pi*c/800e-9

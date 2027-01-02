@@ -6,15 +6,16 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
-import math
 import os
 import pathlib
 import platform
 import shutil
-import struct
+from statistics import median
 import subprocess
 import tempfile
 from typing import Any
+
+from audit_checks import WORK, check_sample, relative_error, sample_field
 
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -86,19 +87,6 @@ def build_native_diagnostic(env: dict[str, str]) -> None:
     run(["cargo", "build", "--release"], cwd=AMALTHEA, env=build_env)
 
 
-def read_complex_field(path: pathlib.Path) -> list[complex]:
-    raw = path.read_bytes()
-    values = struct.unpack(f"={len(raw) // 8}d", raw)
-    return [complex(values[i], values[i + 1]) for i in range(0, len(values), 2)]
-
-
-def relative_error(a: list[complex], b: list[complex]) -> float:
-    if len(a) != len(b):
-        return math.inf
-    den = math.sqrt(sum(abs(x) ** 2 for x in a))
-    return math.sqrt(sum(abs(x - y) ** 2 for x, y in zip(a, b))) / max(den, 1e-300)
-
-
 def sample(build: str, fixture: str, threads: int, sample_index: int,
            result_dir: pathlib.Path, env: dict[str, str]) -> dict[str, Any]:
     output = result_dir / f"{build}-{fixture}-t{threads}-s{sample_index}.json"
@@ -115,13 +103,10 @@ def sample(build: str, fixture: str, threads: int, sample_index: int,
          str(HERE / "run_sample.jl"), fixture, "medium", "rust", "fixed_step", str(output)],
         env=sample_env)
     data = json.loads(output.read_text())
-    data["field"] = read_complex_field(pathlib.Path(data["field_path"]))
+    check_sample(data, output, fixture=fixture, size="medium", backend="rust",
+                 measurement="fixed_step", julia_threads=threads)
+    data["field"] = sample_field(data)
     return data
-
-
-def median(values: list[float]) -> float:
-    ordered = sorted(values)
-    return ordered[len(ordered) // 2]
 
 
 def markdown(data: dict[str, Any]) -> str:
@@ -159,7 +144,7 @@ def markdown(data: dict[str, Any]) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=pathlib.Path,
-                        default=HERE / "results" / "apple-quick.json")
+                        default=WORK / "apple-quick.json")
     parser.add_argument("--samples", type=int, default=3)
     parser.add_argument("--allow-non-apple", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
@@ -222,7 +207,6 @@ def main() -> int:
                                 "seconds": median([float(row["elapsed_seconds"]) for row in rows]),
                                 "field": rows[-1]["field"],
                             })
-                shutil.copy2(portable_copy, artifact)
             finally:
                 # A failed diagnostic must never leave the host-native artifact active.
                 if portable_copy.is_file():
@@ -254,10 +238,10 @@ def main() -> int:
                 cross_build_errors = []
                 for prow, nrow in zip(portable, native, strict=True):
                     prow["thread_relative_error"] = relative_error(
-                        portable_reference, prow["field"])
+                        prow["field"], portable_reference)
                     nrow["thread_relative_error"] = relative_error(
-                        native_reference, nrow["field"])
-                    cross_error = relative_error(prow["field"], nrow["field"])
+                        nrow["field"], native_reference)
+                    cross_error = relative_error(nrow["field"], prow["field"])
                     prow["cross_build_relative_error"] = cross_error
                     nrow["cross_build_relative_error"] = cross_error
                     thread_errors.extend([
@@ -286,7 +270,9 @@ def main() -> int:
                     key: value for key, value in aux.items() if key.startswith("modal_t")
                 },
                 "scan_seconds": scan["elapsed_seconds"],
-                "correct": bool(modal4["exact"] and scan["exact_once"]
+                "scan": scan,
+                "correct": bool(all(aux[f"modal_t{t}"]["exact"] for t in planned["threads"])
+                                and scan["exact_once"]
                                 and scan["worker_threads_ok"] and scan["cleanup_ok"]),
             }
             # This runner alone never supplies the required second-host/local audit.
@@ -296,7 +282,7 @@ def main() -> int:
                          and data["levers"]["process_thread_topology"]["correct"])
             data["lto_recommendation"] = (
                 "candidate only; run the local end-to-end audit before promotion"
-                if qualifies else "do not promote; Apple diagnostic gain is below 5%")
+                if qualifies else "do not promote; check the correctness and gain requirements")
 
     destination = args.output.resolve()
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -304,7 +290,7 @@ def main() -> int:
     destination.with_suffix(".md").write_text(markdown(data))
     print(destination)
     print(destination.with_suffix(".md"))
-    return 0
+    return 0 if args.dry_run or all(item["correct"] for item in data["levers"].values()) else 1
 
 
 if __name__ == "__main__":

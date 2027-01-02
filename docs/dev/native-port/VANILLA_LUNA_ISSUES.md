@@ -260,7 +260,7 @@ general-purpose test suite — not just phase-specific native tests — through
 the native path for the first time.
 
 ### `stepfun`'s per-step windowing silently dropped
-**Found:** Phase 8, `PORT_LOG.md`/`CLAUDE.md` "non-obvious gotcha."
+**Found:** Phase 8, `PORT_LOG.md` Phase 8 investigation.
 **Problem:** `Luna.run`'s `stepfun` callback applies the grid's frequency
 window (`Eω .*= grid.ωwin`) and a time-domain window on every accepted step,
 mutating the live state array in place. For `PreconStepper` this is free

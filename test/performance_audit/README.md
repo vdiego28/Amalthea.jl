@@ -1,10 +1,127 @@
 # CPU performance-audit harness
 
-This directory implements the audit specified in
-`docs/dev/native-port/PERFORMANCE_AUDIT_PLAN.md`. Production optimization is
-out of scope until the measurement and root-cause checkpoints are complete.
+The [CPU performance plan](../../docs/dev/native-port/PERFORMANCE_AUDIT_PLAN.md)
+defines the original campaign. Its [report](../../docs/dev/native-port/PERFORMANCE_AUDIT_REPORT.md)
+records the outcome. See the [current queue](../../docs/dev/BACKLOG.md#start-here--current-resume-queue)
+before starting any new timing work.
 
-## Checkpoints
+## Local correctness checks
+
+From the repository root use the checkout's portable CPU build with
+empty Rust flags. The standalone guard tests use Python 3.11 or newer.
+
+```bash
+python3 test/test_performance_audit.py
+python3 test/performance_audit/validate_inventory.py
+python3 test/performance_audit/run_correctness.py --size small --fixture modeavg_real_kerr
+python3 test/performance_audit/run_matrix.py --size small --fixture modeavg_real_kerr \
+    --measurement fixed_step --minimum-samples 1 --maximum-samples 1
+```
+
+This four-command check validates the guards, 147 frozen shape records,
+one fixture and a single measurement per implementation. One sample
+cannot establish a speedup. Omit `--fixture` on the correctness command
+to check all 49 workloads at a given size. The audit used
+`--workers 1 --timeout 2400` for large cells on a 46 GiB host.
+The largest field contains 41,943,040 complex values before work
+arrays. Allow other memory-intensive jobs to finish first and adjust
+the timeout for the host.
+
+To check the dimensions independently, regenerate the grids and compare
+the complete set of observed shapes with the frozen file. Use a fresh
+directory for each run.
+
+```bash
+work=$(mktemp -d)
+julia --startup-file=no --project test/performance_audit/describe_fixtures.jl \
+    --output "$work/shapes.jsonl" small medium
+julia --startup-file=no --project test/performance_audit/describe_fixtures.jl \
+    --output "$work/shapes.jsonl" --resume large
+python3 test/performance_audit/validate_inventory.py --observed "$work/shapes.jsonl"
+```
+
+`--resume` tracks which identities the writer has seen. The last command
+checks every field by fixture and size. Within `workloads.toml`, `Nt` labels
+a nominal size class. The time window and wavelength bounds determine the
+realized time samples. The array starts with the spectral axis, followed by
+radii, modes or the ordered pair `(Ny, Nx)` where applicable. New correctness
+records must have the measured length. Timed samples must also reproduce
+the input and output shapes, time grid and spectral counts.
+
+By default new captures, gates, matrices and probes go under
+`.rust_test_logs/performance_audit/`. Pass a new `--output` path for a
+separate run. The timing driver uses `correctness-SIZE.json` there, or
+the file given by `--correctness-gate`. Keep the frozen `results/`
+directory intact. Version 1 gates remain historical evidence. Current
+timing and restart require a version 2 gate with matching size and
+fixture identities. Reuse `--resume` only with unchanged inputs.
+Successful records are checked before reuse. Failed and missing
+correctness cases run again.
+
+A full gate exits nonzero for any excluded cell. Check that
+`fixtures_completed` matches `fixtures_expected`, then inspect each
+failed record. In the [January comparison](../../docs/dev/TEST_AUDIT_LOG.md#2027-01-02--final-workload-comparisons)
+each size completed all 49 workloads. Only `modeavg_env_ppt` and
+`modeavg_env_adk` lacked a valid Julia reference. The
+[per-workload results](../../docs/dev/test-audit/fixtures-2027-01-02.tsv)
+retain those exclusions and the December decisions in `previous`.
+Investigate any new failure or change in the reason for exclusion.
+
+A passing cell needs an accepted first step, independently constructed
+Julia and Rust paths,
+the correct geometry and agreement at both the accepted and requested
+distances. The solve limit is the smaller of 1e-6 and one quarter
+of the feature effect. Both implementations must separate from the
+control. Current noise cases add the same seeded launch noise once.
+
+`probe_upstream.py` takes a separate `--upstream-project` and an optional
+size-matched gate. Supply a distinct output per size. A mismatch,
+unavailable implementation or timeout returns failure after the
+diagnostics are written. Resuming rechecks paired fields and repeats
+failed or missing pairs. `diagnose_modal_cubature.py` records differences
+over four quadrature budgets. Use the [launch projection](#modal-launch-projection)
+to distinguish spatial and first-mode errors.
+
+`analyze_matrices.py` requires complete
+backend pairs, numerical comparisons and at least ten stable samples
+per cell. Provide each combination of measurement, size, thread count
+and fixture once. An overlap across files rejects the report before
+it replaces the existing output. Last-field errors must match their
+retained batch measurements. See the separate repeated RHS rule below.
+
+### Modal launch projection
+
+Run `python3 test/performance_audit/diagnose_modal_cubature.py --output FILE.json`
+from the repository root on Linux with CPU 2 available. The command
+saves the two complex fields for each pair next to the report. For
+`modal_real_scalar` and `modal_real_general_modes`, only the first
+mode is excited at launch. With instantaneous Kerr, each projected
+spectrum is then a multiple of the first. An overall gain cancels
+from these ratios. Check both `first_mode_relative_error` and the
+complete `rhs_relative_error` across backends.
+
+For HE modes let `p` be the angular order minus one (0 or 1 here),
+`u_j` the jth positive zero of `J_p` and
+`f_j(r) = J_p(u_j r) / abs(J_(p+1)(u_j))`. For each backend the
+`projection_relative_error` measures the relative norm of the
+difference from its own first spectrum multiplied by the ratios
+`integral(r f_1^3 f_j) / integral(r f_1^4)` over the unit radius.
+Use the first 2, 4 or 8 coefficients in order. They were calculated
+using SciPy Bessel zeros and adaptive quadrature, checked with
+64- and 128-point Gauss–Legendre integration and verified separately
+with Julia FunctionZeros, SpecialFunctions and QuadGK. This avoids
+adding numerical dependencies to the report reader. Recompute them
+if the launch, mode family or nonlinear response changes. A new
+mixture of launch modes would need a different reference.
+
+The report diagnoses a discrepancy. Admission still requires the
+step, endpoint and control checks in `run_correctness.py`.
+
+## Historical checkpoints
+
+These checkpoints describe the frozen revisions below. The later
+[report](../../docs/dev/native-port/PERFORMANCE_AUDIT_REPORT.md)
+supersedes the preliminary timing status.
 
 1. **Frozen baselines and branch inventory — complete.** Pin Amalthea and
    upstream Luna commits, capture dependency/toolchain/host state, identify
@@ -84,8 +201,8 @@ valid trajectory correctness test: the resident Raman scratch evolves enough
 for the final repeated stage to drift even though a fresh RHS/step and the full
 solve pass their strict gates. The matrix therefore records the final-batch
 field difference as `timed_batch_final_field_relative_error`, but gates the
-timing with the frozen fixture's independently measured strict single-step
-error and tolerance from `correctness-SIZE.json`.
+timing with the fixture's independently measured strict single-step
+error and tolerance from the matching `correctness-SIZE.json`.
 
 `fixed_step` times exactly one complete step per observation by default. An
 initial medium trial batched five steps and showed per-step latencies from
@@ -163,7 +280,7 @@ JULIA_DEPOT_PATH=/tmp/luna-upstream-depot:/home/diego/.julia \
   -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
 ```
 
-## Reproduce checkpoint 1
+## Reproduce the frozen baseline check
 
 Build the acceptance artifact through the package-build path so the repository
 `target-cpu=native` Cargo config is neutralized:
@@ -173,14 +290,17 @@ AMALTHEA_RUST_SKIP_DOWNLOAD=1 AMALTHEA_CUDA_BUILD=off RUSTFLAGS='' \
   julia --startup-file=no --project deps/build.jl
 ```
 
-Then capture and validate:
+Capture and validate locally. The capture requires the two pinned
+revisions and clean runtime inputs. A current development checkout
+will normally record a mismatch and exit with status 1.
 
 ```bash
 python3 test/performance_audit/capture_baseline.py
 python3 test/performance_audit/validate_inventory.py
 ```
 
-`results/baseline.json` contains the exact artifact checksum, project/manifest
+The historical `results/baseline.json` and local
+`.rust_test_logs/performance_audit/baseline.json` record the artifact checksum, project/manifest
 checksums, Julia/Rust/FFTW/BLAS versions, CPU microcode/topology, memory,
 governor/turbo state, affinity, `perf_event_paranoid`, relevant environment
 variables, and dirty-source validation. Documentation and audit-harness edits
@@ -212,7 +332,7 @@ All eight geometry/grid mixture fixtures constructed a CPU resident stepper,
 passed the single-step tier, passed fixed-solve agreement below `1e-6`, and
 proved a Kerr effect above `1e-8` at small size.
 
-The pinned-upstream raw-terminal-state probe admits 46 cells at small and
+The original pinned-upstream raw-terminal-state probe admitted 46 cells at small and
 medium size and the 35 large cells that also pass the fork gate. All are below
 the `1e-6` equivalence tier. Worst relative errors are
 `7.902832940604446e-11`, `2.7645567126914224e-13`, and
@@ -227,15 +347,17 @@ defect otherwise creates a false `2.25e-6` modal mismatch.
 From an Apple Silicon checkout, run:
 
 ```bash
-python3 test/performance_audit/run_apple_quick_test.py \
-  --output test/performance_audit/results/apple-quick.json
+python3 test/performance_audit/run_apple_quick_test.py
 ```
 
 The runner emits the JSON file and a sibling Markdown summary in 5–10 minutes.
 It records the M-chip and performance/efficiency cores, macOS/Julia/Rust,
 FFTW library, Julia BLAS provider, relevant thread environment, and 1/2/4-thread
 rotational-Raman/radial-QDHT timings. It also checks exact modal callback
-threading and a two-worker exact-once scan with one thread per worker.
+threading for all 65 points, and a two-worker scan with one thread
+per worker. Check each index and value exactly once and verify worker
+and queue cleanup. The result includes these scan checks and the
+three threading records.
 
 The normal portable CPU artifact is built first and saved. One diagnostic
 `target-cpu=native`, thin-LTO, one-codegen-unit artifact is then measured, and
@@ -270,5 +392,6 @@ Kerr+PPT, no Raman or shot noise.
 one backend only, performs two warmups, asserts the selected stepper, and emits
 JSON plus the final field. `run_upstream_public_benchmark.jl` applies the same
 public call to the pinned upstream project. This keeps the primary comparison
-process-isolated; the original `test/benchmark_julia_vs_native.jl` is also run
-unchanged to reproduce the published same-process five-trial number.
+process-isolated. Both programs use `public_case.jl`. The separate
+`test/benchmark_julia_vs_native.jl` checks every same-process trial
+pair, its saved positions and the complete final field.

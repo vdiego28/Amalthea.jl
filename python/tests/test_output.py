@@ -1,123 +1,93 @@
+"""Dispatch on Julia type sentinels without initializing Julia."""
+from operator import attrgetter
+from unittest.mock import MagicMock
+
+import numpy as np
 import pytest
-import sys
-from unittest.mock import MagicMock, patch
 
-def test_luna_output_getitem_keyerror():
-    # Mock the julia module to prevent initialization
-    mock_julia = MagicMock()
-    mock_get_julia = MagicMock(return_value=(mock_julia, None))
-
-    mock_julia_module = MagicMock()
-    mock_julia_module.get_julia = mock_get_julia
-
-    with patch.dict('sys.modules', {'amalthea._julia': mock_julia_module}):
-        # Now we can safely import LunaOutput
-        from amalthea.output import LunaOutput
-
-        # Create a mock jl_output that raises an exception when accessing a key
-        mock_jl_output = MagicMock()
-        mock_jl_output.__getitem__.side_effect = Exception("Key not found in Julia")
-
-        # Create LunaOutput with the mock
-        output = LunaOutput(mock_jl_output)
-
-        # Assert that accessing a non-existent key raises a KeyError
-        with pytest.raises(KeyError) as excinfo:
-            _ = output["non_existent_key"]
-
-        assert "non_existent_key" in str(excinfo.value)
+from amalthea.output import LunaOutput
 
 
-def _fake_jl_for(marker_attr_path):
-    """Build a fake `_jl` where `isa(val, X)` is True only when `X` is the
-    type sentinel reached by `marker_attr_path` (e.g. "Dict",
-    "Amalthea.Output.MemoryOutput") -- everything else is False. Since a
-    MagicMock returns a consistent child object per attribute access,
-    `_jl.Dict is _jl.Dict` but `_jl.Dict is not _jl.Amalthea...`, so this
-    reproduces the isa-dispatch branching in output.py without real Julia.
-    """
-    _jl = MagicMock()
-    target = _jl
-    for part in marker_attr_path.split("."):
-        target = getattr(target, part)
-    _jl.isa.side_effect = lambda val, typ: typ is target
-    return _jl
+def julia_type(backend, path):
+    jl, _ = backend
+    target = attrgetter(path)(jl) if path else None
+    jl.isa.side_effect = lambda val, typ: typ is target
+    return jl
 
 
-def _with_fake_julia(_jl):
-    mock_get_julia = MagicMock(return_value=(_jl, None))
-    mock_julia_module = MagicMock()
-    mock_julia_module.get_julia = mock_get_julia
-    return patch.dict('sys.modules', {'amalthea._julia': mock_julia_module})
+def test_luna_output_getitem_keyerror(backend):
+    raw = MagicMock()
+    cause = RuntimeError("Key not found in Julia")
+    raw.__getitem__.side_effect = cause
+    with pytest.raises(KeyError) as error:
+        LunaOutput(raw)["missing"]
+    assert error.value.args == ("missing",)
+    assert error.value.__cause__ is cause
 
 
-def test_luna_output_keys_dict_branch():
-    from amalthea.output import LunaOutput
-    jl_output = MagicMock()
-    jl_output.keys.return_value = ["a", "b"]
-    with _with_fake_julia(_fake_jl_for("Dict")):
-        assert LunaOutput(jl_output).keys() == ["a", "b"]
+@pytest.mark.parametrize("type_name", [
+    "Dict", "Amalthea.Output.AbstractOutput", "Amalthea.Output.HDF5.Group", "Amalthea.Output.HDF5.File",
+])
+def test_nested_wrapping_and_membership(backend, type_name):
+    jl = julia_type(backend, type_name)
+    raw = MagicMock()
+    child = LunaOutput(raw)["nested"]
+    assert isinstance(child, LunaOutput)
+    assert child._jl_output is raw.__getitem__.return_value
+    jl.haskey.side_effect = [True, False]
+    assert "key" in child
+    assert "missing" not in child
+    jl.haskey.assert_called_with(child._jl_output, "missing")
 
 
-def test_luna_output_keys_memoryoutput_branch():
-    from amalthea.output import LunaOutput
-    jl_output = MagicMock()
-    jl_output.data.keys.return_value = ["Eω", "z"]
-    with _with_fake_julia(_fake_jl_for("Amalthea.Output.MemoryOutput")):
-        assert LunaOutput(jl_output).keys() == ["Eω", "z"]
+def test_array_conversion(backend):
+    julia_type(backend, "AbstractArray")
+    raw = {"Eω": [[1j, 2j], [3.0, 4.0]]}
+    value = LunaOutput(raw)["Eω"]
+    assert isinstance(value, np.ndarray)
+    np.testing.assert_array_equal(value, raw["Eω"])
 
 
-def test_luna_output_keys_hdf5output_branch_closes_file():
-    from amalthea.output import LunaOutput
-    jl_output = MagicMock()
-    jl_output.fpath = "/tmp/fake.h5"
-    _jl = _fake_jl_for("Amalthea.Output.HDF5Output")
-    fake_file = MagicMock()
-    _jl.Amalthea.Output.HDF5.h5open.return_value = fake_file
-    _jl.keys.return_value = ["Eω", "z"]
-    with _with_fake_julia(_jl):
-        assert LunaOutput(jl_output).keys() == ["Eω", "z"]
-    _jl.Amalthea.Output.HDF5.h5open.assert_called_once_with("/tmp/fake.h5", "r")
-    _jl.keys.assert_called_once_with(fake_file)
-    # The file must always be closed, matching Julia's own do-block usage
-    # for HDF5Output (src/Output.jl) -- regression test for a real leak.
-    _jl.close.assert_called_once_with(fake_file)
+@pytest.mark.parametrize("type_name", ["Dict", "Amalthea.Output.MemoryOutput", "Amalthea.Output.AbstractOutput"])
+def test_keys(backend, type_name):
+    julia_type(backend, type_name)
+    raw = MagicMock()
+    data = raw if type_name == "Dict" else raw.data
+    data.keys.return_value = ["Eω", "z"]
+    assert LunaOutput(raw).keys() == ["Eω", "z"]
 
 
-def test_luna_output_keys_no_match_returns_empty():
-    from amalthea.output import LunaOutput
-    jl_output = MagicMock()
-    _jl = MagicMock()
-    _jl.isa.side_effect = lambda val, typ: False
-    with _with_fake_julia(_jl):
-        assert LunaOutput(jl_output).keys() == []
+@pytest.mark.parametrize("kind", ["Group", "File"])
+def test_open_hdf5_keys_do_not_close_borrowed_handle(backend, kind):
+    jl = julia_type(backend, "Amalthea.Output.HDF5." + kind)
+    raw = MagicMock()
+    jl.keys.return_value = ["Eω", "z"]
+    assert LunaOutput(raw).keys() == ["Eω", "z"]
+    jl.keys.assert_called_once_with(raw)
+    jl.close.assert_not_called()
 
 
-def test_luna_output_contains_dict_branch():
-    from amalthea.output import LunaOutput
-    jl_output = MagicMock()
-    _jl = _fake_jl_for("Dict")
-    _jl.haskey.return_value = True
-    with _with_fake_julia(_jl):
-        assert ("k" in LunaOutput(jl_output)) is True
-    _jl.haskey.assert_called_once_with(jl_output, "k")
+@pytest.mark.parametrize("fail", [False, True])
+def test_luna_output_keys_hdf5output_branch_closes_file(backend, fail):
+    jl = julia_type(backend, "Amalthea.Output.HDF5Output")
+    raw = MagicMock(fpath="fake.h5")
+    open_file = jl.Amalthea.Output.HDF5.h5open
+    if fail:
+        jl.keys.side_effect = RuntimeError("read failed")
+        with pytest.raises(RuntimeError, match="read failed"):
+            LunaOutput(raw).keys()
+    else:
+        jl.keys.return_value = ["Eω", "z"]
+        assert LunaOutput(raw).keys() == ["Eω", "z"]
+    open_file.assert_called_once_with("fake.h5", "r")
+    jl.keys.assert_called_once_with(open_file.return_value)
+    jl.close.assert_called_once_with(open_file.return_value)
 
 
-def test_luna_output_contains_abstractoutput_branch():
-    from amalthea.output import LunaOutput
-    jl_output = MagicMock()
-    _jl = _fake_jl_for("Amalthea.Output.AbstractOutput")
-    _jl.haskey.return_value = False
-    with _with_fake_julia(_jl):
-        assert ("k" in LunaOutput(jl_output)) is False
-    _jl.haskey.assert_called_once_with(jl_output, "k")
-
-
-def test_luna_output_contains_no_match_returns_false():
-    from amalthea.output import LunaOutput
-    jl_output = MagicMock()
-    _jl = MagicMock()
-    _jl.isa.side_effect = lambda val, typ: False
-    with _with_fake_julia(_jl):
-        assert ("k" in LunaOutput(jl_output)) is False
-    _jl.haskey.assert_not_called()
+def test_unrecognized_type(backend):
+    jl = julia_type(backend, None)
+    output = LunaOutput({"k": 42})
+    assert output["k"] == 42
+    assert output.keys() == []
+    assert "k" not in output
+    jl.haskey.assert_not_called()

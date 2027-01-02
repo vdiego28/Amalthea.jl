@@ -178,8 +178,7 @@ FFI entry point. Phase 3 stores a `QdhtFfiHandle` instance directly inside
 `HT.N`, `HT.scaleRK`) and calls `apply_real`/`apply_cplx` directly from
 `rhs_radial` — no FFI round-trip per RHS, no reimplementation of the QDHT
 math. Do **not** use `diffraction::Qdht` (a different Rust-native struct with
-its own T-matrix convention) — it does not match Julia's normalization
-(CLAUDE.md gotcha).
+its own T-matrix convention) — it does not match Julia's normalization.
 
 As of 2026-08-24, the resident handle chooses the same transform through a
 three-state execution policy. `auto` uses Julia's configured BLAS provider when
@@ -228,7 +227,7 @@ column contiguous for the looped rank-1 FFT. If any buffer ever disagrees with
 this layout, the result is silent garbage, not a crash.
 
 **Tolerance heads-up:** the QDHT carries a ~1e-13 BLAS-vs-Rayon summation-order
-floor (CLAUDE.md), applied *twice* per RHS call (`ldiv!` + `mul!`) inside the
+floor ([TESTING §3](TESTING.md#3-the-run-to-run-nondeterminism-floor-critical)), applied *twice* per RHS call (`ldiv!` + `mul!`) inside the
 stepper now. Radial's single-step tier will land around low-1e-13 to ~1e-12,
 not the cleaner sub-1e-13 Phase 1/2 FFTW-only tier — that is the QDHT floor,
 not a bug; do not chase it lower. Apply the Phase 2 lesson from the start:
@@ -270,7 +269,14 @@ in Phases 1-2 (TESTING.md §3), except cubature has no `max_dt=min_dt` escape
 hatch to pin node placement. Binding the same library makes node placement
 bit-identical by construction instead of merely close.
 
-**Scope implemented — narrow on purpose, mirrors the Phase 3/4 pattern:**
+**Original modal implementation.** The list below records the first
+radial integral. See the [support matrix](NATIVE_SUPPORT_MATRIX.md)
+for current modes and geometries. Higher radial orders need arguments
+beyond the original interval. CPU `diffraction.rs` now uses `libm` for
+J₀ and J₁, with CUDA's double precision functions on device. Check
+absolute error at the zeros and modal projections across the whole
+radius. See [higher radial modes](PLANS.md#higher-radial-modes).
+
 - **RealGrid only**, `full=false` only (the default — `Cubature.pcubature_v`,
   a 1-D radial integral; Julia's `pointcalc!` fixes `θ=0` in this branch, since
   the azimuthal dependence is folded into the analytic mode-field formula, not
@@ -524,6 +530,11 @@ and z-dependence never mix. This means:
   `!loss` — is copied verbatim from `neff_vector`, which already documents
   "no clamping here" i.e. `conj_clamp` is applied by the *caller*, exactly
   matching where it's applied here too).
+- In the reduced model, with `g=c/(ωa)`, the term subtracted from
+  the core index is `u²g²(1/2 − i vn g)`. Its sign gives positive
+  attenuation after conjugation in the forward operator. Use the
+  same convention when differentiating a tapered guide. See
+  [reduced capillary attenuation](PLANS.md#reduced-capillary-attenuation).
 - The only two z-dependent quantities the resident stepper needs are
   **scalars**: `dens(z)` and `β1(z)`. Neither needs an O(n_ω) Julia
   round-trip per stage — each is a single number.
@@ -540,12 +551,17 @@ given 4 z-independent constants (`γ0`, `dγ0`, `nwg0`, `dnwg0`) computed once
 at setup. These are computed via `Maths.derivative` fed a `BigFloat`
 argument rather than hand-derived symbolically (the gas/glass Sellmeier
 closures are opaque — arbitrary materials, not hardcoded coefficients) —
-see `BETA1_ANALYTIC.md` for the full derivation, why an earlier `(dens,β1)`
-LUT design was replaced, and the resulting tolerance tradeoff (Rust's β1 is
-now more accurate than Julia's own adaptive-FD `dispersion`, which means
-Rust *deliberately* diverges from the Julia oracle by Julia's own FD error,
-amplified over propagation length and bandwidth into the full-solve
-tolerance floor below).
+see [the β₁ derivation](BETA1_ANALYTIC.md). Julia's graded-core
+`ZDepLinopMarcatili` and the Rust operator both apply the chain rule to
+these constants at the current density. Generic profiles retain
+`Modes.dispersion`.
+
+For the separate zero-dispersion statistic in a fixed-bore graded
+capillary, the vacuum term ω/c has zero curvature. Compute the
+second derivative of the excess propagation constant as described
+in [the curvature calculation](PLANS.md#curvature-in-a-graded-capillary).
+This resolves neighbouring crossings of the tabulated cladding
+response near vacuum. The statistic does not set the frame velocity.
 
 **Boundary behavior must match Julia's flat clamp, not spline extrapolation.**
 `Capillary.gradient`'s `p(z)` is flat outside `[0,L]`
@@ -575,7 +591,13 @@ z-dependent case (Phases 1-6 unaffected, zero cost). This keeps every
 existing `apply_prop(y, &s.linop, dt)` call site unchanged; only a
 `s.ensure_linop_at(z_eval)` call is inserted immediately before each one.
 
-**Scope not ported:** `EnvGrid` (β0-reference-frame variant of the same
+The CPU dense evaluator and operator inspector call the same refresh
+for mode-averaged pressure gradients, free-space gradients and modal
+tapers. A dense request can move the cached position between accepted
+steps. The next stage checks the position again, and the exponential
+cache keys include the operator version and signed distance.
+
+**Outside the original Phase 7 implementation:** `EnvGrid` (β0-reference-frame variant of the same
 formula, `LinearOps.jl:353-380`), radial/free-space/modal z-dependent
 `nfun` (arbitrary index profile — the separable-in-`(ω,z)` structure this
 design leans on is specific to a graded-core gas fill, not a general
@@ -601,23 +623,25 @@ full-solve run matched Julia to the same ~1e-8, while `kerr=true` did not:
 the divergence had to be in the RHS, not the linear propagator. See
 `PORT_LOG.md`'s Phase 7 postmortem.
 
-**Expected tolerance floor.** `dens(z)` is transferred exactly (no LUT, no
-interpolation error), and `β1(z)`'s analytic closed form matches Julia's own
-`Modes.dispersion` (an adaptive finite difference) to ~1e-11–1e-12 relative
-— see `BETA1_ANALYTIC.md`. This is *smaller* than Phases 1-6's floors, but
-it is a **systematic**, not random, difference from the Julia oracle (Rust
-computes the true derivative; Julia's FD has its own small, repeatable
-truncation error), so it accumulates coherently over the full propagation
-length and spectral bandwidth rather than averaging out. For a broadband
-run (λlims spanning 200nm-4000nm, 0.5m gradient) this measured as ~1e-6 in
-the point-wise linop and ~1e-4 in a fixed-step full-solve — both confirmed
-(via a `kerr=false` control run showing the *same* magnitude) to be entirely
-this β1 method difference, not a bug. Narrower-bandwidth or shorter runs
-will show a proportionally smaller floor. Do not chase this number down by
-reverting to a Julia-value-reproducing LUT — that trades "Rust is exact"
-for "Rust matches Julia's imprecision," which is not what Phase 7 is for.
+**Reference check.** Differentiate the full scalar β at 1024-bit
+precision independently of the shared setup constants. Check the
+material density and both group delays at knots, inside intervals
+and outside the profile. A generic finite-difference frame can give a
+small systematic delay error that accumulates with distance and
+bandwidth. Use a common frame for pointwise operator comparisons and
+a linear control for the propagated field. The
+[Phase 7 study](BETA1_ANALYTIC.md#5-the-tolerance-tradeoff-this-creates)
+records the effect with the earlier Julia implementation.
 
 ## 4. FFT conventions (must match FFTW.jl exactly)
+
+For a centered complex transform, use integer bins `−floor(N/2)`
+through `floor((N−1)/2)`. This places DC exactly at zero for either
+parity. To form the analytic signal of a real field, preserve DC,
+double strictly positive bins and zero negative bins. Preserve the
+unique Nyquist bin at even N. At odd N the last positive bin is
+doubled. For Wigner spectra, center the delay at zero before the
+forward transform and keep the original time samples after padding.
 
 | Grid | forward (t→ω) | inverse (ω→t) | length |
 |------|---------------|---------------|--------|
@@ -723,40 +747,33 @@ Pto[i] += ρ · Eto[i] · raman_p[i]            # matches Pout[i]=ρ*E[i]*R.P[i]
 for Kerr's `kerr_fac` — stored separately (unscaled by `ε₀·γ3`) since Raman's
 accumulation formula needs the raw density, not the Kerr-folded constant.
 
-**Scope: `thg=true` only** (the default, and the common case — `E²`
-intensity, no Hilbert transform). `thg=false` computes intensity via
-`1/2·|hilbert(E)|²` (`Kerr_field_nothg`'s sibling path, `sqr!` in
-Nonlinear.jl:342-349) — porting the Hilbert transform to Rust is a separate
-piece of work, deferred as a follow-up alongside `RamanPolarEnv` and
-intermediate-broadening (Gaussian-damped) responses, none of which are in
-this phase's scope.
+The equations above describe the original Phase 4 carrier case.
+With harmonic generation disabled, the Raman intensity is
+`|hilbert(E)|² / 2`. An envelope uses `|E|² / 2`. The Hilbert path
+can be selected independently of the instantaneous Kerr term in a
+low-level fixture.
 
-**Eligibility mirrors the existing `AMALTHEA_USE_RUST_RAMAN` wiring exactly**
-(`Interface._make_rust_raman_handle_from_response`, `src/Interface.jl:581`):
-`CombinedRamanResponse` whose `Rs` are all `RamanRespSingleDampedOscillator`,
-with density-independent `τ2ρ`. Molecular gases (`:N2`, `:H2`, `:D2`, `:N2O`,
-`:CH4`, `:SF6`) auto-enable Raman by default in `makeresponse`
-(`src/Interface.jl:608`). N2's vibrational line qualifies (constant
-`τ2v=6e-12`); its rotational line (`RamanRespRotationalNonRigid`, a
-multi-line comb) does not — use `rotation=false, vibration=true` for a
-clean single-oscillator test case. H2's vibrational line is *not* eligible
-(`Bρv`/`Aρv` make `τ2ρ` density-dependent) — useful as a negative control.
+For the resident mode-averaged solver, rotational lines are expanded
+into individual oscillators. At constant gas density the dephasing rate
+for each line is `1 / τ₂(ρ)`. The separate legacy handle requires
+density-independent damping. Keep the single N₂ vibration, its
+rotational bank and the H₂ density-dependent vibration distinct.
+On CPU and CUDA the mode-averaged envelope path for a single damped vibration
+uses the sampled causal response at the actual gas density. Convolve
+the same tapered samples with the envelope intensity as in Julia,
+preserving time spacing and the final density factor. This matters
+on coarse grids where the ADE integral and the sampled convolution
+resolve the decay differently. Oscillator banks retain the ADE path.
+Sampled GNLSE and intermediate-broadening silica use FFT convolution.
+See the [support matrix](NATIVE_SUPPORT_MATRIX.md) for restrictions by
+geometry and backend.
 
-**Gate-test pitfall (found during Phase 4 validation, see PORT_LOG
-2026-07-01): verify the feature under test actually changes the reference
-result before trusting a passing equivalence assertion.** At the parameters
-first tried (N2, 1 atm, 1 μJ, 30 fs, one 1cm z-step), Raman-on vs Raman-off
-gave an *exact* `0.0` difference in the Julia oracle alone — not close to
-zero, identically zero — because Raman's raw per-step RHS contribution is
-~2e-16 relative to Kerr's (at the double-precision floor) for a single small
-step; the effect only becomes measurable (1.1e-4 over 5cm/6 fixed steps) once
-compounded through the propagation's nonlinear dynamics. A test comparing two
-implementations that both silently omit the same feature passes for the
-wrong reason. The full-solve testset therefore asserts, in order: (1) Raman
-changes the Julia oracle's result by a margin unmistakably above the FP
-floor, *then* (2) Rust matches Julia on that changed result. Apply the same
-two-part structure to any future feature whose per-step effect might be
-small relative to the dominant nonlinearity.
+A rejected RK trial restores its input. The earlier zero difference for
+a 1 cm N₂ trial therefore says nothing about the Raman contribution.
+The [carrier probe](../TEST_AUDIT_LOG.md#2026-12-27--raman-propagation)
+measures the initial RHS directly and isolates the delayed response
+on an accepted interval. [Testing §4](TESTING.md#4-per-phase-acceptance-criteria)
+gives the current comparison rules.
 
 ## 6. Linear operator `L(ω, z)` (Phase 7, ported — narrow scope, see §3.5)
 
@@ -852,6 +869,19 @@ was already sufficient (1.7e-16-3.4e-14), so this is a performance rejection,
 not a correctness blocker. The benchmark/prototype was reverted; see
 `BACKLOG.md` queue item 5 and `PLANS.md` §6.3.
 
+### 8.6 Sampled GNLSE Raman
+
+For resident `prop_gnlse(..., ramanmodel=:sdo)`, call the combined Julia
+response on the oversampled time grid. Its N causal samples include
+damping and the Planck taper. Pad both the response and the envelope
+intensity `|E|²/2` to 2N. With unnormalized inverse transforms, multiply
+the response spectrum by `dt/(2N)` once during construction. Use the
+first N samples of the linear convolution, then apply the field and
+density factors once. See [PLANS §60](PLANS.md#60-sampled-gnlse-oscillator-on-cpu-2026-12-25)
+and the [cuFFT implementation](PLANS.md#sampled-vibration-on-cuda).
+
+### 8.7 Standalone modal projection
+
 The standalone physical point facade reuses the same CPU temporal formulas.
 Scalar points use unit amplitude scale with the modal prefactor
 `-i*omega*omega_window/4`; sampled Raman impulses already include density.
@@ -859,6 +889,32 @@ Vector points call the extracted `modal_temporal` subsection of `modal_pointcalc
 between unchanged synthesis and projection. Both directions retain the existing
 unnormalized FFT conventions and oversampling crop/scale factors. The NumPy
 boundary changes storage order and ownership only, with no physical rescaling.
+
+For an envelope spectrum of length N transformed on M time samples,
+multiply the first and last ⌊N/2⌋ bins by M/N when padding and N/M
+when cropping. Zero the unfilled middle. If N = M and N is even,
+the two halves exhaust the array and the scale is one. The inverse
+transform still requires its 1/M factor. For a polarization component
+u, the instantaneous response is
+`κ (2 |E|² u + (E ⋅ E) conj(u)) / 4`, with an unconjugated dot
+product. This gives `3κ |u|² u / 4` for one component. Apply the
+real temporal window to the total polarization. Keep both factors
+in the spectral normalization in order. See the [independent test](../../../amalthea/src/native_portable_tests.rs#L62).
+
+For a fixed HE1m basis the Cartesian orientation is `(sin φ, cos φ)`.
+The power overlap is independent of azimuth, so its integration measure
+is `2πr dr` with both components retained. This simplification of setup
+leaves the requested propagation geometry unchanged.
+
+For the radial GK21 rule let `Pᵢ` include the radial Jacobian. The first
+21 signed weights are Kronrod weights and the last ten are negated Gauss
+weights. Both include interval scaling. Sum `wᵢ Pᵢ` in node order, retaining
+the partial sum at 21 as the integral estimate. The error components are
+the absolute real and imaginary parts of the sum at 31. Exact duplicate
+rows may share a response, but contribute once per weight. After splitting,
+add the two estimates and the two componentwise absolute error arrays
+separately. Accept only if the global error norm is at most
+`max(atol, rtol * norm(estimate))`. See [PLANS §65](PLANS.md#65-accumulate-the-radial-gk21-rule-in-rust-2026-12-25).
 
 ## 9. Standalone stepper and diagnostic invariants
 

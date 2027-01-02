@@ -11,4 +11,7 @@ energy=energy_t(grid,field)
 assert abs(energy/30e-9-1)<1e-13
 assert spectrum.size==field.size//2+1
 assert np.all(np.isfinite(field))
+assert np.linalg.norm(np.fft.rfft(field) - spectrum) / np.linalg.norm(spectrum) < 1e-13
+unphased = GaussPulse(lambda0=800e-9, tau_fwhm=2.5e-15, energy=30e-9).spectrum(grid)
+assert np.linalg.norm(spectrum - unphased) / np.linalg.norm(unphased) > 1e-3
 print(f'Carrier pulse: {field.size} time samples, {spectrum.size} frequency samples, energy={energy:.6e} J')

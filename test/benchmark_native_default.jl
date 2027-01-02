@@ -32,6 +32,8 @@
 
 using Amalthea
 import FFTW, Libdl
+import LinearAlgebra: norm
+import Random: MersenneTwister
 import Amalthea: Interface, set_fftw_mode
 using Amalthea.RK45: PreconStepper, RustNativeStepper, step!
 import Logging: with_logger, NullLogger
@@ -58,11 +60,13 @@ function main(destination)
     trange = 1e-12
 
     # ── Check 1: stepper selection (the actual Phase C bug) ─────────────────
+    RK45._LAST_STEPPER_TYPE[] = nothing
     with_logger(NullLogger()) do
         prop_capillary(radius, flength, gas, pressure;
-                        λ0, λlims, trange, energy=1e-6, τfwhm=30e-15, saveN=2)
+                        λ0, λlims, trange, energy=1e-6, τfwhm=30e-15, saveN=2, rng=MersenneTwister(0))
     end
-    @assert RK45._LAST_STEPPER_TYPE[] <: RK45.RustNativeStepper "Default " *
+    selected = RK45._LAST_STEPPER_TYPE[]
+    @assert selected isa Type && selected <: RustNativeStepper "Default " *
         "field-resolved prop_capillary (no env toggles) did not select " *
         "RustNativeStepper — this is the Phase C / REVIEW.md §3.2 " *
         "silent-fallback regression."
@@ -72,33 +76,63 @@ function main(destination)
     # ── Check 2: native's own per-step wall time, fixed-dt (stable number) ──
     kw = (; λ0, λlims, trange, raman=false, plasma=true, kerr=true,
            shotnoise=false, energy=1e-6, τfwhm=30e-15)
-    Eω, grid, linop, transform, FT, output = with_logger(NullLogger()) do
-        Interface.prop_capillary_args(radius, flength, gas, pressure; kw...)
+    function fixture()
+        with_logger(NullLogger()) do
+            Interface.prop_capillary_args(radius, flength, gas, pressure; kw...)
+        end
     end
+    Eω, _, linop, transform, _, _ = fixture()
+    reference, _, linear, rhs, _, _ = withenv(
+        "AMALTHEA_USE_RUST_NATIVE" => "0", "AMALTHEA_USE_RUST_IONISATION" => "0",
+        "AMALTHEA_USE_RUST_DISPERSION" => "0") do
+        fixture()
+    end
+    @assert reference == Eω && linear == linop
+    # This low-field workload exercises PPT dispatch. The high-energy
+    # density-factor control lives in test_native_phase2.jl.
+    rate(t) = only(r.ratefunc for r in t.resp if r isa Nonlinear.PlasmaCumtrapz)
+    @assert !isnothing(rate(transform).rust_handle)
+    @assert isnothing(rate(rhs).rust_handle)
 
-    # A fresh stepper per trial (same initial field each time) keeps every
-    # trial's cumulative propagation distance bounded to nsteps*dt << flength
-    # — reusing one stepper across trials was found to accumulate enough
-    # nonlinear phase over many repeated large fixed steps to drive the
-    # field magnitude far outside the PPT ionization LUT's fitted range,
-    # segfaulting inside PptIonizationRate::rate (a real Rust bug — an
-    # out-of-bounds/NaN-index LUT access outside [e_min,e_max] instead of
-    # the documented default clamp — worth a follow-up issue, but avoiding
-    # it here since it's orthogonal to what this benchmark measures).
+    # Each trial starts with the same field. Continuing a previous trial
+    # changes the nonlinear phase and can leave the fitted PPT range.
+    # Rust rate tests separately check the clamp and nonfinite inputs.
     dt = 0.0002
     nsteps = 50
     ntrials = 5
 
-    new_stepper() = RustNativeStepper(transform, linop, copy(Eω), 0.0, dt,
-                                       rtol=1e-6, atol=1e-10, max_dt=dt, min_dt=dt)
-    step!(new_stepper())  # warm up (JIT; FFTW planning is excluded by set_fftw_plans at construction)
+    opts = (; rtol=1e-6, atol=1e-10, max_dt=dt, min_dt=dt)
+    new_stepper() = RustNativeStepper(transform, linop, copy(Eω), 0.0, dt; opts...)
+    warmup = new_stepper()
+    @assert RK45._native_backend(warmup) === :cpu
+    @assert step!(warmup)
+    oracle = PreconStepper(rhs, linear, copy(reference), 0.0, dt; opts...)
+    @assert step!(oracle)
+    first_error = norm(warmup.yn - oracle.yn) / norm(oracle.yn)
+    finalize(warmup._handle)
+    @assert first_error < 1e-13
+    for _ in 2:nsteps
+        @assert step!(oracle)
+    end
+    @assert oracle.tn ≈ nsteps * dt
+    kerr_effect = norm(oracle.yn - Eω .* exp.(linear .* oracle.tn)) / norm(Eω)
+    @show kerr_effect
+    @assert kerr_effect > 1e-6
+    @show first_error
 
     trials = Float64[]
     for _ in 1:ntrials
         s_ru = new_stepper()
+        @assert RK45._native_backend(s_ru) === :cpu
         t = @elapsed for _ in 1:nsteps
             step!(s_ru)
         end
+        # A rejected or empty loop must never produce a fast timing.
+        @assert s_ru.ok && s_ru.tn ≈ nsteps * dt
+        final_error = norm(s_ru.yn - oracle.yn) / norm(oracle.yn)
+        @assert final_error < 1e-6
+        finalize(s_ru._handle)
+        @show final_error
         push!(trials, t)
     end
     @show trials

@@ -11,7 +11,7 @@ The functions below require PyPlot, which is a weak dependency of Amalthea (see
 [weakdeps]/[extensions] in Project.toml). Their bodies are supplied by
 `ext/AmaltheaPyPlotExt.jl`, which is only loaded when a user does `using PyPlot`
 alongside `using Amalthea` — so `using Amalthea` on its own never touches PyCall
-(see docs/dev/BACKLOG.md / CLAUDE.md for why: PyCall embeds its own libpython,
+(see docs/dev/BACKLOG.md for why: PyCall embeds its own libpython,
 which crashes if Amalthea is loaded from Python via juliacall/PythonCall).
 =#
 
@@ -23,10 +23,12 @@ which crashes if Amalthea is loaded from Python via juliacall/PythonCall).
 function displayall end
 
 """
-    cmap_white(cmap, N=512, n=8)
+    cmap_white(cmap; N=2^12, n=8)
 
-Replace the lowest colour stop of `cmap` (after splitting into `n` stops) with white and
-create a new colourmap with `N` stops. Requires `using PyPlot`.
+Sample `cmap` at `n` points, replace the first colour with white and
+interpolate the result at `N` points. Both counts are keyword arguments.
+For example, `Plotting.cmap_white("jet"; N=512, n=10)` uses ten control
+points. Requires `using PyPlot`.
 """
 function cmap_white end
 
@@ -85,12 +87,36 @@ function get_modes(output)
 end
 
 """
-    stats(output; kwargs...)
+    stats(output; species=nothing, kwargs...)
 
-Plot all statistics available in `output`. Additional `kwargs` are passed onto `plt.plot()`.
+Plot statistics against their recorded positions. For a gas mixture,
+pass `species=(:Ar, :Kr)` in density row order to label the components.
+The default labels number the species. Matching electron and gas rows
+give per-species fractions. A total density on either side gives a total
+fraction, with a gap at zero gas density. Other keywords go to `plt.plot`.
 Requires `using PyPlot`.
 """
 function stats end
+
+_total_density(d::AbstractVector) = d
+_total_density(d::AbstractMatrix) = vec(sum(d; dims=1))
+
+function _ionisation_fraction(electrons, density)
+    if ndims(electrons) != ndims(density)
+        electrons, density = _total_density(electrons), _total_density(density)
+    end
+    size(electrons) == size(density) ||
+        throw(DimensionMismatch("Electron and gas densities must refer to the same species and positions"))
+    return map((e, n) -> iszero(n) ? NaN : 100 * e / n, electrons, density)
+end
+
+function _species_labels(data, species)
+    data isa AbstractVector && return nothing
+    n = size(data, 1)
+    isnothing(species) && return ["Species $i" for i in 1:n]
+    length(species) == n || throw(DimensionMismatch("Expected $n gas species labels"))
+    return string.(collect(species))
+end
 
 """
     should_log10(A, tolfac=10)
@@ -163,7 +189,9 @@ what is plotted: `:Pt` (power, default), `:Esq` (squared electric field) or `:Et
 The keyword argument `modes` selects which modes (if present) are to be plotted, and can be
 a single index, a `range` or `:sum`. In the latter case, the sum of modes is plotted.
 
-The keyword argument `oversampling` determines the amount of oversampling done before plotting.
+When comparing several modes, colours distinguish modes and line styles
+distinguish distances. The keyword argument `oversampling` determines the
+amount of oversampling done before plotting.
 
 Other `kwargs` are passed onto `plt.plot`. Requires `using PyPlot`.
 """

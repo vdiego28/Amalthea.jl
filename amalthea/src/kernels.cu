@@ -218,7 +218,9 @@ extern "C" __global__ void ppt_ionization_kernel(
         return;
     }
     
-    if (abs_e > e_max) {
+    // Match PptIonizationRate::rate, including rejected RK trials. NaN
+    // otherwise bypasses both comparisons and enters the spline lookup.
+    if (!isfinite(abs_e) || abs_e > e_max) {
         if (strict) {
             rates[idx] = -1.0;
             atomicExch(err_code, 1);
@@ -408,47 +410,6 @@ extern "C" __global__ void rhs_mode_avg_real_kernel(
 // The mode spectrum itself remains resident in the RK stage buffer; only the
 // small cubature coordinate and output batches cross the host/device seam.
 
-__device__ double modal_j0(double x) {
-    double ax = fabs(x);
-    if (ax < 8.0) {
-        double y = x * x / 4.0;
-        double term = 1.0;
-        double sum = 1.0;
-        for (int i = 1; i < 25; ++i) {
-            double fi = (double)i;
-            term *= -y / (fi * fi);
-            sum += term;
-            if (fabs(term) < 1e-16) break;
-        }
-        return sum;
-    }
-    double z = ax;
-    double chi = z - 0.7853981633974483096156608458198757;
-    return sqrt(2.0 / (3.1415926535897932384626433832795029 * z)) *
-           (cos(chi) + 0.125 * sin(chi) / z);
-}
-
-__device__ double modal_j1(double x) {
-    double ax = fabs(x);
-    if (ax < 8.0) {
-        double y = x * x / 4.0;
-        double term = 0.5 * x;
-        double sum = term;
-        for (int i = 1; i < 25; ++i) {
-            double fi = (double)i;
-            term *= -y / (fi * (fi + 1.0));
-            sum += term;
-            if (fabs(term) < 1e-16) break;
-        }
-        return sum;
-    }
-    double z = ax;
-    double chi = z - 2.3561944901923449288469825374596272;
-    double sign = x < 0.0 ? -1.0 : 1.0;
-    return sign * sqrt(2.0 / (3.1415926535897932384626433832795029 * z)) *
-           (cos(chi) - 0.375 * sin(chi) / z);
-}
-
 // Integer-order J_n matching diffraction.rs::jn: J0/J1 use their dedicated
 // branches and higher orders use a downward Miller recurrence with the same
 // normalization identity.  Modal radii and unm are nonnegative, but retaining
@@ -462,8 +423,8 @@ __device__ double modal_jn(int order, double x) {
         double v = modal_jn(order, -x);
         return (order % 2 == 0) ? v : -v;
     }
-    if (order == 0) return modal_j0(x);
-    if (order == 1) return modal_j1(x);
+    if (order == 0) return j0(x);
+    if (order == 1) return j1(x);
     if (x == 0.0) return 0.0;
 
     double base = order > x ? (double)order : x;

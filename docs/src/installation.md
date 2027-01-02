@@ -116,12 +116,14 @@ configuration reports `native = true`, `cuda_native = false`, and
 
 ## When Rust is required
 
-Install Rust 1.85 or newer when any of these apply:
+Use the current stable Rust toolchain for source builds. Rust 2024 let
+chains in the code require at least Rust 1.88. Install the toolchain
+if any of these conditions apply.
 
-- no prebuilt release binary exists for the platform;
-- the prebuilt download is unavailable or deliberately disabled;
-- installing the development branch or working from a git checkout;
-- building CUDA kernels.
+- Your platform has no prebuilt release binary.
+- The download is unavailable or disabled.
+- You use the development branch or a git checkout.
+- You build CUDA kernels.
 
 Install Rust through [rustup](https://rustup.rs/) and open a new terminal so
 `cargo` is on `PATH`. Confirm it with:

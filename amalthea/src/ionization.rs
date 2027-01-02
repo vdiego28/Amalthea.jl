@@ -466,17 +466,30 @@ mod tests {
     #[test]
     fn ppt_below_e_min_is_zero() {
         let ppt = make_ppt(1.0, 100.0);
-        assert_eq!(ppt.rate(0.0).unwrap(), 0.0);
-        assert_eq!(ppt.rate(0.5).unwrap(), 0.0);
-        assert_eq!(ppt.rate(-0.5).unwrap(), 0.0); // abs() symmetry
+        for magnitude in [0., 1e-10, 1e-6, 1e-3, 0.5, 0.99, 1.0_f64.next_down()] {
+            for e in [magnitude, -magnitude] {
+                assert_eq!(ppt.rate(e).unwrap(), 0., "rate at {e}");
+            }
+        }
+        assert_eq!(ppt.rate(1.).unwrap(), 2.);
     }
 
     #[test]
     fn ppt_within_range_is_positive_and_finite() {
         let ppt = make_ppt(1.0, 100.0);
+        let mut previous = 0.;
         for e in [1.0, 2.0, 50.0, 99.0, 100.0] {
             let r = ppt.rate(e).unwrap();
-            assert!(r.is_finite() && r > 0.0, "rate({e}) = {r}");
+            assert!(r.is_finite() && r > previous, "rate({e}) = {r}");
+            assert_eq!(r, ppt.rate(-e).unwrap());
+            previous = r;
+        }
+        for i in 0..32 {
+            let e = 1. + i as f64 * (99. / 31.);
+            assert!(
+                (ppt.rate(e).unwrap() / (e + 1.) - 1.).abs() < 1e-13,
+                "knot {i}"
+            );
         }
     }
 
@@ -484,20 +497,14 @@ mod tests {
     fn ppt_clamps_above_e_max_instead_of_erroring() {
         let ppt = make_ppt(1.0, 100.0);
         let at_max = ppt.rate(100.0).unwrap();
+        assert!((at_max - 101.).abs() < 1e-12);
+        assert_eq!(ppt.rate(100.0_f64.next_up()).unwrap(), at_max);
         for factor in [1.01, 2.0, 1e3, 1e6, 1e10] {
             let r = ppt.rate(100.0 * factor).unwrap();
             assert_eq!(r, at_max, "factor={factor}");
             // Negative overshoot (abs() symmetry) must clamp identically.
             let r_neg = ppt.rate(-100.0 * factor).unwrap();
             assert_eq!(r_neg, at_max, "factor={factor} (negative)");
-        }
-    }
-
-    #[test]
-    fn ppt_far_below_e_min_is_still_zero_not_a_panic() {
-        let ppt = make_ppt(1.0, 100.0);
-        for factor in [0.99, 0.5, 1e-3, 1e-6, 1e-10] {
-            assert_eq!(ppt.rate(1.0 * factor).unwrap(), 0.0, "factor={factor}");
         }
     }
 
@@ -514,10 +521,16 @@ mod tests {
     #[test]
     fn ppt_strict_mode_errors_cleanly_instead_of_clamping() {
         let ppt = make_ppt(1.0, 100.0).strict(true);
-        assert!(ppt.rate(100.0).is_ok());
-        assert!(ppt.rate(101.0).is_err());
-        assert!(ppt.rate(f64::NAN).is_err());
-        assert!(ppt.rate(f64::INFINITY).is_err());
+        for sign in [1., -1.] {
+            assert_eq!(ppt.rate(sign * 0.5).unwrap(), 0.);
+            assert!((ppt.rate(sign * 100.).unwrap() - 101.).abs() < 1e-12);
+            for high in [100.0_f64.next_up(), 101.] {
+                assert!(ppt.rate(sign * high).unwrap_err().contains("upper bound"));
+            }
+        }
+        for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(ppt.rate(invalid).unwrap_err().contains("not finite"));
+        }
     }
 
     #[test]
@@ -530,7 +543,14 @@ mod tests {
             // 1e10x above e_max
             for sign in [1.0, -1.0] {
                 let r = ppt.rate(sign * e).unwrap();
-                assert!(r.is_finite() && r >= 0.0, "rate({}) = {r}", sign * e);
+                assert!(r.is_finite(), "rate({}) = {r}", sign * e);
+                if e < ppt.e_min {
+                    assert_eq!(r, 0.);
+                } else if e > ppt.e_max {
+                    assert_eq!(r, ppt.rate(ppt.e_max).unwrap());
+                } else {
+                    assert!(r > 0.);
+                }
             }
             e *= 3.7; // irrational-ish step to avoid hitting exact grid knots only
         }
@@ -545,8 +565,57 @@ mod tests {
         assert!(lut.evaluate(f64::INFINITY).is_none());
         assert!(lut.evaluate(f64::NEG_INFINITY).is_none());
         // Exactly on the boundary must succeed (inclusive range).
-        assert!(lut.evaluate(1.0).is_some());
-        assert!(lut.evaluate(10.0).is_some());
+        assert_eq!(lut.evaluate(1.), Some(1.));
+        assert!((lut.evaluate(10.).unwrap() - 100.).abs() < 1e-12);
+        assert!(lut.evaluate(1.0_f64.next_down()).is_none());
+        assert!(lut.evaluate(10.0_f64.next_up()).is_none());
+    }
+
+    #[test]
+    fn test_gpu_ionization_numerical_equivalence() {
+        let Some(ctx) = crate::cuda::test_gpu_context("GPU ionization test") else {
+            return;
+        };
+        let lo = 1e8;
+        let hi = 5e9;
+        let ppt = PptIonizationRate::new(lo, hi, 128, |e| 1.2 * (e / 1.0e9).exp());
+        let mut fields: Vec<_> = (0..100).map(|i| lo + i as f64 * (hi - lo) / 101.).collect();
+        fields.extend([
+            0.,
+            lo.next_down(),
+            -lo,
+            -hi,
+            hi,
+            hi.next_up(),
+            -6e9,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ]);
+        let mut direct = vec![f64::NAN; fields.len()];
+        let mut public = direct.clone();
+        ppt.rate_vector_gpu(ctx, &fields, &mut direct).unwrap();
+        ppt.rate_vector(&fields, &mut public).unwrap();
+        for (i, &field) in fields.iter().enumerate() {
+            let expected = ppt.rate(field).unwrap();
+            if field.abs() < lo {
+                assert_eq!(direct[i], 0.);
+            } else {
+                assert!((direct[i] / expected - 1.).abs() < 1e-12, "E={field}");
+            }
+            assert_eq!(public[i], direct[i]);
+        }
+        let strict = ppt.strict(true);
+        for field in [hi.next_up(), f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut result = [-1.];
+            let err = strict
+                .rate_vector_gpu(ctx, &[field], &mut result)
+                .unwrap_err();
+            assert!(err.contains("upper bound"), "{err}");
+            assert_eq!(result, [-1.]);
+            assert!(strict.rate_vector(&[field], &mut result).is_err());
+            assert_eq!(result, [-1.]);
+        }
     }
 
     fn make_adk() -> AdkIonizationRate {
@@ -564,8 +633,21 @@ mod tests {
     #[test]
     fn adk_below_threshold_is_zero() {
         let adk = make_adk();
-        assert_eq!(adk.rate(0.0).unwrap(), 0.0);
-        assert_eq!(adk.rate(0.5).unwrap(), 0.0);
+        for e in [0., 0.5, adk.thr.next_down()] {
+            assert_eq!(adk.rate(e).unwrap(), 0.);
+            assert_eq!(adk.rate(-e).unwrap(), 0.);
+        }
+        let average = AdkIonizationRate { avfac: 0.25, ..adk };
+        for e in [adk.thr, adk.thr.next_up(), 2., 16.] {
+            // With unit frequencies, nstar=1 and occupancy=2.
+            let expected = 8. / e * (-4. / (3. * e)).exp();
+            for sign in [1., -1.] {
+                let raw = adk.rate(sign * e).unwrap();
+                assert!((raw / expected - 1.).abs() < 1e-14);
+                let ratio = average.rate(sign * e).unwrap() / raw;
+                assert!((ratio - 0.25 * e.sqrt()).abs() < 1e-14);
+            }
+        }
     }
 
     #[test]
@@ -584,6 +666,12 @@ mod tests {
             for sign in [1.0, -1.0] {
                 let r = adk.rate(sign * e).unwrap();
                 assert!(r.is_finite(), "rate({}) = {r}", sign * e);
+                assert_eq!(r, adk.rate(e).unwrap());
+                if e < adk.thr {
+                    assert_eq!(r, 0.);
+                } else {
+                    assert!(r > 0.);
+                }
             }
             e *= 3.7;
         }
